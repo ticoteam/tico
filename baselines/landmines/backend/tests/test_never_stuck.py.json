@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_never_stuck.py": {
+    "no-time-machine-with-api": 7
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/execution_held.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 13,
+        "endColumn": 43,
+        "lineCount": 1
+      }
+    ]
+  }
+}

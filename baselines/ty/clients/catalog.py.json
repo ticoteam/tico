@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "clients/catalog.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 12,
+        "endColumn": 39,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 53,
+        "endColumn": 67,
+        "lineCount": 1
+      }
+    ]
+  }
+}

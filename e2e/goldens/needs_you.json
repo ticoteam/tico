@@ -1,0 +1,83 @@
+{
+  "body": {
+    "actor": "human:ana",
+    "actor_name": "Ana",
+    "actors": {
+      "bot:ops": "ops",
+      "human:ana": "Ana"
+    },
+    "by_kind": {
+      "ask": 1
+    },
+    "count": 1,
+    "items": [
+      {
+        "ask": {
+          "answer": null,
+          "asked_by": "bot:ops",
+          "kind": "ok",
+          "line": "Spend $9 on ads for a second test?",
+          "may": [
+            "ok",
+            "no",
+            "give",
+            "withdraw"
+          ],
+          "met": false,
+          "requirement_id": "<pending_ask>",
+          "shows": [
+            "file:<file>@1"
+          ],
+          "source": [
+            "file:<file>@1"
+          ],
+          "standing": "Spend $9 on ads for a second test?",
+          "who": "human:ana"
+        },
+        "id": "<id1>:<pending_ask>",
+        "item_version": "<opaque>",
+        "kind": "ask",
+        "line": "Spend $9 on ads for a second test?",
+        "missing": [
+          "Spend $9 on ads for a second test?"
+        ],
+        "requirement_id": "<pending_ask>",
+        "since": "<time>",
+        "snoozable": true,
+        "task": {
+          "assignee_id": "bot:ops",
+          "due_at": null,
+          "id": "<open_task>",
+          "number": 2,
+          "owner_id": "bot:ops",
+          "owner_name": "ops",
+          "pipeline_id": "general",
+          "pushed_past": false,
+          "requester_id": "human:ana",
+          "requester_name": "Ana",
+          "snoozed": false,
+          "stage_id": "general-todo",
+          "status": "open",
+          "title": "Check the vendor list",
+          "turn": {
+            "ask": true,
+            "line": "Spend $9 on ads for a second test?",
+            "requirement_id": "<pending_ask>",
+            "since": "<time>",
+            "state": "person",
+            "until": null,
+            "who": "human:ana"
+          },
+          "version": 1
+        },
+        "task_id": "<open_task>"
+      }
+    ],
+    "next": null,
+    "snooze_refresh_in_ms": null,
+    "snoozed_until": null,
+    "version": "<opaque>"
+  },
+  "request": "GET /api/v2/needs-you",
+  "status": 200
+}

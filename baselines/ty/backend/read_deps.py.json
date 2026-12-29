@@ -1,0 +1,37 @@
+{
+  "version": 0,
+  "files": {
+    "backend/read_deps.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 8,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 8,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 8,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 8,
+        "endColumn": 29,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 8,
+        "endColumn": 29,
+        "lineCount": 1
+      }
+    ]
+  }
+}

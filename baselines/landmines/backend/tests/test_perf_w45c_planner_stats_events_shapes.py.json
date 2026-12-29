@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w45c_planner_stats_events_shapes.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

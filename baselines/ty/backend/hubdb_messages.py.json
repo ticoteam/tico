@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/hubdb_messages.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 15,
+        "endColumn": 101,
+        "lineCount": 1
+      }
+    ]
+  }
+}

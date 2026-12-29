@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/context_search.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 30,
+        "endColumn": 41,
+        "lineCount": 1
+      }
+    ]
+  }
+}

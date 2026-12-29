@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/automation_actions.py": [
+      {
+        "rule": "unknown-argument",
+        "startColumn": 76,
+        "endColumn": 85,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 20,
+        "endColumn": 38,
+        "lineCount": 2
+      }
+    ]
+  }
+}

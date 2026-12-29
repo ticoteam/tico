@@ -1,0 +1,43 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/finance/finance/campaigns.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 56,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 56,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "backend/modules/finance/finance/store/statement_uploads.py": {
+    "no-wide-select-star": 1
+  }
+}

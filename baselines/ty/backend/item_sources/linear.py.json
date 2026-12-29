@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/item_sources/linear.py": [
+      {
+        "rule": "disjoint-cast",
+        "startColumn": 25,
+        "endColumn": 57,
+        "lineCount": 1
+      }
+    ]
+  }
+}

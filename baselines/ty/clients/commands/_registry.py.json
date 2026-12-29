@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "clients/commands/_registry.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 42,
+        "endColumn": 86,
+        "lineCount": 1
+      }
+    ]
+  }
+}

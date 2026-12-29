@@ -1,0 +1,56 @@
+/* The boot cards, Connect GitHub and the first run in Tico's sheet: what pages/15-start/start.css has that styles/,
+   pagekinds.css and the kit do not. */
+
+/* the server did not answer: what to check, under the line (15-start) */
+.q-try{width:100%;margin-top:calc(var(--s-5) + var(--s-0));padding:0 0 0 calc(var(--s-4) + var(--s-0));text-align:left;color:var(--ink-2);line-height:var(--lh-read);display:grid;gap:var(--s-1)}
+.q-try li::marker{color:var(--faint)}
+
+/* ---------- Connect GitHub (GithubDialog): a short dialog. One title, one thing to do. ---------- */
+.modal.wl{--pad-t:var(--s-6);--pad-x:var(--s-6);--pad-b:var(--s-6);width:440px;gap:var(--s-5)}
+.modal.wl h2{font-family:var(--font-display);font-size:var(--t-lg);line-height:1.2;letter-spacing:var(--track-title)}
+.wl .field{height:var(--ctl-lg);padding:0 var(--s-3);font-size:var(--t-md)}
+.wl-fields{display:grid;gap:var(--s-2)}
+/* a step that is a form (Enter sends): its parts stay the dialog's own rows */
+.wl-form{display:contents}
+.wl-foot{justify-content:space-between;align-items:center;min-height:var(--ctl)}
+.wl-foot .btn-quiet{margin-left:calc(var(--s-3) * -1)}
+.wl-foot .btn-fill{min-width:96px}
+.wl-list{display:grid;margin:calc(var(--s-1)*-1) 0}
+.wl-row{display:grid;align-items:center;column-gap:var(--s-3)}
+.wl-row+.wl-row{border-top:1px solid var(--line-strong)}
+.wl-row b{font-weight:var(--w-strong)}
+.wl-row.radio{grid-template-columns:16px minmax(0,1fr) auto;min-height:48px}
+.wl-row.radio.is-on b{color:var(--ink)}
+
+:where(html[data-layout="cards"]){
+  .modal.wl{--pad-x:var(--s-4);--pad-b:var(--s-4);width:auto}
+  .wl-row.radio{min-height:52px}
+  .wl-foot .btn-quiet{margin-left:0}
+  .wl-foot>span:empty{display:none}
+  .wl .field{height:48px}
+}
+
+/* ---------- the first run in Tico's sheet (SetupChat): Tico's lines, each step's card under its line ---------- */
+.setup-card{gap:var(--s-2);margin-top:var(--s-2)}
+.setup-card:hover{background:none}
+.setup-row{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);min-height:var(--ctl)}
+.setup-row+.setup-row{border-top:1px solid var(--line)}
+.setup-row b{font-weight:var(--w-strong)}
+.setup-sub,.setup-hint,.setup-wait{color:var(--muted);font-size:var(--t-sm)}
+.setup-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* a step's tile (Email, a tool), its done mark, and its name over its line */
+.setup-tile,.setup-mark{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:var(--r-chip);background:var(--well);font-size:var(--t-xs);font-weight:var(--w-strong)}
+.setup-mark{border-radius:var(--r-pill);background:var(--fill);color:var(--on-fill)}
+.setup-mark.is-skipped{background:var(--well-2);color:var(--muted)}
+.setup-what{display:grid;min-width:0;margin-right:auto}
+.setup-card>.btn-quiet{justify-self:start;margin-left:calc(var(--s-3) * -1)}
+.setup-key{display:grid;gap:var(--s-2)}
+.setup-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}
+.setup-wait{padding:var(--s-2) 0 0 calc(22px + 10px)}
+.setup-pickrow{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
+.setup-pickrow>.setup-sub{flex:0 0 100%}
+.setup-pick.is-on{background:var(--well-2);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink)}
+
+:where(html[data-layout="cards"]){
+  .setup-row{min-height:var(--ctl-lg)}
+}

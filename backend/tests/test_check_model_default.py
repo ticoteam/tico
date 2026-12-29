@@ -1,0 +1,279 @@
+"""The company's check model as the default (backend/check_models.py `auto`, `review_default`): a check named with no
+model, and a review handed to a bot set to `review_model: check`, run on another provider than the work's author."""
+
+from backend.store import encode
+from backend.tests.helpers.api import assign, claim, get, post  # noqa: F401
+from backend.tests.helpers.check_models import (
+    NEON,
+    check_row,
+    computer,
+    finish,
+    grant_openrouter,
+    heartbeat,
+    parent_turn,
+)
+from backend.tests.usage_rows import segment
+
+CLAUDE = {"model": "claude-sonnet-5-5", "runtime": "claude", "harness": "claude", "billing": "api"}
+
+
+def earlier_run(api, task_id, model, provider, runtime):
+    """A finished run on the task by another model: the parent's work as a fallback wrote it."""
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,created_at,settled_at,task_id) VALUES('earlier','ops','2026-01-01T00:00:00Z',"
+            "'2026-01-01T00:05:00Z',?)",
+            (task_id,),
+        )
+        segment(
+            c,
+            'earlier',
+            input_tokens=10,
+            output_tokens=10,
+            model=model,
+            provider=provider,
+            runtime=runtime,
+            harness=runtime,
+        )
+
+
+def test_a_check_with_no_model_skips_every_maker_of_the_parents_work(api):
+    machine, parent, turn = parent_turn(api)
+    earlier_run(api, parent["id"], "gpt-6-luna", "openai", "codex")
+    with api.app.state.store.transaction() as c:
+        # The order puts Codex and Claude first: Codex wrote part of the work as a fallback, Claude is the bot's own.
+        c.execute(
+            "UPDATE registry_metadata SET value=? WHERE key='providers'",
+            (
+                encode(
+                    {
+                        "revision": 1,
+                        "enabled": ["anthropic", "google", "openai", "moonshot"],
+                        "runtime": "claude",
+                        "model": "claude-sonnet-5-5",
+                        "check_models": ["codex", "claude", "antigravity", "pi"],
+                    }
+                ),
+            ),
+        )
+    computer(api, machine)
+    grant_openrouter(api)
+    sub = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Check the import fix",
+            "body": "Read the PR.",
+            "check_model": "auto",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    assert tuple(check_row(api, sub["id"])) == ("antigravity", "gemini-4-neon", "check")
+    # Antigravity signed out on the bot's computer: the next in order.
+    computer(api, machine, antigravity="missing")
+    later = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Check it on another",
+            "body": "Read the PR.",
+            "check_model": "auto",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    assert tuple(check_row(api, later["id"]))[:2] == ("pi", "kimi-k3")
+    # With only the author's provider on, it runs there rather than leaving the review unfiled, and says why.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE registry_metadata SET value=? WHERE key='providers'",
+            (encode({"revision": 2, "enabled": ["anthropic"], "runtime": "claude", "model": "claude-sonnet-5-5"}),),
+        )
+    alone = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Check it again",
+            "body": "Read the PR.",
+            "check_model": "auto",
+            "parent": parent["id"],
+        },
+        turn["token"],
+    )
+    assert tuple(check_row(api, alone["id"]))[:2] == ("claude", "claude-sonnet-5-5")
+    with api.app.state.store.read() as c:
+        why = c.execute(
+            "SELECT note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='check_model'",
+            (alone["id"],),
+        ).fetchone()
+    assert why and "other than Anthropic" in why[0] and "author's own" in why[0], why
+
+
+def test_a_review_for_a_bot_set_to_review_on_the_check_model_runs_there_and_says_which(api):
+    machine, parent, turn = parent_turn(api)
+    finish(api, machine, turn, CLAUDE)  # the parent's work ran on Claude
+    plain = post(
+        api,
+        "tasks",
+        {
+            "owner": "cpo",
+            "title": "Review PR 700",
+            "body": "https://github.com/ticoteam/tico/pull/700",
+            "parent": parent["id"],
+        },
+    )
+    assert check_row(api, plain["id"]) is None, "a bot not set to review on the check model keeps its own"
+
+    def review_model(value):
+        return post(
+            api,
+            "bots/cpo/definition",
+            {
+                "review_model": value,
+                "expected_revision": next(b for b in get(api, "bots") if b["slug"] == "cpo")["revision"],
+            },
+        )
+
+    review_model("check")
+    review = post(
+        api,
+        "tasks",
+        {
+            "owner": "cpo",
+            "title": "Review PR 701",
+            "body": "https://github.com/ticoteam/tico/pull/701",
+            "parent": parent["id"],
+        },
+    )
+    assert tuple(check_row(api, review["id"])) == ("antigravity", "gemini-4-neon", "review")
+    # Its own top-level work is no review of someone else's: its own model.
+    own = post(api, "tasks", {"owner": "cpo", "title": "Write the weekly notes", "body": "As every week."})
+    assert check_row(api, own["id"]) is None
+    # A subtask under its own task is no one else's work either.
+    mine = post(
+        api,
+        "tasks",
+        {
+            "owner": "cpo",
+            "title": "Split the notes",
+            "body": "Two parts.",
+            "parent": own["id"],
+        },
+    )
+    assert check_row(api, mine["id"]) is None
+    with api.app.state.store.read() as c:
+        assert not c.execute(
+            "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='check_model'",
+            (mine["id"],),
+        ).fetchone()
+    # A person's task with no runs has no known author: its own model, and the history says why.
+    person = post(api, "tasks", {"owner": "human:ana", "title": "Draft the launch post", "body": "Mine."})
+    unknown = post(
+        api,
+        "tasks",
+        {
+            "owner": "cpo",
+            "title": "Review my draft",
+            "body": "Please.",
+            "parent": person["id"],
+        },
+    )
+    assert check_row(api, unknown["id"]) is None
+    with api.app.state.store.read() as c:
+        why = c.execute(
+            "SELECT note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='check_model'",
+            (unknown["id"],),
+        ).fetchone()
+    assert why and "author is unknown" in why[0]
+
+    assign(api, machine, "cpo")
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "test",
+            "capabilities": ["task_lanes_v2", "session_roots_v1"],
+            "readiness": {
+                "schema_version": 1,
+                "runtimes": {
+                    "claude": {"installed": True, "authenticated": "ready"},
+                    "antigravity": {"installed": True, "authenticated": "ready"},
+                },
+                "bots": {"cpo": {"runtime": "antigravity", "ready": True}},
+            },
+        },
+        token=machine["token"],
+    )
+    run = claim(api, machine)
+    while run["task"]["id"] != review["id"]:  # the bot's other two tasks, on its own model
+        assert run["config"]["runtime"] != "antigravity"
+        finish(api, machine, run)
+        run = claim(api, machine)
+    assert run["task"]["id"] == review["id"] and (run["config"]["runtime"], run["config"]["model"]) == (
+        "antigravity",
+        "gemini-4-neon",
+    )
+    # The parent waits on everything it filed: with the plain review closed, this one is the last.
+    post(api, "tasks/" + plain["id"] + "/move", {"to": "closed", "why": "Not needed."})
+    finish(
+        api,
+        machine,
+        run,
+        NEON,
+        during=lambda: post(
+            api,
+            "tasks/" + review["id"] + "/done",
+            {"note": "Verdict: ok to merge.", "version": run["task"]["version"]},
+            run["token"],
+        ),
+    )
+    shown = get(api, "tasks/" + review["id"])
+    assert shown["check_model"]["model"] == "gemini-4-neon" and shown["runs"][0]["ran_on"]["family"] == "google"
+    with api.app.state.store.read() as c:
+        notices = [
+            r[0]
+            for r in c.execute("SELECT body FROM messages WHERE recipient_id='bot:ops' AND body LIKE '%Review PR 701%'")
+        ]
+    # The parent's owner is woken once with how what it filed ended (docs/dev/pipelines-v3.md); v3 has no verdict fields.
+    assert len(notices) == 1 and "Review PR 701: Done" in notices[0], notices
+    review_model("own")
+    after = post(
+        api,
+        "tasks",
+        {
+            "owner": "cpo",
+            "title": "Review PR 702",
+            "body": "https://github.com/ticoteam/tico/pull/702",
+            "parent": parent["id"],
+        },
+    )
+    assert check_row(api, after["id"]) is None, "turned off, its reviews run on its own model again"
+    # Set again, with only the author's provider on: still reviewed on the check model, and the history says why.
+    review_model("check")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE registry_metadata SET value=? WHERE key='providers'",
+            (encode({"revision": 9, "enabled": ["anthropic"], "runtime": "claude", "model": "claude-sonnet-5-5"}),),
+        )
+    alone = post(
+        api,
+        "tasks",
+        {
+            "owner": "cpo",
+            "title": "Review PR 703",
+            "body": "https://github.com/ticoteam/tico/pull/703",
+            "parent": parent["id"],
+        },
+    )
+    assert tuple(check_row(api, alone["id"]))[:2] == ("claude", "claude-sonnet-5-5")
+    with api.app.state.store.read() as c:
+        why = c.execute(
+            "SELECT note FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='check_model'",
+            (alone["id"],),
+        ).fetchone()
+    assert why and "other than Anthropic" in why[0] and "author's own" in why[0], why

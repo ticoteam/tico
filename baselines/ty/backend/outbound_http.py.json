@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/outbound_http.py": [
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 15,
+        "endColumn": 82,
+        "lineCount": 1
+      }
+    ]
+  }
+}

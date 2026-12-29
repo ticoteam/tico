@@ -1,0 +1,31 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/release_checks.py": [
+      {
+        "rule": "invalid-context-manager",
+        "startColumn": 17,
+        "endColumn": 31,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 28,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 16,
+        "endColumn": 20,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 31,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ]
+  }
+}

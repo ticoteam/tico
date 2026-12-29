@@ -1,0 +1,72 @@
+/* What only written text holds: a picture, a rule, a table and a code block that scroll sideways inside the measure.
+   Text, lists, quotes and inline code take the page's own rules (`.read`, `.msg`). */
+.md-img{display:block;max-width:100%;height:auto;margin:var(--s-3) 0 0;border-radius:var(--r-paper);box-shadow:var(--lift-paper)}
+.md-rule{height:1px;margin:var(--s-5) 0;border:0;background:var(--line)}
+.md-table{max-width:100%;overflow-x:auto;scrollbar-width:none;margin:var(--s-3) 0 0}
+.md-table .table th,.md-table .table td{height:auto;padding:var(--s-2) var(--s-3) var(--s-2) 0;white-space:normal;vertical-align:top;line-height:1.45;
+  overflow-wrap:normal;word-break:normal} /* a chat message breaks anywhere (.msg-main); a cell breaks only between words, so a
+  narrow chat scrolls the table sideways instead of squeezing each column to a letter */
+.md-table .table td{color:var(--ink-2)}
+.md-table .table td:first-child{color:var(--ink)}
+.md-table .md-mid{text-align:center}
+.md-task{list-style:none}
+.md-box{display:inline-grid;place-items:center;width:14px;height:14px;margin:0 var(--s-1) 0 calc(-1 * var(--s-4) - var(--s-0));border-radius:var(--r-key);color:var(--on-fill);box-shadow:inset 0 0 0 1.5px var(--faint);vertical-align:-2px}
+.md-box.is-on{background:var(--fill);box-shadow:none}
+.md-box .ico{width:10px;height:10px;stroke-width:3.5}
+/* A chat's code and tables carry their one tool at the top corner, under the pointer (always there on a phone):
+   Copy, or Expand to the full-screen layer (kit/Viewer). */
+.md-block{position:relative}
+.md-block>.md-tools{position:absolute;top:var(--s-1);right:var(--s-1);display:flex;border-radius:var(--r-ctl);background:var(--surface);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
+.md-block:hover>.md-tools,.md-tools:focus-within{opacity:1}
+.md-block>.md-table+.md-tools{top:var(--s-3)}
+@media (hover:none){
+  .md-block>.md-tools{opacity:1}
+  .md-block>.md-table+.md-tools{position:static;justify-content:flex-end;background:none} /* under the table, not over a heading */
+}
+.md-table.is-full{max-width:none;height:100%;margin:0;padding:var(--s-4) var(--s-6);overflow:auto;overscroll-behavior:contain;scrollbar-width:auto}
+.md-table.is-full .table th{white-space:nowrap}
+.md-table.is-full .table td{min-width:16ch}
+/* A code block (Code.tsx), a chat's or a doc's: a well with a slim head (its language, then Wrap, Copy and Expand,
+   under the pointer or always on a phone) over the code. Colours are the app's greys by token kind (highlight.ts), so
+   light and dark follow the theme. It never runs past its column: the code scrolls or wraps inside it. */
+.md-code{min-width:0;max-width:100%;margin:var(--s-2) 0 0;border-radius:var(--r-block);background:var(--well);color:var(--ink-2)}
+.read .md-code{margin-top:var(--s-3)}
+.md-code-head{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-3)}
+.md-lang{flex:1;min-width:0;overflow:hidden;color:var(--muted);font-family:var(--font-code);font-size:var(--t-micro);white-space:nowrap;text-overflow:ellipsis}
+.md-code-head .md-tools{display:flex;flex-wrap:wrap;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
+.md-code:hover .md-tools,.md-code-head .md-tools:focus-within{opacity:1}
+@media (hover:none){.md-code-head .md-tools{opacity:1}}
+.md-block.md-code>pre,.md-code.is-full>pre{margin:0;padding:0 var(--s-3) var(--s-2h);border-radius:0;background:none;color:inherit;font-family:var(--font-code);font-size:var(--t-xs);line-height:var(--lh-code);overflow:auto;scrollbar-width:none}
+.md-code pre code{font:inherit}
+/* A plain preformatted file beside a reading page (such as a skill's helper files), styled wherever it is drawn. */
+.read-code{max-width:100%;margin:var(--s-3) 0 0;padding:var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink-2);overflow-x:auto;white-space:pre}
+:where(html[data-layout="cards"]) .md-block.md-code>pre{font-size:var(--t-micro)} /* a phone's chat code, as parts.css */
+.md-code pre.is-nowrap{white-space:pre;overflow-wrap:normal}
+.md-code pre.is-wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+.md-code.is-full{border-radius:0;background:none}
+.md-code.is-full>pre{padding:var(--s-4) var(--s-6);font-size:var(--t-sm);overflow:visible}
+.hl-keyword{color:var(--ink);font-weight:var(--w-strong)}
+.hl-function,.hl-constant{color:var(--ink)}
+.hl-parameter{color:var(--ink-2)}
+.hl-string,.hl-string-expression,.hl-punctuation{color:var(--muted)}
+.hl-comment{color:var(--muted);font-style:italic}
+.hl-link{text-decoration:underline}
+/* A diff: one line per row with its sign in a gutter; added rows in full ink on a band, removed rows dim and struck.
+   No colour: the app's greys only. */
+.md-diff pre code{display:block}
+.md-diff pre.is-nowrap code{display:inline-block;min-width:100%}
+.dl{display:flex;margin:0 calc(-1 * var(--s-3));padding:0 var(--s-3)}
+.dl-sign{flex:none;width:2ch;color:var(--muted);user-select:none}
+.dl-text{min-width:0;white-space:inherit}
+.dl.is-add{background:var(--well-2);color:var(--ink);font-weight:var(--w-strong)}
+.dl.is-del{color:var(--muted)}
+.dl.is-del .dl-text{text-decoration:line-through;text-decoration-color:var(--faint)}
+.dl.is-hunk,.dl.is-note{color:var(--muted)}
+.dl.is-file{color:var(--muted);font-weight:var(--w-strong)}
+.md-code.is-full .dl{margin:0 calc(-1 * var(--s-6));padding:0 var(--s-6)}
+/* A formula (KaTeX) scrolls sideways when wider than the message; a diagram is a picture that opens to zoom. */
+.md-math{max-width:100%;margin:var(--s-2) 0 0;overflow:auto hidden;scrollbar-width:none;color:var(--ink)}
+.md-math .katex-display{margin:0}
+.md-diagram{margin:var(--s-2) 0 0;padding:var(--s-3);border-radius:var(--r-block);background:var(--well)}
+.md-diagram-face{display:block;max-width:100%;padding:0;border:0;background:none;cursor:zoom-in}
+.md-diagram-face img{display:block;max-width:100%;height:auto}

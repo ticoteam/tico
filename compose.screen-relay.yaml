@@ -1,0 +1,3 @@
+# Compatibility overlay: Rust is included in the standard server image.
+# Existing commands that include this file use the same standard services.
+services: {}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/hook_relay.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 48,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+.git
+.github
+node_modules
+web/node_modules
+web/*.tsbuildinfo
+build
+.venv
+**/__pycache__
+.pytest_cache
+.tmp-*
+.env
+*.env
+!docker/versions.env
+app
+reports
+software
+runtime
+compose.yaml
+.env.example
+runner-rs/target
+
+relay-rs/target
+
+# Dev-only trees. The server and runner never read them: backend/code_hash.py hashes backend, build/web, clients,
+# runner_support and runner-rs/harnesses, and the manual reads docs/*.md alone.
+bench
+baselines
+e2e
+evals
+docs/images
+# The Python tests, the desktop and iOS apps and the TLA+ models: no image stage reads them. Not **/tests: runner-rs/src
+# has Rust modules named tests, and runner-rs/ and relay-rs/ stay whole (the shipped code checks its binaries'
+# build IDs against their sources: clients/runner_binary.py, backend/screen_binary.py).
+backend/tests
+clients/tests
+runner_support/tests
+setup/tests
+scripts/tests
+desktop
+ios
+formal

@@ -1,0 +1,21 @@
+/* A row that swipes (P10): the row follows the finger over a reveal that names what letting go does; it springs
+   back, and stays muted while the work it started waits on its answer. Only the moving part is clipped, so the ← →
+   beside it keep their focus rings. */
+.sw{position:relative;touch-action:pan-y}
+.sw-clip{position:relative;overflow:hidden;border-radius:var(--r-row)}
+.sw-row{position:relative;transition:transform var(--dur) var(--ease)}
+.sw.is-dragging .sw-row{transition:none}
+.sw.is-busy .sw-row{opacity:.5}
+.sw-reveal{position:absolute;inset:0;display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-4);border-radius:var(--r-row);background:var(--well-2);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
+.sw-reveal.is-left{justify-content:flex-end}
+.sw-flip,.sw-left .ico{transform:scaleX(-1)}
+
+/* The ← and →: at the row's end, before a row's own "⋯" (--sw-end). Only the buttons take a press, and only while
+   they show: on a hovering pointer, or keyboard focus at any width. Hidden ones stay in the tab order. */
+.sw-acts{position:absolute;top:50%;inset-inline-end:var(--sw-end,0);display:flex;gap:var(--s-1);margin-top:calc(var(--ctl-sm)/-2);pointer-events:none}
+.sw-act{opacity:0;pointer-events:none}
+.sw-act:not(:hover){background:var(--surface,var(--sheet))}
+.sw:has(:focus-visible)>.sw-acts>.sw-act{opacity:1;pointer-events:auto}
+@media (hover:hover){
+  .sw:hover>.sw-acts>.sw-act{opacity:1;pointer-events:auto}
+}

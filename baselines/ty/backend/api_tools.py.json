@@ -1,0 +1,31 @@
+{
+  "version": 0,
+  "files": {
+    "backend/api_tools.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 11,
+        "endColumn": 36,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 12,
+        "endColumn": 62,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 61,
+        "endColumn": 76,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 16,
+        "endColumn": 38,
+        "lineCount": 1
+      }
+    ]
+  }
+}

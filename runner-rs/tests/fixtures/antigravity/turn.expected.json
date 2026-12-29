@@ -1,0 +1,52 @@
+[
+ {
+  "kind": "status",
+  "state": "active"
+ },
+ {
+  "kind": "delta",
+  "text": "Planning",
+  "delta_kind": "thought"
+ },
+ {
+  "kind": "delta",
+  "text": "Acme ",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "tool",
+  "tool": "execute",
+  "status": "started",
+  "item_id": "t1"
+ },
+ {
+  "kind": "delta",
+  "text": "\n\nreply.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "tokens",
+  "input": 184,
+  "output": 8,
+  "cached": 64,
+  "total": 192,
+  "usage": {
+   "input": 184,
+   "cached": 64,
+   "output": 8
+  }
+ },
+ {
+  "kind": "message",
+  "text": "reply.",
+  "final": true
+ },
+ {
+  "kind": "turn_completed",
+  "status": "completed"
+ },
+ {
+  "kind": "status",
+  "state": "idle"
+ }
+]

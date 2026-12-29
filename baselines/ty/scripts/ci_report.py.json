@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/ci_report.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ]
+  }
+}

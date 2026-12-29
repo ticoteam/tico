@@ -1,0 +1,335 @@
+/* Access & Budgets (features/permissions): one view switch by the title, a line saying what the view is for, then cards.
+   Every view keeps one grammar with Budgets (limits.css): a section's name on --page-x, its card's edge under it,
+   rows 12 by 16 inside, a hairline between them. */
+
+/* Requests keeps room for its count, which is read after the page is drawn */
+.perm .perm-views button:last-child {
+  min-width: 11.5ch;
+}
+
+/* in the strip these end the row: the search and My access, which only Access has, come and go before the views */
+.desk-kids-acts.perm>.pk-acts>* {
+  order: -1;
+}
+
+/* a phone: the views and My access on a line of their own under the title */
+html[data-layout="cards"] .perm > .pk-head {
+  height: auto;
+  flex-wrap: wrap;
+  /* the title where every other page's head has it */
+  padding-top: calc(var(--page-top) + (var(--head-h) - var(--tap)) / 2);
+}
+
+.perm-lede {
+  margin: var(--s-1) 0 var(--s-4) var(--page-x);
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+html[data-layout="cards"] .perm-lede {
+  margin-top: var(--s-3);
+}
+
+.perm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  max-width: 980px;
+  container-type: inline-size;
+}
+
+.perm-stack.is-wide {
+  max-width: 1240px;
+}
+
+/* the cards' own edges part the sections: no line between them */
+:is(.perm-stack, .lim-stack) .stage + .stage {
+  margin-top: var(--s-2);
+  padding-top: 0;
+  border-top: 0;
+}
+
+.perm-card {
+  margin-inline: var(--page-x);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--sheet-low);
+  overflow: hidden;
+}
+
+:where(html:not([data-layout="cards"])) .perm-card {
+  margin-right: var(--s-5);
+}
+
+.perm-card-top {
+  padding: var(--s-3) var(--s-4);
+}
+
+.perm-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.perm-card-none {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.perm-alert {
+  justify-content: space-between;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.perm-group + .perm-group {
+  border-top: 1px solid var(--line);
+}
+
+.perm-group-head {
+  margin: 0;
+  padding: var(--s-3) var(--s-4) var(--s-1);
+  font-size: var(--t-xs);
+  font-weight: var(--w-strong);
+  color: var(--muted);
+}
+
+.perm-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  min-height: var(--row);
+  padding: var(--s-2) var(--s-4);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.perm-row:hover {
+  background: var(--hover);
+}
+
+.perm-row.is-static {
+  cursor: default;
+}
+
+.perm-row.is-static:hover {
+  background: transparent;
+}
+
+.perm-row:focus-visible {
+  outline-offset: var(--focus-gap-in);
+}
+
+.perm-row-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--s-0);
+}
+
+.perm-row-name {
+  font-weight: var(--w-strong);
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+
+.perm-row-sub {
+  font-size: var(--t-sm);
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
+
+.perm-row-go {
+  flex-shrink: 0;
+  font-size: var(--t-md);
+  line-height: 1;
+  color: var(--muted);
+}
+
+.perm-row:hover .perm-row-go {
+  color: var(--muted);
+}
+
+.perm-group-count {
+  font-weight: var(--w-text);
+}
+
+/* a row in a card: words on the left, pills or verbs on the right */
+.perm-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: var(--row);
+  padding: var(--s-3) var(--s-4);
+  border-top: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.perm-card > .perm-line:first-child,
+.perm-card-top + .perm-line {
+  border-top: 0;
+}
+
+.perm-req-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--s-2);
+  flex-shrink: 0;
+}
+
+.perm-note {
+  margin: 0;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+.perm-link {
+  color: var(--ink);
+  font-size: var(--t-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* a pop-up's body: someone's access, who can use a thing, Rules › Company defaults */
+.perm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+.perm-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.perm-block-head {
+  margin: 0 0 var(--s-1);
+  font-size: var(--t-sm);
+  font-weight: var(--w-strong);
+  color: var(--muted);
+}
+
+.perm-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: calc(21px + 2 * var(--s-2h)); /* as tall before its pill is read */
+  padding: var(--s-2h) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.perm-kv-wait {
+  flex: none;
+  width: 36px; /* a switch's room, so the words beside it wrap the same before it is read */
+}
+
+.perm-kv:last-child {
+  border-bottom: none;
+}
+
+:where(html[data-layout="cards"]) .perm-req-row {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+:where(html[data-layout="cards"]) .perm-req-actions {
+  justify-content: flex-start;
+}
+
+/* The access pop-up: wide enough for a name, its level and where it comes from on one line */
+.modal.perm-dialog {
+  width: 640px;
+}
+
+.perm-dialog-face {
+  display: flex;
+}
+
+.perm-acc-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.perm-acc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 12em);
+  align-items: center;
+  gap: var(--s-3);
+  min-height: var(--row);
+  padding: var(--s-2) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.perm-acc:last-child {
+  border-bottom: none;
+}
+
+.perm-acc-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.perm-acc-name.is-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.perm-acc-name.is-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.perm-acc-level {
+  font-weight: var(--w-strong);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.perm-acc-src {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  text-align: right;
+}
+
+:where(html[data-layout="cards"]) .modal.perm-dialog {
+  width: auto;
+}
+
+/* where it comes from sits under its own name, not halfway to the next */
+:where(html[data-layout="cards"]) .perm-acc {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  row-gap: var(--s-0);
+}
+
+:where(html[data-layout="cards"]) .perm-acc-src {
+  grid-column: 1 / -1;
+  text-align: left;
+}

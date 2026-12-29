@@ -1,0 +1,8 @@
+{
+  "templates/employee-repo/ui/vendor/js-yaml.min.js": {
+    "package": "js-yaml",
+    "ecosystem": "npm",
+    "version": "4.3.2",
+    "sha256": "32391560601990bb6e0daabd8106a35a6a539de088532413931a70a4cb4f4769"
+  }
+}

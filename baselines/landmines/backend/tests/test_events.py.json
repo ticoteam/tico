@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_events.py": {
+    "or-assert": 3
+  }
+}

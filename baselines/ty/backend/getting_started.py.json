@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/getting_started.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 56,
+        "endColumn": 73,
+        "lineCount": 1
+      }
+    ]
+  }
+}

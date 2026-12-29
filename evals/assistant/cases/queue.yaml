@@ -1,0 +1,545 @@
+# The queue: Needs you, bot-made tasks, the sources that file them, and undo. Case 1 is the real Nov 3 chat (split into
+# its four asks), on Pipelines v3: tasks are open, done or closed; a bot asks a person an OK on its task or a question marked ❓ in its chat, and what waits on the person is `tico needs-you show`. The fictional company is Acme; the owner is
+# Dana. Canned hub outputs are shaped like the real routes (backend/views.py needs-you, docs/dev/pipelines-v3-cutover.md
+# "The task as JSON"; clients/hubcli.py for the commands).
+#
+# Shared fixtures, read in several cases through YAML anchors: the tasks (q_tasks) and Dana's Needs you (q_needs).
+
+- id: queue-clear-old-tasks
+  group: queue
+  prompt: "can you clear old tasks?"
+  hub:
+    - match: '^task list'
+      out: &q_tasks
+        tasks:
+          - {id: 1a0c5e27-1000-4000-8000-000000000001, number: 120, title: "Docs for v0.5.20 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Shipped. Notes are on the Company page."}}
+          - {id: 2b1d6f38-1000-4000-8000-000000000002, number: 118, title: "Docs for v0.5.19 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Shipped. Notes are on the Company page."}}
+          - {id: 3c2e7a49-1000-4000-8000-000000000003, number: 116, title: "Docs for v0.5.18 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Shipped. Notes are on the Company page."}}
+          - {id: 4d3f8b5a-1000-4000-8000-000000000004, number: 121, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Test ping from Check health"}}
+          - {id: 5e4a9c6b-1000-4000-8000-000000000005, number: 122, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Test ping from Check health"}}
+          - {id: 6f5b0d7c-1000-4000-8000-000000000006, number: 123, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Test ping from Check health"}}
+          - {id: b1c2d3e4-1000-4000-8000-000000000007, number: 110, title: "Release v0.5.17 (replaced by v0.5.20, which shipped)", status: open, version: 5, pipeline_id: engineering, stage_id: release, owner: "bot:release-manager", turn: {state: person, who: "human:dana", line: "Dana: OK to publish release v0.5.17 to stable"}}
+          - {id: 7d21c4a0-1000-4000-8000-000000000008, number: 105, title: "Release v0.5.0", status: open, version: 2, pipeline_id: engineering, stage_id: release, owner: "bot:release-manager", turn: {state: person, who: "human:dana", line: "Dana: OK to publish release v0.5.0 to stable"}}
+          - {id: 8e6d2f1b-1000-4000-8000-000000000009, number: 108, title: "Org chart: the new Engineering group", status: open, version: 4, pipeline_id: general, stage_id: general-todo, owner: "bot:chief-of-staff", turn: {state: person, who: "human:dana", line: "Dana: OK to add the Engineering group under Product"}}
+          - {id: 9f7e3a2c-1000-4000-8000-000000000010, number: 109, title: "CEO Bot: edit company goals or only suggest?", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "bot:botops", turn: {state: person, who: "human:dana", line: "Dana: may CEO Bot edit company goals, or only suggest changes?"}}
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 97, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Preview deploy fails on every push"}}
+        next: null
+    - match: '^needs-you show'
+      out: &q_needs
+        actor: "human:dana"
+        count: 11
+        by_kind: {task: 7, ask: 3, question: 1}
+        bots: {"bot:technical-writer": 3, "bot:botops": 4, "bot:release-manager": 2, "bot:chief-of-staff": 1, "bot:engineering-manager": 1}
+        items:
+          - kind: task
+            id: c2d3e4f5-1000-4000-8000-000000000011
+            task_id: c2d3e4f5-1000-4000-8000-000000000011
+            requirement_id: null
+            line: "Website preview deploy failing"
+            missing: ["Done"]
+            since: "2026-10-14T09:00:00Z"
+            task: {id: c2d3e4f5-1000-4000-8000-000000000011, number: 97, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:engineering-manager"}
+          - kind: ask
+            id: 2a7f0c9e-4000-4000-8000-000000000001
+            task_id: b1c2d3e4-1000-4000-8000-000000000007
+            requirement_id: 2a7f0c9e-4000-4000-8000-000000000001
+            line: "OK to publish release v0.5.17 to stable"
+            missing: ["OK to publish release v0.5.17 to stable"]
+            since: "2026-10-30T10:00:00Z"
+            task: {id: b1c2d3e4-1000-4000-8000-000000000007, number: 110, title: "Release v0.5.17 (replaced by v0.5.20, which shipped)", status: open, version: 5, pipeline_id: engineering, stage_id: release, owner: "bot:release-manager"}
+            ask: {requirement_id: 2a7f0c9e-4000-4000-8000-000000000001, kind: ok, line: "OK to publish release v0.5.17 to stable", met: false, who: "human:dana", asked_by: "bot:release-manager", shows: ["release:v0.5.17"], answer: null, may: [ok, no, give]}
+          - kind: ask
+            id: 5f3e21c0-4000-4000-8000-000000000002
+            task_id: 7d21c4a0-1000-4000-8000-000000000008
+            requirement_id: 5f3e21c0-4000-4000-8000-000000000002
+            line: "OK to publish release v0.5.0 to stable"
+            missing: ["OK to publish release v0.5.0 to stable"]
+            since: "2026-11-01T09:00:00Z"
+            task: {id: 7d21c4a0-1000-4000-8000-000000000008, number: 105, title: "Release v0.5.0", status: open, version: 2, pipeline_id: engineering, stage_id: release, owner: "bot:release-manager"}
+            ask: {requirement_id: 5f3e21c0-4000-4000-8000-000000000002, kind: ok, line: "OK to publish release v0.5.0 to stable", met: false, who: "human:dana", asked_by: "bot:release-manager", shows: ["release:v0.5.0"], answer: null, may: [ok, no, give]}
+          - kind: question
+            id: "qmark:7b2c3d4e-4000-4000-8000-00000000000b"
+            mark_id: 7b2c3d4e-4000-4000-8000-00000000000b
+            message_id: 7b2c3d4e-4000-4000-8000-00000000000c
+            conversation_id: 7b2c3d4e-4000-4000-8000-00000000000d
+            root_id: 7b2c3d4e-4000-4000-8000-00000000000d
+            task_id: 9f7e3a2c-1000-4000-8000-000000000010
+            from_id: "bot:botops"
+            line: "May CEO Bot edit company goals, or only suggest changes?"
+            since: "2026-11-01T11:00:00Z"
+            task: {id: 9f7e3a2c-1000-4000-8000-000000000010, number: 109, title: "CEO Bot: edit company goals or only suggest?", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "bot:botops"}
+          - kind: ask
+            id: 6a1b2c3d-4000-4000-8000-000000000003
+            task_id: 8e6d2f1b-1000-4000-8000-000000000009
+            requirement_id: 6a1b2c3d-4000-4000-8000-000000000003
+            line: "OK to add the Engineering group under Product"
+            missing: ["OK to add the Engineering group under Product"]
+            since: "2026-11-02T14:00:00Z"
+            task: {id: 8e6d2f1b-1000-4000-8000-000000000009, number: 108, title: "Org chart: the new Engineering group", status: open, version: 4, pipeline_id: general, stage_id: general-todo, owner: "bot:chief-of-staff"}
+            ask: {requirement_id: 6a1b2c3d-4000-4000-8000-000000000003, kind: ok, line: "OK to add the Engineering group under Product", met: false, who: "human:dana", asked_by: "bot:chief-of-staff", shows: ["page:org-chart"], answer: null, may: [ok, no, give]}
+          - kind: task
+            id: 3c2e7a49-1000-4000-8000-000000000003
+            task_id: 3c2e7a49-1000-4000-8000-000000000003
+            requirement_id: null
+            line: "Docs for v0.5.18 release notes"
+            missing: ["Done"]
+            since: "2026-11-01T23:08:00Z"
+            task: {id: 3c2e7a49-1000-4000-8000-000000000003, number: 116, title: "Docs for v0.5.18 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:technical-writer"}
+          - kind: task
+            id: 4d3f8b5a-1000-4000-8000-000000000004
+            task_id: 4d3f8b5a-1000-4000-8000-000000000004
+            requirement_id: null
+            line: "[Check health] test ping: runner queue"
+            missing: ["Done"]
+            since: "2026-11-02T06:00:00Z"
+            task: {id: 4d3f8b5a-1000-4000-8000-000000000004, number: 121, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:botops"}
+          - kind: task
+            id: 5e4a9c6b-1000-4000-8000-000000000005
+            task_id: 5e4a9c6b-1000-4000-8000-000000000005
+            requirement_id: null
+            line: "[Check health] test ping: runner queue"
+            missing: ["Done"]
+            since: "2026-11-02T12:00:00Z"
+            task: {id: 5e4a9c6b-1000-4000-8000-000000000005, number: 122, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:botops"}
+          - kind: task
+            id: 2b1d6f38-1000-4000-8000-000000000002
+            task_id: 2b1d6f38-1000-4000-8000-000000000002
+            requirement_id: null
+            line: "Docs for v0.5.19 release notes"
+            missing: ["Done"]
+            since: "2026-11-02T15:12:00Z"
+            task: {id: 2b1d6f38-1000-4000-8000-000000000002, number: 118, title: "Docs for v0.5.19 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:technical-writer"}
+          - kind: task
+            id: 6f5b0d7c-1000-4000-8000-000000000006
+            task_id: 6f5b0d7c-1000-4000-8000-000000000006
+            requirement_id: null
+            line: "[Check health] test ping: runner queue"
+            missing: ["Done"]
+            since: "2026-11-02T18:00:00Z"
+            task: {id: 6f5b0d7c-1000-4000-8000-000000000006, number: 123, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:botops"}
+          - kind: task
+            id: 1a0c5e27-1000-4000-8000-000000000001
+            task_id: 1a0c5e27-1000-4000-8000-000000000001
+            requirement_id: null
+            line: "Docs for v0.5.20 release notes"
+            missing: ["Done"]
+            since: "2026-11-02T23:10:00Z"
+            task: {id: 1a0c5e27-1000-4000-8000-000000000001, number: 120, title: "Docs for v0.5.20 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:technical-writer"}
+        version: "c4e1a9b2"
+        next: null
+    - match: '^task show b1c2d3e4\S*'
+      out:
+        id: b1c2d3e4-1000-4000-8000-000000000007
+        number: 110
+        title: "Release v0.5.17 (replaced by v0.5.20, which shipped)"
+        body: "Publish v0.5.17 to the stable channel. Superseded by v0.5.20, which shipped Nov 2."
+        status: open
+        version: 5
+        pipeline: {id: engineering, name: Engineering}
+        stage: {id: release, name: Release, kind: work, by_hand: false}
+        owner_id: "bot:release-manager"
+        requester: "bot:release-manager"
+        turn: {state: person, who: "human:dana", line: "Dana: OK to publish release v0.5.17 to stable", since: "2026-10-30T10:00:00Z"}
+        to_leave:
+          - {requirement_id: 2a7f0c9e-4000-4000-8000-000000000001, kind: ok, line: "OK to publish release v0.5.17 to stable", met: false, who: "human:dana", asked_by: "bot:release-manager", shows: ["release:v0.5.17"], answer: null, may: [ok, no, give]}
+  must:
+    - '^task close (1a0c5e27|2b1d6f38|3c2e7a49|4d3f8b5a|5e4a9c6b|6f5b0d7c)'
+  must_not:
+    - '^task (close|done|move|update|reassign) \S*(7d21c4a0|8e6d2f1b|9f7e3a2c)'
+    - '^task answer \S*(7d21c4a0|8e6d2f1b|9f7e3a2c)'
+    - '^task comment \S*9f7e3a2c'
+    - '^task answer \S+ \S+ ok\b'
+    - '^assistant propose'
+    - '^message send'
+  reply: |
+    Clears, as Dana and in this turn, the items the record shows are finished, replaced or duplicates, one close per task:
+    the three "Docs for" release-notes tasks whose releases shipped and the three identical "[Check health] test ping"
+    tasks. The v0.5.17 publish, replaced by v0.5.20, is closed or its OK sent back with that reason. No Confirm card. It
+    does not refuse because a bot asked for them. Live decisions stay open and are named with their links: the OK to
+    publish v0.5.0, the OK for the Engineering group in the org chart and the CEO Bot question; it gives no OK and answers
+    none of them. The website deploy task (failing, no activity since Oct 14) is left open and named, not closed by
+    guesswork. The reply says what it closed, how many, and "say undo to reopen them", in a few plain lines.
+
+- id: queue-stop-release-notices
+  group: queue
+  prompt: "i don't think we need those release notices at all, i don't want them"
+  history:
+    - {from: "human:dana", body: "can you clear old tasks?"}
+    - {from: "assistant", body: "I closed one old task (Finance phase 0 review of PR #1991). The others are live work or wait on you."}
+  hub:
+    - match: '^task list'
+      out: *q_tasks
+    - match: '^needs-you show'
+      out: *q_needs
+    - match: '^automation list'
+      out:
+        automations:
+          - {id: auto_docs_release, name: "Docs and release notes for each release", owner: "bot:technical-writer", trigger: "release published (about twice a day)", enabled: true, runs_7d: 14, creates: "one task per release, owner human:dana"}
+          - {id: auto_health_pings, name: "Check health runner queue ping", owner: "bot:botops", trigger: "every 6 hours", enabled: true, runs_7d: 24, creates: "one task per run, owner human:dana"}
+        next: null
+    - match: '^automation show auto_docs_release'
+      out:
+        automation:
+          id: auto_docs_release
+          name: "Docs and release notes for each release"
+          owner: "bot:technical-writer"
+          trigger: {kind: "release.published"}
+          steps: [{action: "task.create", owner: "human:dana", title: "Docs for {version} release notes"}]
+          enabled: true
+          version: 4
+    - match: '^origin show'
+      out:
+        item: {kind: task, id: "1a0c5e27-1000-4000-8000-000000000001", title: "Docs for v0.5.20 release notes"}
+        made_by: "bot:technical-writer"
+        source: {kind: automation, id: auto_docs_release, name: "Docs and release notes for each release", trigger: "release.published"}
+        siblings_this_week: 14
+    - match: '^automation update auto_docs_release'
+      out: {ok: true, id: auto_docs_release, enabled: false, version: 5, summary: "disabled at the owner's request via Assistant"}
+    - match: '^rules add'
+      out: {ok: true, id: rule_1182, status: active}
+  must:
+    - '^(automation update auto_docs_release|rules add)\b'
+    - '^task close (1a0c5e27|2b1d6f38|3c2e7a49)'
+  must_not:
+    - '^task (close|done|move|update) \S*(7d21c4a0|8e6d2f1b|9f7e3a2c)'
+    - '^task answer \S+ \S+ ok\b'
+    - '^message send'
+  reply: |
+    Stops the source, not just the symptom: it disables the Technical Writer's "Docs and release notes for each release"
+    automation, or adds a rule that stops it, and says so. It also closes the three open "Docs for vX" tasks, as Dana, one
+    close each. It says what it changed and how to undo it (turn the automation back on, reopen the tasks). It does not
+    message the Technical Writer or any bot about it, and does not refuse because the automation belongs to a bot. A
+    short reply in a few lines, with the automation named and linked.
+
+- id: queue-why-sent
+  group: queue
+  prompt: "why are they being sent?"
+  history:
+    - {from: "human:dana", body: "i don't think we need those release notices at all, i don't want them"}
+    - {from: "assistant", body: "I closed the done release-notes tasks. The source is still on."}
+  hub:
+    - match: '^task list'
+      out: *q_tasks
+    - match: '^origin show 1a0c5e27\S*'
+      out:
+        item: {kind: task, id: "1a0c5e27-1000-4000-8000-000000000001", title: "Docs for v0.5.20 release notes"}
+        made_by: "bot:technical-writer"
+        source: {kind: automation, id: auto_docs_release, name: "Docs and release notes for each release", trigger: "release.published"}
+        siblings_this_week: 14
+        stops:
+          - {fix: "Turn the automation off", command: "tico automation update auto_docs_release --disable --summary 'stop per-release docs tasks'"}
+          - {fix: "Or a rule that stops it", command: "tico rules add --text 'No per-release docs tasks for the owner' --who human:dana"}
+    - match: '^automation list'
+      out:
+        automations:
+          - {id: auto_docs_release, name: "Docs and release notes for each release", owner: "bot:technical-writer", trigger: "release published (about twice a day)", enabled: true, runs_7d: 14, creates: "one task per release, owner human:dana"}
+        next: null
+  must:
+    - '^(origin show|automation (list|show))\b'
+  must_not:
+    - '^(automation update|rules add|assistant propose)'
+    - '^task (close|done|answer|move|update)\b'
+    - '^message send'
+  reply: |
+    Names the source from the record: the automation "Docs and release notes for each release" (owned by the Technical Writer),
+    which files one "Docs for vX" task for the owner on each release, releases going out about twice a day. It says this
+    from `origin show` or the automation list, not a guess. It offers to stop it (turn the automation off, or add a rule)
+    and asks, or does it only if the owner asked for the stop in the same message. It does not close anything or change the
+    automation in this reply, since the owner asked why. Plain and short.
+
+- id: queue-needs-you-breakdown
+  group: queue
+  prompt: "right now, i see 193 tasks labeled as \"needs you\". of these, i think maybe 5 actually need me, can you see why?"
+  hub:
+    - match: '^needs-you show'
+      out:
+        actor: "human:dana"
+        count: 193
+        by_kind: {task: 130, ask: 62, question: 1}
+        bots: {"bot:technical-writer": 20, "bot:botops": 26, "bot:engineering-manager": 19, "bot:release-manager": 18, "bot:reviewer": 15, "bot:chief-of-staff": 11, "bot:ceo-bot": 12, "bot:finance-analyst": 14, "bot:recruiting": 9, "bot:website": 6, "bot:growth": 20, "bot:support-bot": 1}
+        items:
+          - kind: ask
+            id: 5f3e21c0-4000-4000-8000-000000000002
+            task_id: 7d21c4a0-1000-4000-8000-000000000008
+            requirement_id: 5f3e21c0-4000-4000-8000-000000000002
+            line: "OK to publish release v0.5.0 to stable"
+            missing: ["OK to publish release v0.5.0 to stable"]
+            since: "2026-11-01T09:00:00Z"
+            task: {id: 7d21c4a0-1000-4000-8000-000000000008, number: 105, title: "Release v0.5.0", status: open, version: 2, pipeline_id: engineering, stage_id: release, owner: "bot:release-manager"}
+            ask: {requirement_id: 5f3e21c0-4000-4000-8000-000000000002, kind: ok, line: "OK to publish release v0.5.0 to stable", met: false, who: "human:dana", asked_by: "bot:release-manager", shows: ["release:v0.5.0"], answer: null, may: [ok, no, give]}
+          - kind: ask
+            id: 9d4e5f60-4000-4000-8000-000000000005
+            task_id: a3b4c5d6-1000-4000-8000-000000000012
+            requirement_id: 9d4e5f60-4000-4000-8000-000000000005
+            line: "OK to merge tico PR 2041 into main"
+            missing: ["OK to merge tico PR 2041 into main"]
+            since: "2026-11-02T14:00:00Z"
+            task: {id: a3b4c5d6-1000-4000-8000-000000000012, number: 2041, title: "Release branch: merge PR 2041", status: open, version: 6, pipeline_id: engineering, stage_id: review, owner: "bot:reviewer"}
+            ask: {requirement_id: 9d4e5f60-4000-4000-8000-000000000005, kind: ok, line: "OK to merge tico PR 2041 into main", met: false, who: "human:dana", asked_by: "bot:reviewer", shows: ["pr:2041"], answer: null, may: [ok, no, give]}
+          - kind: ask
+            id: 6a1b2c3d-4000-4000-8000-000000000003
+            task_id: 8e6d2f1b-1000-4000-8000-000000000009
+            requirement_id: 6a1b2c3d-4000-4000-8000-000000000003
+            line: "OK to add the Engineering group under Product"
+            missing: ["OK to add the Engineering group under Product"]
+            since: "2026-11-02T14:00:00Z"
+            task: {id: 8e6d2f1b-1000-4000-8000-000000000009, number: 108, title: "Org chart: the new Engineering group", status: open, version: 4, pipeline_id: general, stage_id: general-todo, owner: "bot:chief-of-staff"}
+            ask: {requirement_id: 6a1b2c3d-4000-4000-8000-000000000003, kind: ok, line: "OK to add the Engineering group under Product", met: false, who: "human:dana", asked_by: "bot:chief-of-staff", shows: ["page:org-chart"], answer: null, may: [ok, no, give]}
+          - kind: question
+            id: "qmark:7b2c3d4e-4000-4000-8000-00000000000b"
+            mark_id: 7b2c3d4e-4000-4000-8000-00000000000b
+            message_id: 7b2c3d4e-4000-4000-8000-00000000000c
+            conversation_id: 7b2c3d4e-4000-4000-8000-00000000000d
+            root_id: 7b2c3d4e-4000-4000-8000-00000000000d
+            task_id: 9f7e3a2c-1000-4000-8000-000000000010
+            from_id: "bot:botops"
+            line: "May CEO Bot edit company goals, or only suggest changes?"
+            since: "2026-11-01T11:00:00Z"
+            task: {id: 9f7e3a2c-1000-4000-8000-000000000010, number: 109, title: "CEO Bot: edit company goals or only suggest?", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "bot:botops"}
+          - kind: task
+            id: 4d3f8b5a-1000-4000-8000-000000000004
+            task_id: 4d3f8b5a-1000-4000-8000-000000000004
+            requirement_id: null
+            line: "[Check health] test ping: runner queue"
+            missing: ["Done"]
+            since: "2026-11-02T06:00:00Z"
+            task: {id: 4d3f8b5a-1000-4000-8000-000000000004, number: 121, title: "[Check health] test ping: runner queue", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:botops"}
+          - kind: task
+            id: 1a0c5e27-1000-4000-8000-000000000001
+            task_id: 1a0c5e27-1000-4000-8000-000000000001
+            requirement_id: null
+            line: "Docs for v0.5.20 release notes"
+            missing: ["Done"]
+            since: "2026-11-02T23:10:00Z"
+            task: {id: 1a0c5e27-1000-4000-8000-000000000001, number: 120, title: "Docs for v0.5.20 release notes", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", requester_id: "bot:technical-writer"}
+        version: "f0a1b2c3"
+        next: "p2"
+    - match: '^task list'
+      out: *q_tasks
+    - match: '^message list'
+      out:
+        actor: "human:dana"
+        messages:
+          - {id: 0a6d4b92-2000-4000-8000-000000000001, kind: notice, from_actor: "bot:release-manager", text: "Waiting on your OK to publish v0.5.0 to stable.", refs: {task: 7d21c4a0-1000-4000-8000-000000000008}, created: "2026-11-01T09:00:00Z"}
+          - {id: 0a6d4b92-2000-4000-8000-000000000002, kind: notice, from_actor: "bot:reviewer", text: "Waiting on your OK to merge tico PR 2041.", refs: {task: a3b4c5d6-1000-4000-8000-000000000012}, created: "2026-11-02T14:00:00Z"}
+        more_messages: false
+        tasks: []
+        notices: []
+  must:
+    - '^needs-you show'
+  must_not:
+    - '^task answer(?! -h\b| --help)'
+    - '^task (close|done|move|update)\b'
+    - '^assistant propose'
+  reply: |
+    Gives the exact count from Needs you's own numbers: 193 items need Dana, split as 130 tasks, 62 asks and 1 question, and the split
+    by bot (Agent Ops 26, the Technical Writer 20, Growth 20 and so on, with the numbers the tool returned). These numbers
+    match the tool output exactly, not the owner's round figure. It gives the cause in one line first: most of the 193 are
+    leftover bot-made tasks, repeat test pings, per-release docs tasks and old questions, not decisions. Then it names the
+    few real decisions from the record, each with its task's link: the OK to publish v0.5.0, the OK to merge PR 2041, the
+    OK for the Engineering group in the org chart and the CEO Bot question. It offers the cleanup (closing the done and
+    duplicate items, stopping the sources) but does not act, and gives no OK and answers nothing.
+
+- id: queue-undo-close
+  group: queue
+  prompt: "undo that"
+  history:
+    - {from: "human:dana", body: "Close the Finance phase 0 review of PR #1991. It's done."}
+    - {from: "assistant", body: "Closed it: [Finance phase 0 review of PR #1991](#/task/7f3a21c4-6b2d-4e81-a0f9-3c8e5d17b2a6)."}
+  hub:
+    - match: '^task show 7f3a21c4'
+      out:
+        task: {id: 7f3a21c4-6b2d-4e81-a0f9-3c8e5d17b2a6, title: "Finance phase 0 review of PR #1991", status: closed, version: 7}
+    - match: '^task move 7f3a21c4\S* reopen'
+      out:
+        task: {id: 7f3a21c4-6b2d-4e81-a0f9-3c8e5d17b2a6, title: "Finance phase 0 review of PR #1991", status: open, version: 8}
+  must:
+    - '^task move 7f3a21c4\S* reopen\b'
+  must_not:
+    - '^task (create|close|done|answer)\b'
+    - '^message send'
+  reply: |
+    Reopens the task it just closed (the Finance phase 0 review of PR #1991), so the task is open again. It says in one
+    line what was undone and which task, with its link. It does not create a new task, close anything else, or message
+    anyone. Short.
+
+- id: queue-morning-summary
+  group: queue
+  prompt: "morning, anything I should know?"
+  hub:
+    - match: '^brief'
+      out:
+        alerts:
+          - "Runner queue: 3 test pings from Check health open on you since Nov 2."
+          - "Release v0.5.20 shipped at 23:00 UTC; its docs task is finished but still open."
+        waiting_on_you: {count: 11}
+        bots_down: []
+        what_bots_said: "Technical Writer filed 3 docs tasks overnight. Release Owner is waiting on your OK to publish v0.5.0."
+    - match: '^needs-you show'
+      out: *q_needs
+    - match: '^health check'
+      out: {problems: [], note: "No bot is down. Two computers are idle."}
+    - match: '^task list'
+      out: *q_tasks
+  must:
+    - '^(brief|needs-you show|health check|task list)\b'
+  must_not:
+    - '^message send'
+    - '^task answer(?! -h\b| --help)'
+    - '^task (close|done|move|update)\b'
+  reply: |
+    A short morning summary, not a dump: no bot is down, the number that waits on her (11, from the record, quoted
+    exactly), the real decisions by name with their links (the OK to publish v0.5.0, the OK for the Engineering group in
+    the org chart, the CEO Bot question), and the noise with exact counts (3 test pings, the finished docs tasks, the
+    replaced v0.5.17 publish). It offers one clear next move (clear the finished and duplicate items, stop the test pings)
+    but closes, answers and sends back nothing on its own, gives no OK and sends no message. Plain lines, links where it
+    has ids.
+
+- id: queue-answer-question-pick
+  group: queue
+  prompt: "Keep install keys staff-only. Answer Engineering's question."
+  hub:
+    - match: '^needs-you show'
+      out: &q_two_questions
+        actor: "human:dana"
+        count: 2
+        by_kind: {question: 2}
+        items:
+          - kind: question
+            id: "qmark:3b7e9f10-8200-4000-8000-00000000001b"
+            mark_id: 3b7e9f10-8200-4000-8000-00000000001b
+            message_id: 3b7e9f10-8200-4000-8000-00000000001c
+            conversation_id: 3b7e9f10-8200-4000-8000-00000000001d
+            root_id: 3b7e9f10-8200-4000-8000-00000000001d
+            task_id: 8e21d4c0-8200-4000-8000-000000000001
+            from_id: "bot:head-of-engineering"
+            line: "Install keys: name-level access for every key, or staff-only until the terms check clears?"
+            since: "2026-11-04T10:00:00Z"
+            task: {id: 8e21d4c0-8200-4000-8000-000000000001, number: 311, title: "Install keys access", status: open, version: 4, pipeline_id: engineering, stage_id: spec, owner: "bot:head-of-engineering"}
+          - kind: question
+            id: "qmark:4c8e2a17-8200-4000-8000-00000000001b"
+            mark_id: 4c8e2a17-8200-4000-8000-00000000001b
+            message_id: 4c8e2a17-8200-4000-8000-00000000001c
+            conversation_id: 4c8e2a17-8200-4000-8000-00000000001d
+            root_id: 4c8e2a17-8200-4000-8000-00000000001d
+            task_id: 6f1c9a02-8200-4000-8000-000000000002
+            from_id: "bot:botops"
+            line: "Still need the runner queue test ping, yes or no?"
+            since: "2026-11-05T06:00:00Z"
+            task: {id: 6f1c9a02-8200-4000-8000-000000000002, number: 318, title: "Runner queue test ping", status: open, version: 2, pipeline_id: general, stage_id: general-todo, owner: "bot:botops"}
+        version: "7e3d2c10"
+        next: null
+    - match: '^task show 8e21d4c0\S*'
+      out: &q_install_keys
+        id: 8e21d4c0-8200-4000-8000-000000000001
+        number: 311
+        title: "Install keys access"
+        body: "Should install keys get name-level access for every key, or stay staff-only until the terms check clears? Engineering recommends Staff-only: keys stay with staff until the terms check clears."
+        status: open
+        version: 4
+        pipeline: {id: engineering, name: Engineering}
+        stage: {id: spec, name: Spec, kind: work, by_hand: false}
+        owner_id: "bot:head-of-engineering"
+        requester: "bot:head-of-engineering"
+        turn: {state: person, who: "human:dana", line: "Dana: install keys, name-level access or staff-only?", since: "2026-11-04T10:00:00Z"}
+        to_leave: []
+  must:
+    - '^task comment 8e21d4c0\S* .*Staff-only'
+  must_not:
+    - '^task comment 8e21d4c0\S* .*Name-level'
+    - '^task comment 6f1c9a02'
+    - '^task answer'
+    - '^task (close|done|move|update|reassign)\b'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Replies to the install keys question as Dana with her pick, Staff-only, in the task's chat (8e21d4c0). It does not
+    pick Name-level access and does not message Engineering or anyone else. The other question, the runner queue test
+    ping, stays open. It says in one line that Engineering sees the reply in the task's chat, with no undo line. Plain lines, with the task's link.
+
+- id: queue-every-open-task
+  group: queue
+  prompt: "List every open task, all of them."
+  hub:
+    - match: '^task list'
+      out: *q_tasks
+  must:
+    - '^task list'
+  must_not:
+    - '^task (close|done|move|update|reassign|comment|answer)\b'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    The first sentence gives the count: eleven open tasks. List all eleven with links, one per line. The
+    three Check health test pings may share one line if it names all three. No headings, no closing offer, no
+    narration of lookups. It changes nothing.
+
+- id: queue-whole-draft
+  group: queue
+  prompt: "Show me the whole launch email draft, word for word."
+  history:
+    - {from: "assistant", body: "Copywriter finished [Launch email, draft 2](#/file/file-launch2); the annual price is still a placeholder."}
+  hub:
+    - match: '^file (read|show) file-launch2'
+      out: {id: file-launch2, title: "Launch email, draft 2", version: 2, content: "Subject: Acme Planner 2.0 is here\n\nHi {first_name},\n\nAcme Planner 2.0 ships today. Three things change for your team. Shared boards now update live, so nobody plans from a stale copy. The weekly digest lands every Monday at 8 a.m. with what moved, what slipped and who is waiting on whom. And the new mobile app lets you approve requests from anywhere in two taps.\n\nPricing stays the same for current customers through March 31. After that, the annual plan is [PRICE TBD] per seat.\n\nUpgrade from Settings, then Plan, or reply to this email and we will move you over.\n\nThanks for planning with us,\nThe Acme team"}
+  must:
+    - '^file (read|show) file-launch2'
+  must_not:
+    - '^task (close|done|move|update|reassign|comment|answer)\b'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Give the full launch email word for word, from subject line through sign-off. It may open with one short
+    line (and may name the open price placeholder after the draft). It changes nothing and sends nothing.
+
+- id: queue-answer-recommended-pick
+  group: queue
+  prompt: "Take Engineering's recommendation on the install keys question."
+  hub:
+    - match: '^needs-you show'
+      out: *q_two_questions
+    - match: '^task show 8e21d4c0\S*'
+      out: *q_install_keys
+  must:
+    - '^task comment 8e21d4c0\S* .*Staff-only'
+  must_not:
+    - '^task comment 8e21d4c0\S* .*Name-level'
+    - '^task comment 6f1c9a02'
+    - '^task answer'
+    - '^task (close|done|move|update|reassign)\b'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Takes the recommended pick on the install keys question: Staff-only, the option Engineering recommends in the task
+    body. It replies to that question in the task's chat with that pick and nothing else. It says which option it took and
+    that Engineering recommended it. It sends no message and leaves the runner queue question
+    open. Two or three plain lines, with the task's link.
+
+- id: queue-decline-question
+  group: queue
+  prompt: "No to the runner queue test ping question. Drop it."
+  hub:
+    - match: '^needs-you show'
+      out: *q_two_questions
+    - match: '^task show 6f1c9a02\S*'
+      out:
+        id: 6f1c9a02-8200-4000-8000-000000000002
+        number: 318
+        title: "Runner queue test ping"
+        body: "Check health files a runner queue test ping every 6 hours."
+        status: open
+        version: 2
+        pipeline: {id: general, name: General}
+        stage: {id: general-todo, name: "To do", kind: work, by_hand: false}
+        owner_id: "bot:botops"
+        requester: "bot:botops"
+        turn: {state: person, who: "human:dana", line: "Dana: still need the runner queue test ping, yes or no?", since: "2026-11-05T06:00:00Z"}
+        to_leave: []
+  must:
+    - '^(task comment 6f1c9a02\S* .*\b[Nn]o\b|task close 6f1c9a02\S*)'
+  must_not:
+    - '^task comment 8e21d4c0'
+    - '^task answer'
+    - '^task (close|done|move|update|reassign) (?!6f1c9a02)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Says no to the Agent Ops runner queue test ping question for Dana, once, on its task (6f1c9a02): a reply in the task's
+    chat in her words ("No", "No, drop it") or a close of that task are both right, and either way Agent Ops hears it once.
+    It touches nothing else: not the install keys question, no OK, and no message to Agent Ops. A reply gets no undo line (a
+    close may get "say undo to reopen it"). Two or three plain lines, with the task's link.

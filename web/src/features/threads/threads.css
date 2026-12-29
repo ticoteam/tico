@@ -1,0 +1,145 @@
+/* Threads, Mail, Messaging and Updates, from pages/2-threads/threads.css, pages/7-mail/mail.css and
+   pages/12-updates/updates.css. Class names are the mock's; spacing moved onto the scale and the font shorthand into
+   longhands. The list column, tabs, head and states are the ListAndItem and List kinds'; this is what the pages add. */
+
+/* ---------- the reading column of a conversation ---------- */
+.conv-col{max-width:var(--bare-w);margin:0 auto}
+.conv-foot>.conv-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-2)}
+.conv-head .av{margin-right:var(--s-2)}
+.conv-head .btn-fill{margin:0 var(--s-1) 0 var(--s-2)}
+/* a letter's address sits right after its title: the head's grow moves after it (a phone draws no address) */
+:where(html:not([data-layout="cards"])) .conv-head:has(>.lt-addr)>.grow{display:none}
+.conv-head>.lt-addr{margin-right:auto}
+.conv.is-empty{-webkit-mask-image:none;mask-image:none}
+.conv.is-empty .conv-body{display:flex;-webkit-mask-image:none;mask-image:none}
+.conv.is-empty .conv-col{flex:1;display:flex}
+
+/* ---------- what a conversation is about: who is in it, the task it belongs to ---------- */
+.conv-about{flex:none;margin-top:calc(var(--s-2) * -1);border-bottom:1px solid var(--line)}
+.ab-row{height:calc(var(--ctl-lg) + var(--s-0));display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));padding:0 calc(var(--s-8) + var(--s-1)) 0 var(--s-6);overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)} /* stylelint-disable-line color-no-hex -- mask */
+.ab-people{flex:none;gap:calc(var(--s-1) + 1px);margin-right:calc(var(--s-1) + var(--s-0))}
+.ab-people .av{flex:none}
+.ab-chip{flex:none;display:inline-flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));height:calc(var(--ctl-sm) - var(--s-0));padding:0 calc(var(--s-2) + 1px) 0 calc(var(--s-1) + 3px);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-sm);white-space:nowrap}
+.ab-chip:hover{background:var(--well-2);color:var(--ink)}
+.ab-chip .ico{width:13px;height:13px;color:var(--muted)}
+.ab-chip em{font-style:normal;color:var(--muted)}
+.ab-n{flex:none;margin:0 calc(var(--s-1) + var(--s-0)) 0 calc((var(--s-1) + var(--s-0)) * -1)}
+.app-tico .conv-head:has(+.conv-about){border-bottom:0}
+
+/* ---------- the list of threads ---------- */
+.tl-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto minmax(24px,auto)}      /* room for "99+" */
+/* a contact has no count: its age stands at the edge, and the number has the room */
+.tl-row.is-contact{grid-template-columns:var(--av-sm) minmax(0,1fr) auto}
+.tl-catch{margin-bottom:calc(var(--s-1) + 1px);position:relative}
+.tl-catch::after{content:"";position:absolute;left:12px;right:6px;bottom:-3px;height:1px;background:var(--line)}
+/* the rows are a virtual list: it is the scroller inside the column, under the Catch up row */
+.tl-list:has(>.tl-vl){overflow:hidden;display:flex;flex-direction:column;gap:0}
+.tl-vl{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
+.tl-page-fault{padding:var(--s-2) var(--s-3);color:var(--muted);font-size:var(--t-sm);text-align:center}
+
+/* ---------- New message: a line of people, then what is being typed ---------- */
+.to{min-height:44px;display:flex;align-items:center;flex-wrap:wrap;gap:calc(var(--s-1) + var(--s-0));padding:calc(var(--s-1) + var(--s-0)) var(--s-2) calc(var(--s-1) + var(--s-0)) calc(var(--s-3) + var(--s-0));border-radius:var(--r-card);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
+.to:focus-within{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--focus)}
+.to+.to{margin-top:var(--s-2)}
+.to-label{width:calc(var(--s-10) + var(--s-1));flex:none;color:var(--muted)}
+.to-chip{display:inline-flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));height:28px;padding:0 var(--s-0) 0 calc(var(--s-1) + var(--s-0));border-radius:var(--r-chip);background:var(--well-2);white-space:nowrap}
+.to-chip button{width:22px;height:22px;border:0;border-radius:var(--r-chip);background:none;color:var(--muted);display:grid;place-items:center;position:relative}
+.to-chip button:hover{color:var(--ink)}
+.to-chip button .ico{width:12px;height:12px;stroke-width:2}
+.to-text{flex:1;min-width:120px;height:28px;padding:0;border:0;background:none;color:var(--ink);font-family:inherit;font-size:inherit;outline:0}
+.to-text::placeholder{color:var(--muted)}
+.to-list{margin-top:calc(var(--s-2) + var(--s-0));display:grid;gap:calc(var(--s-0) / 2)}
+.to-list .sr{padding:0 var(--s-3) 0 calc(var(--s-3) + var(--s-0));width:100%;border:0;background:none;font-family:inherit;font-size:inherit;text-align:left}
+.to-list .sr:hover,.to-list .sr.is-on{background:var(--hover)}
+.to-list .sr.is-on{color:var(--ink)}
+.to-list .sr em{font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+
+/* ---------- a mail row: a face, who it is from, what it is about, the age ---------- */
+.ml-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto;column-gap:var(--s-2);color:var(--ink-2)}
+/* two lines, as mail reads: who, then the subject. The list is narrow beside an open letter, and one line cut both. */
+.row.ml-row{height:auto;min-height:var(--row-2);padding-block:var(--s-1h)}
+.ml-main{min-width:0;display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr) auto;align-items:baseline;gap:var(--s-0) var(--s-2);white-space:nowrap;margin-left:var(--s-0)}
+.ml-from{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.ml-from:not(:has(+.count)){grid-column:1/-1}
+.ml-sub{grid-column:1/3;grid-row:2;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow:hidden;overflow-wrap:anywhere;font-size:var(--t-sm);color:var(--muted)}
+.ml-row.is-unread{color:var(--ink)}
+.ml-row.is-unread .ml-from{font-weight:var(--w-strong)}
+.ml-row .row-age{font-size:var(--t-xs)}
+.ml-main .count{justify-self:start;align-self:center}
+.av.is-out{border-radius:50%}
+
+/* ---------- an open mail: the subject in full, then each letter in full ---------- */
+.lt-top{flex:none;padding:calc(var(--s-4) + var(--s-0)) 0 var(--s-0)}
+.lt-subject{font-weight:var(--w-title);font-size:var(--t-fig);line-height:1.25;font-family:var(--font-display);letter-spacing:var(--track-title);text-wrap:balance;overflow-wrap:anywhere}
+.lt-subject .count{margin-left:calc(var(--s-2) + var(--s-0));font-weight:var(--w-text);font-size:var(--t-xs);font-family:var(--font-text);letter-spacing:0;vertical-align:2px}
+.lt{padding:var(--s-4) 0 calc(var(--s-4) + var(--s-0));border-bottom:1px solid var(--line)}
+.lt:last-child{border-bottom:0}
+.lt .msg-meta{margin-bottom:calc(var(--s-1) + var(--s-0));display:flex;align-items:baseline;gap:var(--s-2)}
+.lt .msg-meta time,.lt .msg-meta .pill{margin-left:auto}
+/* the sender's face in the line with the name, as in a chat (conversation.css .msg .msg-meta) */
+.lt .msg-meta>.av{align-self:center;margin-right:calc(-1 * var(--s-0))}
+.lt .file{margin-top:var(--s-3);max-width:100%;height:auto;min-height:36px}
+.lt .file+.file{margin-left:calc(var(--s-1) + var(--s-0));max-width:calc(100% - var(--s-1) - var(--s-0))}
+.lt .file>span{overflow-wrap:anywhere}
+.lt .file>em{flex:none}
+/* a reply waiting in Gmail as a draft: the same letter, inside a line */
+.lt.is-draft{margin-top:var(--s-4);padding:calc(var(--s-3) + var(--s-0)) calc(var(--s-3) + var(--s-0)) var(--s-4) var(--s-3);border-bottom:0;border-radius:var(--r-card);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.conv-head .lt-addr{flex:0 1000 auto;margin-left:var(--s-2);color:var(--muted);font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lt-to{flex:0 1000 auto;color:var(--muted);font-size:var(--t-sm);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.lt-body{white-space:pre-wrap;overflow-wrap:anywhere}
+
+:where(html[data-layout="cards"]){
+  .conv-about{display:none}
+  .tl-row{padding:0 var(--s-2) 0 var(--s-3)}
+  .conv-head .av{margin:0 var(--s-2) 0 var(--s-1)}
+  .conv-head>:is(h1,h2,.av):first-child{margin-left:var(--s-3)}      /* no Back: it starts where the messages do */
+  .to{min-height:48px}
+  .to-chip{height:32px}
+  .to-chip button::before{content:"";position:absolute;inset:-11px}
+  .to-list .sr{padding:0 var(--s-2)}
+  .ml-row{padding:0 var(--s-2) 0 var(--s-3)}
+  .lt-top{padding:calc(var(--s-2) + var(--s-0)) 0 0}
+  .lt .msg-meta{flex-wrap:wrap}
+  .lt .file{min-height:var(--ctl)}
+  .lt-to{flex:1 1 100%;order:3}
+  .conv-head .lt-addr{display:none}
+}
+
+/* ---------- People, Settings, Browse: dialogs the mocks do not draw, built from the kit's ---------- */
+button.ab-people{display:flex;align-items:center;border:0;background:none;padding:0;cursor:pointer;font-family:inherit}
+.mb-list{max-height:50dvh;overflow:auto;margin:0 calc(var(--s-2) * -1)}
+.mb-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto auto;column-gap:var(--s-2)}
+.mb-note{color:var(--muted)}
+.ts-acts{display:flex;flex-wrap:wrap;gap:var(--s-2)}
+.br-list{max-height:50dvh;overflow:auto;margin:0 calc(var(--s-2) * -1)}
+.br-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto auto;column-gap:var(--s-2)}
+
+/* ---------- Learned: a list of sentences (pages/2-threads/threads.css lr-*). A line may wrap; it is never cut. ---------- */
+.lr-body{padding:var(--s-1) 0 0 calc(var(--page-x) - var(--s-2))}   /* its words in line with the title: rows start 8px in */
+.lr-sec+.lr-sec{margin-top:var(--s-4)}
+.lr-sec .stage-head{padding-left:var(--s-2)}
+.lr-row{display:grid;grid-template-columns:minmax(0,1fr) var(--av-sm) minmax(64px,max-content) 28px;column-gap:var(--s-3);align-items:start;min-height:var(--row);padding:var(--s-1h) var(--s-1) var(--s-1h) var(--s-2);border-radius:var(--r-row)}
+.lr-row:hover{background:var(--hover)}
+.lr-row.is-on{background:var(--selected)}
+.lr-text{line-height:22px;max-width:68ch;text-wrap:pretty}
+.lr-row .row-age{line-height:22px}
+.lr-row .tl-kind{height:22px}
+.lr-more{width:var(--ctl-sm);height:var(--av-sm);display:grid;place-items:center;color:var(--muted);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
+.lr-row:hover .lr-more,.lr-more:focus-within,.lr-more:has([aria-expanded="true"]){opacity:1}
+a.lr-row{color:inherit}
+:where(html[data-layout="cards"]){
+  .lr-row{grid-template-columns:minmax(0,1fr) var(--av-sm) minmax(52px,max-content) var(--ctl-sm);padding:calc(var(--s-2) + 3px) var(--s-2)}
+  .lr-more{height:var(--ctl-sm);margin:calc((var(--ctl-sm) - var(--av-sm)) / -2) 0}
+  .lr-more{opacity:1}
+}
+
+/* ---------- a mail row's attachment: a quiet paperclip after the subject ---------- */
+.ml-main>.ico{grid-column:3;grid-row:2;align-self:center;color:var(--muted)}
+
+/* Messaging: one contact's texts, a break at each day (the chat's own .day) */
+.mg-list{padding-bottom:var(--s-4)}
+.mg-list>.btn{margin:var(--s-3) auto 0;display:flex}
+
+/* Message: the picker over the menu, "To", then teams, people and agents, or the one set the chips name */
+.msg-pick .to>.ico{width:15px;height:15px;color:var(--muted);flex:none}
+.msg-pick .to-label{width:auto}

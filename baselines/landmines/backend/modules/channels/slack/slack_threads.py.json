@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/slack/slack_threads.py": {
+    "no-wide-select-star": 1
+  }
+}

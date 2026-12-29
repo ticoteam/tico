@@ -1,0 +1,476 @@
+"""Tico file hosting 1/2 (Dev 315): a company's files in Tico's bucket, handed over by Tico HQ, served from its
+ticofiles.com address. Spec tests 1, 4 and 7, and the app halves of 5 and 6 (Product roadmap "Tico file hosting
+through Gateway"). Fake S3 and a fake HQ only: no network."""
+
+import base64
+import hashlib
+import hmac
+import io
+import json
+import struct
+import threading
+import time
+import urllib.parse
+import zipfile
+import zlib
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from backend import tico_storage
+from backend.tests.helpers import tico_storage as fake_hq
+from backend.tests.helpers.api import headers, post  # noqa: F401
+from backend.tests.helpers.storage_delivery import S3, attach, task
+from backend.tests.helpers.tico_storage import (
+    ADDRESS,
+    Bucket,
+    HQ,
+    KEY,
+    KEY2,
+    NoWrite,
+    OFF,
+    Owner,
+    SECRET,
+    SIGNING,
+    TOKEN,
+    on,
+    tico,
+)
+
+
+def png():
+    """A 1x1 picture."""
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+def download(api, fid, who='ana-test', **options):
+    return api.get(f'/api/v2/files/{fid}', headers=headers(who), **options)
+
+
+def test_turning_it_on_stores_new_files_in_tico_storage_and_existing_files_still_open(api, tico):
+    """Spec 1: new files in Tico's storage, under the company's own folder; existing files still open. Keys come
+    from HQ, sealed, never shown."""
+    made, hq, sync = tico
+    tid = task(api)
+    before = attach(api, tid, 'before.txt', b'on the server disk before')
+    assert sync(report=True) == {"state": "off", "label": "Tico file hosting"}, 'not bought: nothing changes'
+    assert not api.app.state.blobs.bucket
+    assert hq.asked == [
+        ("GET", "https://gateway.example/files", "Bearer gk_test_0123456789abcdef", None),
+        (
+            "POST",
+            "https://gateway.example/files/total",
+            "Bearer gk_test_0123456789abcdef",
+            {"total_bytes": len(b'on the server disk before')},
+        ),
+    ], 'HQ gets the total for its estimate'
+
+    view = sync(on())
+    assert view['state'] == 'on' and view['address'] == ADDRESS and view['location'] == 'tico-files-us/c/acme'
+    after = attach(api, tid, 'after.txt', b'in tico storage')
+    bucket = made[KEY]
+    assert any(k.startswith('c/acme/blobs/') and v == b'in tico storage' for k, v in bucket.objects.items())
+    assert download(api, before).content == b'on the server disk before'
+    assert download(api, after).content == b'in tico storage'
+    assert b'on the server disk before' not in bucket.objects.values(), 'existing files move only when asked'
+    api.app.state.blobs.copy_local(api.app.state.store, threading.Event(), interval=0)
+    assert b'on the server disk before' not in bucket.objects.values(), 'not even by the background disk copy'
+    settings = api.app.state.store.settings
+    assert settings.visual_origin == '', "the files address is not the visual address (Dev 314's is)"
+
+    # The owner's storage page says so; the keys are sealed and never returned or logged.
+    page = api.get('/api/v2/system/storage', headers=headers())
+    assert page.status_code == 200 and page.json()['tico']['state'] == 'on'
+    with api.app.state.store.read() as c:
+        sealed = c.execute('SELECT secret FROM tico_storage').fetchone()['secret']
+        assert (
+            sealed.startswith('sealed:v1:') and SECRET not in sealed and TOKEN not in sealed and SIGNING not in sealed
+        )
+        logged = json.dumps([dict(r) for r in c.execute('SELECT * FROM events')])
+    for secret in (SECRET, TOKEN, SIGNING):
+        assert secret not in page.text + logged
+
+    from backend import health
+
+    with api.app.state.store.read() as c:
+        assert health.storage_view(c, settings)['bucket'] == 'tico-files-us', 'Health names where files go now'
+
+    # A restart reads it back from the vault.
+    from backend.blobs import Blobs
+    from backend import company_storage
+
+    again = Blobs(settings)
+    company_storage.startup(api.app.state.store, api.app.state.vault, again)
+    assert again.bucket == 'tico-files-us' and again.s3_key('0' * 64).startswith('c/acme/blobs/')
+
+
+def test_new_keys_for_the_same_place_are_swapped_in_and_asked_for_before_they_end(api, tico, monkeypatch):
+    """HQ's keys last an hour: each answer's keys are used from then on, with no new write check and nothing
+    interrupted, and HQ is asked again every 5 minutes, or sooner when the keys end first."""
+    made, hq, sync = tico
+    tid = task(api)
+    # HQ stamps whole seconds. Give both ends the same instant and keep the API event loop on real time.
+    instant = datetime.now(timezone.utc).replace(microsecond=0)
+    tick = 1000.0
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    with monkeypatch.context() as clocks:
+        clocks.setattr(fake_hq, "datetime", Clock)
+        clocks.setattr(tico_storage, "datetime", Clock)
+        clocks.setattr(tico_storage, "time", SimpleNamespace(monotonic=lambda: tick, time=time.time))
+        sync(on())
+        blobs, store = api.app.state.blobs, api.app.state.store
+        generation, probes = blobs._generation, len(made[KEY].calls)
+        assert tico_storage._due[id(store)] - tick == tico_storage.REFRESH, 'asked again in 5 minutes'
+
+        sync(on(key=KEY2, token=TOKEN + "-2", expires=12))
+        assert blobs._generation == generation, 'a move or copy under way carries on'
+        attach(api, tid, 'later.txt', b'signed with the new key')
+        assert hq.signed[-1] == TOKEN + "-2" and b'signed with the new key' in made[KEY].objects.values()
+        assert len(made[KEY].calls) == probes + 1, 'no new write check, only the upload'
+        assert tico_storage._due[id(store)] - tick == 12 * 60 - tico_storage.EARLY, '10 minutes before the keys end'
+
+        # The scheduler asks only when due, one answer at a time.
+        with tico_storage._lock:
+            assert store.file_store == (api.app.state.vault, blobs)
+        tick += 12 * 60 - tico_storage.EARLY - 1
+        assert tico_storage.sync_later(store, due_only=True) is None
+        hq.answer = OFF
+        tick += 1
+        import backend.tico_storage as T
+
+        asked = len(hq.asked)
+        original = T.ask
+        T.ask = lambda key, base, opener=None: original(key, base, hq)
+        try:
+            thread = tico_storage.sync_later(store, due_only=True)
+            assert thread is not None
+            thread.join(60)
+            assert not thread.is_alive()
+        finally:
+            T.ask = original
+        assert len(hq.asked) == asked + 1
+        # HQ keeps the files no longer: nothing is read from its bucket, and no more answers are due before the hour.
+        assert not blobs.bucket and blobs.place_at('tico-files-us/c/acme') is None and blobs.edge is None
+        assert tico_storage._due[id(store)] is None
+
+
+def test_hqs_answer_is_checked_before_anything_changes(api, tico):
+    made, hq, sync = tico
+    for bad, field in (
+        (on(prefix=''), 'prefix'),
+        (on(address='evil.example'), 'address'),
+        ({**on(), "state": "maybe"}, 'state'),
+        (on(bucket='Not A Bucket'), 'bucket'),
+        (on(expires=-1), 'credentials'),
+        (on(writes=False), 'writes'),
+        (on(access='none'), 'access'),
+        (on(signing={"key_id": "k1", "secret": "short"}), 'signing'),
+        # Neither may be left out: Tico's bucket would then be read directly, past the meter.
+        (on(signing=None), 'signing'),
+        (on(address=None), 'address'),
+    ):
+        view = sync(bad)
+        assert not api.app.state.blobs.bucket, field
+        assert field in view.get('error', field), field
+    assert api.app.state.store.settings.visual_origin == ''
+    # Keys that can't write are refused by the same check as the owner's own bucket, and nothing switches.
+    made[KEY] = NoWrite()
+    made[KEY].close = lambda: None
+    sync(on())
+    assert not api.app.state.blobs.bucket
+    with api.app.state.store.read() as c:
+        assert tico_storage.row(c) is None
+    # HQ without file hosting yet (404) changes nothing either.
+    hq.status = 404
+    assert sync(on())['state'] == 'off' and not api.app.state.blobs.bucket
+
+
+def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_access(api, tico, monkeypatch):
+    """Spec 7: the file and its version are refused, and no link to the company's address is handed out; a reader
+    with access is sent to a four-minute signed link on it, checked again on every request."""
+    made, hq, sync = tico
+    # The media worker (backend/file_metadata.py) reads each new picture once, through the company's address, on its
+    # own poll: it is stopped here and its work run below, so that read lands before any count, not inside one.
+    from backend.file_metadata import PENDING
+
+    worker = api.app.state.file_metadata
+    worker.stop.set()
+    worker.wake.set()
+    picture, tid = png(), task(api)
+    early = attach(api, tid, 'early.png', picture + b'early')
+    sync(on())
+    task_id = post(api, "tasks", {"owner": "ops", "title": "Private chart", "body": "x", "private": True}, "ben-test")[
+        "id"
+    ]
+    made_file = api.post(
+        f"/api/v2/tasks/{task_id}/files", files={'file': ('chart.png', picture)}, headers=headers("ben-test")
+    )
+    assert made_file.status_code == 200, made_file.text
+    fid = made_file.json()["file"]["id"]
+    digest = hashlib.sha256(picture).hexdigest()
+    assert f'c/acme/blobs/{digest[:2]}/{digest}' in made[KEY].objects
+    with api.app.state.store.read() as c:
+        waiting = [dict(r) for r in c.execute(PENDING, (float("inf"),))]
+    delivered = hq.edge.delivered.get(ADDRESS, 0)
+    for blob in waiting:
+        worker.process(blob)
+    assert hq.edge.delivered.get(ADDRESS, 0) == delivered + len(picture), "its preview read it once, metered"
+
+    for who in ("cara-test",):
+        for path in (f"/api/v2/files/{fid}", f"/api/v2/files/{fid}?v=1"):
+            refused = api.get(path, headers=headers(who), follow_redirects=False)
+            assert refused.status_code in (403, 404) and 'location' not in refused.headers, path
+            assert ADDRESS not in refused.text and 'tico-files-us' not in refused.text
+
+    from backend import visuals as V
+
+    forged = V.mint(V.key_for(api.app, api.app.state.store.settings), "human:cara", fid, 1)
+    refused = api.get("/visuals/" + forged, follow_redirects=False)
+    assert refused.status_code == 404 and 'location' not in refused.headers, 'nor its visual link'
+
+    signed_at = 1_800_000_000
+    with monkeypatch.context() as clock:
+        clock.setattr(tico_storage, "_signing_time", lambda: signed_at)
+        sent = api.get(f"/api/v2/files/{fid}", headers=headers("ben-test"), follow_redirects=False)
+    assert sent.status_code == 302, sent.text
+    link = urllib.parse.urlsplit(sent.headers['location'])
+    query = dict(urllib.parse.parse_qsl(link.query))
+    assert (link.scheme, link.netloc, link.path) == ("https", ADDRESS, f"/blobs/{digest[:2]}/{digest}")
+    assert int(query['e']) == signed_at + 240 and query['k'] == 'k1'
+    mac = hmac.new(SIGNING.encode(), f"{ADDRESS}\n{link.path}\n{query['e']}".encode(), hashlib.sha256).digest()
+    assert query['s'] == base64.urlsafe_b64encode(mac).rstrip(b'=').decode()
+    assert sent.headers['cache-control'] == 'private, no-store'
+    assert 'tico-files-us' not in sent.headers['location'] and 'amazonaws' not in sent.headers['location']
+    delivered = hq.edge.delivered.get(ADDRESS, 0)
+    part = api.get(
+        f"/api/v2/files/{fid}", headers={**headers("ben-test"), 'Range': 'bytes=0-7'}, follow_redirects=False
+    )
+    assert part.status_code == 206 and part.content == picture[:8], "a Range read streams from here"
+    assert part.headers['content-range'] == f"bytes 0-7/{len(picture)}"
+    assert hq.edge.delivered[ADDRESS] == delivered + 8, "read through the company's address"
+
+    # Everything else streams from here as before: a file not in Tico's bucket, one it holds under another type,
+    # and anything that is not a picture, video or audio.
+    assert download(api, early, follow_redirects=False).status_code == 200
+    text = attach(api, tid, 'notes.txt', b'plain words')
+    delivered = hq.edge.delivered.get(ADDRESS, 0)
+    streamed = download(api, text, follow_redirects=False)
+    assert streamed.status_code == 200 and streamed.content == b'plain words'
+    part = api.get(f'/api/v2/files/{text}', headers={**headers('ana-test'), 'Range': 'bytes=6-'})
+    assert part.status_code == 206 and part.content == b'words'
+    assert hq.edge.delivered[ADDRESS] == delivered + len(b'plain words') + len(b'words'), (
+        "streamed from here, read through the company's address, where it is counted"
+    )
+    key = f'c/acme/blobs/{digest[:2]}/{digest}'
+    made[KEY].meta[key] = ('text/html', 'inline')
+    api.app.state.blobs._edge_seen.clear()
+    assert api.get(f"/api/v2/files/{fid}", headers=headers("ben-test"), follow_redirects=False).status_code == 200
+
+
+def test_move_existing_files_copies_every_file_and_version_and_matches_the_estimate(api, tico):
+    """Spec 4: every file opens, every version is kept, GB moved matches the estimate; nothing is deleted, and the
+    owner is not charged delivery for Tico's own check of each copy."""
+    made, hq, sync = tico
+    tid = task(api)
+    first = attach(api, tid, 'notes.txt', b'version one')
+    second = attach(api, tid, 'notes.txt', b'version two, longer')
+    other = attach(api, tid, 'other.txt', b'another file')
+    sync(on())
+    attach(api, tid, 'since.txt', b'uploaded to tico storage already')
+    disk = api.app.state.blobs.directory
+    before = sorted(p.name for p in disk.rglob('*') if p.is_file())
+
+    shown = api.get('/api/v2/system/storage/move', headers=headers())
+    assert shown.status_code == 200, shown.text
+    estimate = shown.json()['estimate']
+    size = len(b'version one') + len(b'version two, longer') + len(b'another file')
+    assert (estimate['files'], estimate['bytes'], estimate['to']) == (3, size, 'tico-files-us/c/acme')
+    assert (
+        api.post('/api/v2/system/storage/move', json={'expect_bytes': size}, headers=headers('ben-test')).status_code
+        == 403
+    )
+    changed = api.post('/api/v2/system/storage/move', json={'expect_bytes': size - 1}, headers=headers())
+    assert changed.status_code == 409 and 'estimate' in changed.text
+    # Another start that gets in after the running check is refused the same way, not with a server error.
+    listed = tico_storage.pending
+
+    def raced(c, *args):
+        c.execute(
+            "INSERT INTO storage_moves(id,target,state,started_at,started_by,estimate_files,estimate_bytes) "
+            "VALUES('other','x','running','2026-10-23T00:00:00Z','owner',0,0)"
+        )
+        return listed(c, *args)
+
+    tico_storage.pending = raced
+    try:
+        raced_start = api.post('/api/v2/system/storage/move', json={'expect_bytes': size}, headers=headers())
+    finally:
+        tico_storage.pending = listed
+    assert raced_start.status_code == 409 and 'move_running' in raced_start.text, raced_start.text
+
+    delivered = dict(hq.edge.delivered)
+    tico_storage.start_move(api.app.state.store, api.app.state.blobs, Owner(), size, wait=True)
+    assert hq.edge.delivered == delivered, "each copy is checked by S3's own SHA-256, not read back through the edge"
+    move = api.get('/api/v2/system/storage/move', headers=headers()).json()
+    assert move['move']['state'] == 'done' and move['move']['matches'], move
+    assert (move['move']['moved_files'], move['move']['moved_bytes']) == (3, size)
+    assert move['estimate']['files'] == 0, 'nothing left to move'
+    stored = set(made[KEY].objects.values())
+    assert {b'version one', b'version two, longer', b'another file'} <= stored
+    assert sorted(p.name for p in disk.rglob('*') if p.is_file()) == before, 'the source is never deleted'
+    # Reads now come from Tico storage: with this disk's copies gone, every version still opens.
+    for path in disk.rglob('*'):
+        if path.is_file() and not path.name.startswith('.'):
+            path.unlink()
+    for fid, data in ((first, b'version one'), (second, b'version two, longer'), (other, b'another file')):
+        assert download(api, fid).content == data
+
+    # After a restart the server no longer knows what it uploaded there itself: the move finds it held and does not
+    # copy it again.
+    api.app.state.blobs._landed.clear()
+    estimate = api.get('/api/v2/system/storage/move', headers=headers()).json()['estimate']
+    assert estimate['files'] == 1
+    puts = len(made[KEY].calls)
+    tico_storage.start_move(api.app.state.store, api.app.state.blobs, Owner(), estimate['bytes'], wait=True)
+    move = api.get('/api/v2/system/storage/move', headers=headers()).json()
+    assert move['move']['state'] == 'done' and move['move']['matches'] and move['estimate']['files'] == 0, move
+    assert len(made[KEY].calls) == puts
+
+
+def test_a_copy_that_does_not_verify_is_not_recorded(api, tico):
+    made, hq, sync = tico
+    tid = task(api)
+    attach(api, tid, 'a.txt', b'good bytes')
+    sync(on())
+    made[KEY].corrupt = True
+    shown = api.get('/api/v2/system/storage/move', headers=headers()).json()['estimate']
+    tico_storage.start_move(api.app.state.store, api.app.state.blobs, Owner(), shown['bytes'], wait=True)
+    move = api.get('/api/v2/system/storage/move', headers=headers()).json()
+    assert move['move']['state'] == 'failed' and not move['move']['matches'] and move['move']['failed'] == 1
+    assert move['estimate']['files'] == 1, 'still to move'
+    with api.app.state.store.read() as c:
+        assert not c.execute('SELECT 1 FROM blob_locations').fetchone()
+
+
+def test_stopping_offers_the_export_and_new_files_go_back_to_own_storage(api, tico):
+    """Spec 5 (app half): export offered; new files to the company's own storage; Tico's files still open."""
+    made, hq, sync = tico
+    tid = task(api)
+    sync(on())
+    in_tico = attach(api, tid, 'kept.txt', b'stored in tico')
+    sync(on(state='stopped'))
+    assert not api.app.state.blobs.bucket, "new files go to the server's own storage again"
+    attach(api, tid, 'back.txt', b'back on the disk')
+    assert b'back on the disk' not in made[KEY].objects.values()
+    assert download(api, in_tico).content == b'stored in tico'
+
+    export = api.get('/api/v2/system/storage/export', headers=headers('ben-test'))
+    assert export.status_code == 403, export.text
+    delivered = hq.edge.delivered.get(ADDRESS, 0)
+    export = api.get('/api/v2/system/storage/export', headers=headers())
+    assert export.status_code == 200 and export.headers['content-type'] == 'application/zip'
+    assert hq.edge.delivered[ADDRESS] == delivered + len(b'stored in tico'), 'the export reads through the address'
+    archive = zipfile.ZipFile(io.BytesIO(export.content))
+    contents = {archive.read(name) for name in archive.namelist()}
+    assert {b'stored in tico', b'back on the disk'} <= contents and 'manifest.json' in archive.namelist()
+
+    # Move files back: the same move, into the company's own storage, so nothing is lost to HQ's 30-day delete.
+    estimate = api.get('/api/v2/system/storage/move', headers=headers()).json()['estimate']
+    assert estimate['to'] == "this server's disk" and estimate['files'] == 1
+    delivered = hq.edge.delivered[ADDRESS]
+    started = api.post('/api/v2/system/storage/move', json={'expect_bytes': estimate['bytes']}, headers=headers())
+    assert started.status_code == 200, started.text
+    for thread in threading.enumerate():
+        if thread.name == 'tico-storage-move':
+            thread.join(60)
+    move = api.get('/api/v2/system/storage/move', headers=headers()).json()['move']
+    assert move['state'] == 'done' and move['matches'], move
+    assert hq.edge.delivered[ADDRESS] == delivered + len(b'stored in tico'), 'so does Move files back'
+    made[KEY].offline = True
+    assert download(api, in_tico).content == b'stored in tico'
+
+
+def test_the_owners_export_leaves_out_files_private_to_someone_else(api, tico):
+    made, hq, sync = tico
+    sync(on())
+    secret_task = post(api, "tasks", {"owner": "cara", "title": "Cara's", "body": "x", "private": True}, "cara-test")[
+        "id"
+    ]
+    r = api.post(
+        f"/api/v2/tasks/{secret_task}/files",
+        json={"name": "mine.txt", "text": "cara only"},
+        headers=headers("cara-test"),
+    )
+    assert r.status_code == 200, r.text
+    export = api.get('/api/v2/system/storage/export', headers=headers())
+    assert export.status_code == 200
+    archive = zipfile.ZipFile(io.BytesIO(export.content))
+    assert b'cara only' not in {archive.read(n) for n in archive.namelist()}
+    assert int(export.headers['x-tico-left-out']) >= 1
+
+
+def test_the_export_is_the_owners_alone_and_answers_the_zip_it_declares(api):
+    from backend.auth import Identity
+    from backend.tests.helpers.company import bot
+
+    identities = api.app.state.store.settings.test_identities
+    identities['ana-assistant'] = Identity('human:ana', 'owner', 'ana@acme.example', via='assistant', confirmed=True)
+    for token in ('ben-test', 'ana-assistant', bot(api, 'ops')):
+        refused = api.get('/api/v2/system/storage/export', headers=headers(token))
+        assert refused.status_code == 403, (token, refused.text)
+    op = api.get('/api/v2/openapi.json', headers=headers()).json()['paths']['/api/v2/system/storage/export']['get']
+    export = api.get('/api/v2/system/storage/export', headers=headers())
+    assert export.status_code == 200 and list(op['responses']['200']['content']) == [export.headers['content-type']]
+    assert export.headers['x-tico-left-out'] == '0' and 'X-Tico-Left-Out' in op['responses']['200']['headers']
+    assert json.loads(zipfile.ZipFile(io.BytesIO(export.content)).read('manifest.json'))['files'] == 0
+
+
+def test_credits_out_existing_files_open_and_uploads_follow_the_rule(api, tico):
+    """Spec 6 (app half): files stay readable; new uploads go to the company's own storage, or are refused with a
+    plain reason when it can't take them."""
+    made, hq, sync = tico
+    tid = task(api)
+    sync(on())
+    in_tico = attach(api, tid, 'kept.txt', b'stored in tico')
+    sync(on(state='credits_out'))
+    assert download(api, in_tico).content == b'stored in tico'
+    own = attach(api, tid, 'own.txt', b'on the server disk now')
+    assert b'on the server disk now' not in made[KEY].objects.values()
+    assert download(api, own).content == b'on the server disk now'
+
+    # With the company's own bucket refusing writes, the upload is refused with a plain reason.
+    from backend import company_storage
+
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO company_storage(id,bucket,prefix,region,access_key_id,secret,active,created_at,created_by) "
+            "VALUES('own','acme-files','','us-west-2','AKIAEXAMPLENOWR0001',?,1,'2026-10-23T00:00:00Z','human:ben')",
+            (api.app.state.vault.cipher.seal(c, 'company_storage:own', 'example-secret'),),
+        )
+    company_storage.apply(api.app.state.store, api.app.state.vault, api.app.state.blobs, copy=False, checked=True)
+    refused = api.post(
+        f'/api/v2/tasks/{tid}/files', files={'file': ('late.txt', b'no room')}, headers=headers('ana-test')
+    )
+    assert refused.status_code == 503, refused.text
+    assert refused.json()['error']['code'] == 'storage_paused'
+    assert 'Gateway credits have run out' in refused.text and 'AccessDenied' in refused.text
+    assert SECRET not in refused.text
+    assert download(api, in_tico).content == b'stored in tico'
+
+    # Credits added: HQ says on again, and new files go to Tico storage.
+    sync(on())
+    attach(api, tid, 'again.txt', b'tico again')
+    assert b'tico again' in made[KEY].objects.values()

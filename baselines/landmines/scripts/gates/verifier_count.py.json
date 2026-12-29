@@ -1,0 +1,5 @@
+{
+  "scripts/gates/verifier_count.py": {
+    "no-multiline-bol-whitespace-regex": 1
+  }
+}

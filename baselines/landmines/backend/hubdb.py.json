@@ -1,0 +1,6 @@
+{
+  "backend/hubdb.py": {
+    "no-new-hubdb-def": 33,
+    "no-wide-select-star": 2
+  }
+}

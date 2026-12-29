@@ -1,0 +1,215 @@
+import type { ChatMessage } from '@/conversation';
+import { decodePart } from '@/lib/decode';
+
+/* Each page's first-visit intro (plan: setup walkthrough v4, Part 3): one plain message from Tico in its chat, and up to
+   three spotlights on the page's own elements. It plays once per person per page (preference intros.seen) and again on
+   Tico's "Show me how this works" chip. Words only: nothing in it is a button.
+   Plain data and a small store that Intro.tsx, Tico's sheet and its chips read. */
+
+export interface Beat {
+  /** The element it points at: the first match on the page; a beat whose element is not there is skipped. */
+  sel: string;
+  label: string;
+}
+
+export interface Intro {
+  line: string;
+  beats?: readonly Beat[];
+}
+
+export const INTROS: Readonly<Record<string, Intro>> = {
+  tasks: {
+    line: 'Everything your agents made, in order of what moves the goal.',
+    beats: [
+      { sel: '.col-flow', label: 'Flow: one by one' },
+      { sel: '[data-target="tasks:new"]', label: 'Ask for something new' },
+    ],
+  },
+  products: { line: 'What you sell, watched by an agent.' },
+  risk: { line: 'What could stop you winning, found before it bites.' },
+  listening: { line: 'What customers say everywhere, sorted into themes.' },
+  contacts: { line: 'Every customer and relationship gets its own agent that remembers everything.' },
+  finance: {
+    line: 'Bring in your books. Get a P&L, and give agents budgets.',
+    beats: [{ sel: '.page-tabs a[href*="tab=budgets"]', label: 'Agents spend only what you budget' }],
+  },
+  // The constitution is a locked doc at the top of Rules, not a page of its own: its beat is here.
+  rules: {
+    line: 'Rules between agents, with you, and with outsiders. Each shows who made it.',
+    beats: [{ sel: '[data-target="constitution"]', label: 'Above every rule: agents can’t change it' }],
+  },
+  routines: { line: 'Put repeat work on a schedule.' },
+  usage: { line: 'Two meters: your plan runs agents; the credit runs rule checks.' },
+  tools: {
+    line: 'Connect a tool once. Agents use it, but never see the password.',
+    beats: [{ sel: '[data-target^="tool:"]', label: 'Tico holds the keys' }],
+  },
+  skills: {
+    line: 'Save how your company does a job. Every agent follows it.',
+    beats: [{ sel: '[data-target="skills:new"]', label: 'Save one' }],
+  },
+  agent: {
+    line: 'Coach an agent from its own work. Its page updates as you talk.',
+    beats: [{ sel: '.pane.page', label: 'Its goal and its work' }],
+  },
+  teammate: { line: 'Hand work to a person in one tap.' },
+  company: { line: 'Your company at a glance. Each section has its own agent.' },
+  pipeline: { line: 'Shape how work moves: its stages, and who does each.' },
+  inbox: { line: 'Everything that waits on you across tasks, threads and mail, one card at a time.' },
+  improve: { line: 'Changes applied to how the company runs, with Undo.' },
+  alignment: { line: 'Every teammate’s goals and newest update, on the org chart.' },
+  permissions: { line: 'See who can access people, agents, tools, keys, and company rules in one place.' },
+  tags: { line: 'Tags gather tasks from every pipeline.' },
+  learned: { line: 'What Tico has learned about how you work.' },
+  calendar: { line: 'Meetings, launches and deadlines land here. Agents add them as they plan.' },
+  files: { line: 'Uploads attach to the task you choose.' },
+  pages: { line: 'Find published pages, open a version, or duplicate a template.' },
+  docs: { line: 'Agents write plans and reports here. You can too.' },
+  threads: { line: 'Every conversation with people and agents, in one place.' },
+  settings: { line: 'Company settings: people, agents, plans, billing. Your own settings are under your name.' },
+};
+
+const COMPANY = new Set(['products', 'risk', 'listening', 'finance', 'rules', 'routines', 'usage']);
+const LIBRARY = new Set(['contacts', 'tools', 'skills', 'files', 'docs', 'pages']);
+const THREAD_TABS = new Set(['catch-up', 'mail', 'messaging']);
+const SINGLE = new Set(['calendar', 'improve', 'inbox', 'learned']);
+
+/** The intro an address has: an INTROS key, `who` for a teammate's page (agent or person, from the directory), or
+    null (a task, a thread, a doc, a call, and `/`, which only passes on to Tasks). A page's tabs are its own. */
+export function introKey(path: string): string | null {
+  const [top, a, b] = path.replace(/^\/next(?=\/|$)/, '').split('/').filter(Boolean);
+  if (top === undefined) return null;
+  if (SINGLE.has(top)) return a ? null : top;
+  switch (top) {
+    case 'tasks':
+      // the board, any pipeline's, and a pipeline's editor; a task is a chat
+      return b === 'edit' ? 'pipeline' : b ? null : 'tasks';
+    case 'company':
+      if (!a) return 'company';
+      return COMPANY.has(a) ? a : null;
+    case 'library':
+      return !a ? 'docs' : !b && LIBRARY.has(a) ? a : null;
+    case 'threads':
+      return !a || THREAD_TABS.has(a) ? 'threads' : null;
+    case 'settings':
+      return a === 'style-guide' ? null : 'settings';
+    case 'alignment':
+    case 'permissions':
+      return a ? null : top;
+    case 'rules':
+      return !a || a === 'links' ? 'rules' : null;
+    case 'tags':
+      return top;
+    case 'updates':
+      return 'alignment';
+    case 'team':
+      return a && !b ? 'who' : null;
+    default:
+      return null;
+  }
+}
+
+/** Whose page `/team/<who>` is: the address's part, decoded. */
+export function teamWho(path: string): string | undefined {
+  const m = /^(?:\/next)?\/team\/([^/]+)\/?$/.exec(path);
+  return m ? decodePart(m[1]!) : undefined;
+}
+
+/* ---------------------------------------------------------------- what is playing */
+
+/** The page whose intro plays on this visit, from when it was said until the page is left: its spotlights run, and
+    "Show me how this works" waits. */
+export interface Shown {
+  key: string;
+  /** When it was said: its message's time. */
+  at: string;
+}
+
+/** The sender of Tico's own lines that are the app's words, not stored messages (as the first run's are). */
+const TICO = 'bot:tico';
+
+let shown: Shown | null = null;
+/** The spotlight on now (-1: none). */
+let beat = -1;
+let here: string | null = null;
+let replays = 0;
+/** Every intro said on this page's life, as Tico's messages: they stay in its chat like any other. */
+let said: readonly ChatMessage[] = [];
+const heard = new Set<() => void>();
+const tell = () => {
+  for (const fn of heard) fn();
+};
+
+export const subscribe = (fn: () => void) => {
+  heard.add(fn);
+  return () => heard.delete(fn);
+};
+export const nowShown = () => shown;
+export const nowBeat = () => beat;
+export const hereKey = () => here;
+export const replayCount = () => replays;
+export const nowSaid = () => said;
+
+/** Tico says the page's line in its chat, and its spotlights start (none on a phone). */
+export function play(key: string): void {
+  const intro = INTROS[key];
+  if (!intro) return;
+  const at = new Date().toISOString();
+  shown = { key, at };
+  said = [...said, { id: `tmp:intro:${key}:${said.length}`, sender_id: TICO, body: intro.line, created_at: at }];
+  beat = intro.beats?.length && !isPhone() ? 0 : -1;
+  tell();
+}
+
+/** The page is left: its spotlights end; what Tico said stays. */
+export function stop(): void {
+  if (!shown) return;
+  shown = null;
+  beat = -1;
+  tell();
+}
+
+/** A fresh session: nothing said or showing. */
+export function reset(): void {
+  shown = null;
+  beat = -1;
+  here = null;
+  said = [];
+  tell();
+}
+
+/** The next spotlight, or none after the last. */
+export function nextBeat(): void {
+  if (!shown) return;
+  beat = beat + 1 < (INTROS[shown.key]?.beats?.length ?? 0) ? beat + 1 : -1;
+  tell();
+}
+
+/** The open page's intro for this person (Intro.tsx resolves a teammate's page from the directory). */
+export function setHere(key: string | null): void {
+  if (here === key) return;
+  here = key;
+  tell();
+}
+
+/** "Show me how this works": the open page's intro again. False when this page has none. */
+export function askReplay(): boolean {
+  if (!here) return false;
+  replays += 1;
+  tell();
+  return true;
+}
+
+/** The phone's cards (shell Frame sets the layout on the root before the first paint): no spotlights. */
+export const isPhone = () => typeof document !== 'undefined' && document.documentElement.dataset.layout === 'cards';
+
+/** What covers the page now: a phone's card up ('phone:none|tico|menu|chat', PhoneCards `data-card`), or on a
+    computer whether Tico's sheet is drawn and not tucked to its edge ('open' or 'shut'). */
+export function sheetsNow(): string {
+  if (isPhone()) return `phone:${document.querySelector<HTMLElement>('.phone')?.dataset.card ?? 'none'}`;
+  return document.querySelector('[data-sheet="tico"]:not([data-shut])') ? 'open' : 'shut';
+}
+
+/** Whether Tico's chat is in view to say it: its sheet open on a computer, its card up on a phone, and the chat there
+    (on, with a room). Else the intro waits; nothing is drawn over the page. */
+export const chatInView = (sheets: string, chat: boolean): boolean => chat && (sheets === 'open' || sheets === 'phone:tico');

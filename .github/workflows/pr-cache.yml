@@ -1,0 +1,180 @@
+# Keeps the main-branch caches PR checks (pr-checks.yml) restore from fresh, now that main pushes run no PR checks.
+# It runs on GitHub-hosted runners, as PR checks do, so the caches it saves are GitHub's own: a pull request reads its
+# own caches and main's; caches it saves stay with it. GitHub evicts a cache unused for seven days, and a repository's
+# caches share 10 GB, so the least recently used go first. Each job here first looks its keys up without downloading
+# anything: a hit ends the job in about a minute, and only a missing key (a dependency, toolchain or runner-image change,
+# or an evicted entry) builds and saves it. Every key and path below must match its step in pr-checks.yml
+# (scripts/tests/test_pr_checks.py).
+name: PR caches
+
+on:
+  schedule:
+    - cron: '23 9 * * *'
+  push:
+    branches: [main]
+    paths:
+      - backend/requirements*.txt
+      - package-lock.json
+      - scripts/ci_install.sh
+      - scripts/rust_checks.sh
+      - scripts/pinned_tool.sh
+      - scripts/check_formal.py
+      - docker/sqlite.sh
+      - docker/versions.env
+      - .github/actions/sqlite/action.yml
+      - '**/Cargo.lock'
+      - '**/Cargo.toml'
+      - .github/workflows/pr-cache.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  python:
+    # pip, the installed venv and npm: what the plan and static jobs' Install fills.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk only when under 30 GB free (hosted ubuntu-24.04 x64 runners start with about 85 GB)
+        run: bash scripts/ci/free_disk.sh 30
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - id: node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - id: venv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/venv
+          key: venv-ubuntu24-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ hashFiles('backend/requirements-dev.txt', 'scripts/ci_install.sh') }}
+          lookup-only: true
+      - name: Fill the missing caches (saved when the job ends)
+        if: steps.python.outputs.cache-hit != 'true' || steps.venv.outputs.cache-hit != 'true' || steps.node.outputs.cache-hit != 'true'
+        timeout-minutes: 11
+        run: bash scripts/ci_install.sh python
+
+  sqlite:
+    # The SQLite build every CI Python job restores (.github/actions/sqlite), per CPU. This is its only writer: those jobs
+    # restore only, so no pull request or dispatched run can put a library in main's cache.
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: key
+        run: |
+          key=$(TICO_VERSIONS_ENV=docker/versions.env sh docker/sqlite.sh key)
+          [[ $key =~ ^tico-sqlite-[a-z0-9.]+-[a-z0-9_]+-[0-9a-f]{16}$ ]] || { echo "::error::bad SQLite cache key '$key'"; exit 1; }
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico-sqlite
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        # The build and the patchelf that links it, so a job that restores them needs no apt.
+        run: |
+          TICO_VERSIONS_ENV=docker/versions.env sh docker/sqlite.sh build "$HOME/.cache/tico-sqlite"
+          TICO_VERSIONS_ENV=docker/versions.env sh docker/sqlite.sh tools "$HOME/.cache/tico-sqlite"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico-sqlite
+          key: ${{ steps.key.outputs.key }}
+
+  pinned-tools:
+    # shellcheck, actionlint and OSV-Scanner (scripts/pinned_tool.sh): what the static checks, merge commit checks and
+    # advisories jobs restore.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico/tools
+          key: pinned-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pinned_tool.sh') }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/pinned_tool.sh shellcheck --version && bash scripts/pinned_tool.sh actionlint -version
+          bash scripts/pinned_tool.sh osv-scanner --version
+      - id: everystate
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico/everystate
+          key: everystate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/check_formal.py') }}
+          lookup-only: true
+      - if: steps.everystate.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+      - if: steps.everystate.outputs.cache-hit != 'true'
+        run: |
+          ver=$(python3 -c "import importlib.util; s=importlib.util.spec_from_file_location('cf','scripts/check_formal.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.VERSION)")
+          mkdir -p "$HOME/.cache/tico/everystate"
+          npm --prefix "$HOME/.cache/tico/everystate" install --no-save --no-audit --no-fund "everystate@${ver}"
+
+  rust-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk only when under 30 GB free (hosted ubuntu-24.04 x64 runners start with about 85 GB)
+        run: bash scripts/ci/free_disk.sh 30
+      - id: cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            runner-rs -> target
+            relay-rs -> target
+            tools/release-command -> target
+            tools/trust-list-check -> target
+          shared-key: pr-rust-lint
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: bash scripts/rust_checks.sh
+
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk only when under 30 GB free (hosted ubuntu-24.04 x64 runners start with about 85 GB)
+        run: bash scripts/ci/free_disk.sh 30
+      - id: cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: runner-rs -> target
+          shared-key: pr-conformance
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: runner-rs
+        # The conformance tests build the release runner (runner_support/engine.py) and run cargo test.
+        run: cargo build --release --locked && cargo test --locked --no-run

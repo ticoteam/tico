@@ -1,0 +1,61 @@
+# Uploads the Tico iOS app (ios/) to TestFlight whenever ios/ changes on main, or on manual dispatch
+# (for example, to refresh Apple's 90-day TestFlight build expiry). Never submits to App Store Review:
+# Tico Internal automatically delivers every valid upload to internal testers.
+name: iOS TestFlight
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, sign, and verify the IPA without uploading to TestFlight
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One upload at a time so concurrent merges never compute the same next build number.
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select newest installed Xcode
+        run: |
+          newest="$(find /Applications -maxdepth 1 -name 'Xcode*.app' 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$newest" ]; then
+            sudo xcode-select -s "$newest/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Build, sign, and upload to TestFlight
+        env:
+          IOS_DIST_CERT_P12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_ASC_KEY_P8: ${{ secrets.IOS_ASC_KEY_P8 }}
+          IOS_ASC_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
+          IOS_ASC_ISSUER_ID: ${{ secrets.IOS_ASC_ISSUER_ID }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          if [ -z "$IOS_DIST_CERT_P12" ] || [ -z "$IOS_ASC_KEY_P8" ] || [ -z "$IOS_ASC_KEY_ID" ] || [ -z "$IOS_ASC_ISSUER_ID" ]; then
+            echo "::warning::Missing IOS_* TestFlight secrets; running TicoCore tests only."
+            swift test --package-path ios/TicoCore
+            exit 0
+          fi
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 -u ios/scripts/testflight.py "${args[@]}"

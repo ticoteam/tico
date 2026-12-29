@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/performance.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 40,
+        "endColumn": 56,
+        "lineCount": 1
+      }
+    ]
+  }
+}

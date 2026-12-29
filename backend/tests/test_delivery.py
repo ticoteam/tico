@@ -1,0 +1,387 @@
+"""Steer, queue, defer (backend/delivery.py): a deferred item's deadline starts one run per session, once, and only
+for an active bot; a defer rides along only on a turn in its own session; chat messages and notes take the same words. A
+task is never deferred: a task for a bot wakes it."""
+
+import pytest
+
+from backend import delivery
+from backend.store import H
+from backend.tests.helpers.api import claim, headers, post
+from backend.tests.helpers.delivery import fired, job_of, rows, setup, tick
+
+
+def test_a_deadline_starts_one_run_for_its_session_once(api):
+    machine = setup(api)
+    task = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Plan the launch",
+            "body": "For the team.",
+        },
+    )
+    path = f"tasks/{task['id']}/comments"
+    first = post(api, path, {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "30m"})["comment"]
+    second = post(api, path, {"to": "ops", "text": "Then the docs.", "delivery": "defer", "defer_for": "2h"})["comment"]
+    assert job_of(api, first["id"]) is None and job_of(api, second["id"]) is None
+
+    tick(api, 20)
+    assert fired(api) == []
+    # The earliest deadline came: one run for the room, on its newest waiting comment, carrying both.
+    tick(api, 31)
+    assert job_of(api, second["id"])[1] == "queued" and job_of(api, first["id"]) is None
+    assert {r["fired_job"] for r in rows(api, kind="comment")} == {second["id"]}
+    # A restarted scheduler, and the later deadline, start nothing more.
+    tick(api, 31)
+    tick(api, 130)
+    assert fired(api) == [second["id"]]
+    # The run is an ordinary turn on the task: it carries both comments and settles the task's own wait.
+    attempt = post(api, "jobs/claim", {"next_run": True}, token=machine["token"])["attempt"]
+    assert attempt["message"]["id"] == second["id"]
+    assert attempt["deferred"].split("\n")[0] == "Deferred since your last turn: 2 comments"
+    assert "Billing first." in attempt["deferred"] and "Then the docs." not in attempt["deferred"]
+    assert {r["how"] for r in rows(api, bot="ops")} == {"carried"}
+
+
+def test_a_paused_bot_is_not_woken_until_it_is_active_again(api):
+    setup(api)
+    task = post(api, "tasks", {"owner": "ops", "title": "Plan the launch", "body": "For the team."})
+    held = post(
+        api,
+        f"tasks/{task['id']}/comments",
+        {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "30m"},
+    )["comment"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE slug='ops'")
+        assert delivery.next_due(c) is None, "a paused bot's deadline keeps no server awake"
+    tick(api, 31)
+    assert job_of(api, held["id"]) is None
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE slug='ops'")
+        assert delivery.next_due(c) == rows(api, item=held["id"])[0]["due_at"]
+    tick(api, 32)
+    assert job_of(api, held["id"])[1] == "queued"
+
+
+def test_a_deferred_item_already_gone_starts_nothing(api):
+    setup(api)
+    task = post(api, "tasks", {"owner": "ops", "title": "Plan the launch", "body": "For the team."})
+    held = post(
+        api,
+        f"tasks/{task['id']}/comments",
+        {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "30m"},
+    )["comment"]
+    post(api, f"tasks/{task['id']}/comments/{held['id']}/delete", {})
+    tick(api, 31)
+    assert fired(api) == [] and rows(api, item=held["id"])[0]["how"] == "moot"
+
+
+def test_ending_a_task_cancels_its_deferrals_permanently(api):
+    setup(api)
+    for status in H.TASK_ENDED:
+        task = post(api, "tasks", {"owner": "ops", "title": f"Plan the launch {status}", "body": "For the team."})
+        held = post(
+            api,
+            f"tasks/{task['id']}/comments",
+            {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "24h"},
+        )["comment"]
+        with api.app.state.store.transaction() as c:
+            seen = H.task(c, task["id"])["version"]
+            if status == "closed":
+                H.task_close(c, "human:ana", task["id"], "Not needed.", seen)
+            else:
+                H.task_done(c, "human:ana", task["id"], "Done.", seen)
+            assert H.task(c, task["id"])["status"] == status
+        [settled] = rows(api, item=held["id"])
+        assert settled["settled_at"] and settled["how"] == "moot"
+        with api.app.state.store.transaction() as c:
+            assert delivery.due(c, H.shift(H.now(), hours=25)) == []
+            H.task_move(c, "human:ana", task["id"], H.TASK_REOPEN, "Back to work.", H.task(c, task["id"])["version"])
+            assert delivery.due(c, H.shift(H.now(), hours=26)) == []
+        assert job_of(api, held["id"]) is None and fired(api) == []
+        assert rows(api, item=held["id"]) == [settled]
+
+
+def test_a_closed_tasks_deferred_message_is_moot_without_the_close_hook(api):
+    setup(api)
+    for via in ("room", "refs"):
+        task = post(
+            api,
+            "tasks",
+            {
+                "owner": "ops",
+                "title": f"Plan the launch {via}",
+                "body": "For the team.",
+            },
+        )
+        held = post(
+            api,
+            f"tasks/{task['id']}/comments",
+            {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "24h"},
+        )["comment"]
+        with api.app.state.store.transaction() as c:
+            if via == "room":
+                c.execute("UPDATE messages SET refs=json_remove(refs,'$.task') WHERE id=?", (held["id"],))
+            else:
+                c.execute("UPDATE deferrals SET kind='message',conversation_id='' WHERE item=?", (held["id"],))
+            # Closed with no close hook (as an older hub's row could be): the guard opened by hand, as the engine does.
+            c.execute("UPDATE task_move_guards SET open=1, task_id=? WHERE id=1", (task["id"],))
+            c.execute("UPDATE tasks SET status='closed' WHERE id=?", (task["id"],))
+            c.execute("UPDATE task_move_guards SET open=0, task_id=NULL WHERE id=1")
+        assert rows(api, item=held["id"])[0]["settled_at"] is None
+        with api.app.state.store.transaction() as c:
+            assert delivery.due(c, H.shift(H.now(), hours=25)) == []
+        [row] = rows(api, item=held["id"])
+        assert row["settled_at"] and row["how"] == "moot"
+        assert job_of(api, held["id"]) is None and fired(api) == []
+
+
+def test_ending_a_task_filed_from_a_shared_room_leaves_the_rooms_other_messages(api):
+    setup(api)
+    open_task, ended = [
+        post(
+            api,
+            "tasks",
+            {"owner": "ops", "title": title, "body": "For the team."},
+        )
+        for title in ("Plan the launch", "Draft the FAQ")
+    ]
+    msgs = {
+        key: post(api, "chat/ops", {"text": text, "delivery": "defer", "defer_for": "24h"})
+        for key, text in (("open", "Billing first."), ("plain", "Some day: the docs."), ("ended", "Skip the FAQ."))
+    }
+    room = msgs["open"]["conversation_id"]
+    with api.app.state.store.transaction() as c:
+        # Both tasks were filed from the chat room: it is no task's dedicated room.
+        c.execute("UPDATE tasks SET conversation_id=? WHERE id=?", (room, ended["id"]))
+        c.execute("UPDATE messages SET refs=json_object('task',?) WHERE id=?", (open_task["id"], msgs["open"]["id"]))
+        c.execute("UPDATE messages SET refs=json_object('task',?) WHERE id=?", (ended["id"], msgs["ended"]["id"]))
+        H.task_close(c, "human:ana", ended["id"], "Not needed.", H.task(c, ended["id"])["version"])
+    settled = {key: rows(api, item=m["id"])[0] for key, m in msgs.items()}
+    assert settled["ended"]["settled_at"] and settled["ended"]["how"] == "moot"
+    assert settled["open"]["settled_at"] is None and settled["plain"]["settled_at"] is None
+    with api.app.state.store.transaction() as c:
+        [job] = delivery.due(c, H.shift(H.now(), hours=25))
+    assert job_of(api, msgs["plain"]["id"])[1] == "queued" and job_of(api, msgs["ended"]["id"]) is None
+    assert [rows(api, item=msgs[k]["id"])[0]["fired_job"] for k in ("open", "plain")] == [job, job]
+    assert fired(api) == [job]
+
+
+def test_an_open_tasks_deferred_comment_still_fires(api):
+    setup(api)
+    task = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Plan the launch",
+            "body": "For the team.",
+        },
+    )
+    held = post(
+        api,
+        f"tasks/{task['id']}/comments",
+        {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "24h"},
+    )["comment"]
+    with api.app.state.store.transaction() as c:
+        assert delivery.due(c, H.shift(H.now(), hours=25)) == [held["id"]]
+    [row] = rows(api, item=held["id"])
+    assert row["settled_at"] is None and row["fired_job"] == held["id"]
+    assert job_of(api, held["id"])[1] == "queued" and fired(api) == [held["id"]]
+
+
+@pytest.mark.parametrize("state", ("queued", "running"))
+def test_closing_a_task_cancels_its_queued_runs(api, state):
+    """Closing a task stops the bot work on it (docs/tasks.md): its queued runs are canceled, its own deferred run
+    included."""
+    setup(api)
+    task = post(api, "tasks", {"owner": "ops", "title": "Plan the launch", "body": "For the team."})
+    held = post(
+        api,
+        f"tasks/{task['id']}/comments",
+        {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "1h"},
+    )["comment"]
+    with api.app.state.store.transaction() as c:
+        # Task-thread messages use the same cancellation rule as comments.
+        c.execute("UPDATE deferrals SET kind='message' WHERE item=?", (held["id"],))
+        assert delivery.due(c, H.shift(H.now(), hours=2)) == [held["id"]]
+    ordinary = post(api, f"tasks/{task['id']}/comments", {"to": "ops", "text": "Start now.", "delivery": "queue"})[
+        "comment"
+    ]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE jobs SET state=? WHERE message_id=?", (state, held["id"]))
+        H.task_close(c, "human:ana", task["id"], "Not needed.", H.task(c, task["id"])["version"])
+    assert rows(api, item=held["id"])[0]["how"] == "moot"
+    assert job_of(api, held["id"])[1] == ("canceled" if state == "queued" else state)
+    assert job_of(api, ordinary["id"])[1] == "canceled"
+
+
+def test_a_defer_rides_along_only_on_a_turn_in_its_own_session(api):
+    machine = setup(api)
+    working = post(api, "tasks", {"owner": "ops", "title": "Plan the launch", "body": "For the team."})
+    attempt = claim(api, machine)
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "plan"}, machine["token"])
+    other = post(api, "tasks", {"owner": "ops", "title": "Draft the FAQ", "body": "For the site."})
+
+    # The bot is at work on another task: this waits for a turn on its own.
+    elsewhere = post(api, f"tasks/{other['id']}/comments", {"to": "ops", "text": "When you can.", "delivery": "defer"})
+    assert elsewhere["sent_as"]["delivery"] == "defer" and elsewhere["woke"] is False
+    assert job_of(api, elsewhere["comment"]["id"]) is None
+    # On the task it is working, it goes right after this turn.
+    here = post(api, f"tasks/{working['id']}/comments", {"to": "ops", "text": "And the API page.", "delivery": "defer"})
+    assert here["sent_as"] == {"delivery": "queue", "until": None} and here["woke"] is True
+    assert rows(api, item=here["comment"]["id"]) == []
+
+
+def test_on_a_task_a_bot_filed_a_comment_reaches_it_only_by_an_at_mention(api):
+    # Through the API a bot's task for a person is its own, asking them (backend/person_asks.py); one filed before
+    # that, or by Tico for the bot, is the person's.
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "bot:ops", "Fix the sign-in check", "x", "human:ben", lint=False)
+    plain = post(api, f"tasks/{task['id']}/comments", {"text": "On it today."}, token="ben-test")
+    assert plain["woke"] is False and "sent_as" not in plain, "the filer does not follow: no bot gets it"
+    named = post(api, f"tasks/{task['id']}/comments", {"text": "@ops which app is it?"}, token="ben-test")
+    assert named["woke"] is True and named["sent_as"]["delivery"] == "steer"
+    # Defer never still reaches the bot it names, queued (D6).
+    chosen = post(
+        api,
+        f"tasks/{task['id']}/comments",
+        {"text": "@ops later is fine.", "delivery": "defer", "defer_for": "never"},
+        token="ben-test",
+    )
+    assert chosen["woke"] is True and chosen["sent_as"] == {"delivery": "queue", "until": None}
+    # Mentioned or not, a later plain comment is in the log only: it reaches nobody (comments are a log).
+    later = post(api, f"tasks/{task['id']}/comments", {"text": "Fixed it."}, token="ben-test")
+    assert later["woke"] is False and "sent_as" not in later
+
+
+def test_a_chat_message_steers_by_default_queues_when_asked_and_defers_with_no_deadline(api):
+    machine = setup(api)
+    first = post(api, "chat/ops", {"text": "Morning numbers?"})
+    attempt = claim(api, machine)
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "chat"}, machine["token"])
+    queued = post(api, "chat/ops", {"text": "And the refunds.", "delivery": "queue"})
+    steered = post(api, "chat/ops", {"text": "Skip the charts."})
+    assert queued["sent_as"]["delivery"] == "queue" and steered["sent_as"]["delivery"] == "steer"
+    taken = [m["id"] for m in post(api, f"attempts/{attempt['id']}/inputs", {}, machine["token"])["messages"]]
+    assert steered["id"] in taken and queued["id"] not in taken
+    post(
+        api,
+        f"attempts/{attempt['id']}/complete",
+        {"outcome": "completed", "text": "Done.", "last_seq": 0},
+        machine["token"],
+    )
+    assert first["conversation_id"] == queued["conversation_id"]
+
+    held = post(api, "chat/ops", {"text": "Some day: the yearly view.", "delivery": "defer"})
+    assert job_of(api, held["id"]) is None
+    [row] = rows(api, item=held["id"])
+    assert row["kind"] == "message" and row["due_at"] is None and row["conversation_id"] == held["conversation_id"]
+
+
+def test_notes_take_a_deadline(api):
+    setup(api)
+    note = post(api, "notes", {"to": "ops", "text": "Check the refunds.", "defer_for": "4h"})["note"]
+    assert rows(api, item=note["id"])[0]["kind"] == "note"
+    plain = post(api, "notes", {"to": "ops", "text": "Check the signups."})["note"]
+    assert rows(api, item=plain["id"])[0]["due_at"] is None
+
+
+def test_a_chat_delivery_that_cannot_apply_is_refused(api):
+    setup(api)
+    for body in [
+        {"text": "x", "delivery": "steer", "defer_for": "4h"},
+        {"text": "x", "delivery": "defer", "defer_for": "0m"},
+        {"text": "x", "delivery": "defer", "defer_for": "731d"},
+        {"text": "x", "delivery": "later"},
+    ]:
+        r = api.post("/api/v2/chat/ops", json=body, headers=headers())
+        assert r.status_code == 422, (body, r.text)
+
+
+def test_someone_off_the_task_cannot_wake_its_bot_with_a_deadline(api):
+    setup(api)
+    task = post(api, "tasks", {"owner": "ops", "title": "Plan the launch", "body": "For the team."})
+    path = f"tasks/{task['id']}/comments"
+    # Cara (plain member, not Admin) is not on the task: she may not write to its bot's session, so no deadline of hers can wake it.
+    r = api.post(
+        f"/api/v2/{path}",
+        json={"to": "ops", "text": "Mine first.", "delivery": "defer", "defer_for": "1m"},
+        headers=headers("cara-test"),
+    )
+    assert r.status_code == 403, r.text
+    # Her plain comments, deadline or not, are in the log only.
+    held = post(api, path, {"text": "When you can.", "delivery": "defer"}, token="cara-test")
+    never = post(api, path, {"text": "Whenever.", "delivery": "defer", "defer_for": "never"}, token="cara-test")
+    assert (held["woke"], never["woke"]) == (False, False)
+    tick(api, 2 * 24 * 60)
+    assert fired(api) == [] and job_of(api, held["comment"]["id"]) is None
+    # Ana, on the task, still sets one.
+    assert post(api, path, {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "1m"})["sent_as"][
+        "until"
+    ]
+
+
+def test_deferred_comments_older_than_the_history_page_are_written_out_not_dropped(api, monkeypatch):
+    machine = setup(api)
+    task = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Plan the launch",
+            "body": "For the team.",
+        },
+    )
+    path = f"tasks/{task['id']}/comments"
+    old = post(api, path, {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "30m"})["comment"]
+    # The room fills past one history page before the bot's next turn.
+    for n in range(60):
+        post(api, path, {"to": "ops", "text": f"Note {n}.", "delivery": "defer", "defer_for": "never"})
+    monkeypatch.setattr(delivery, "ITEMS", 5, raising=False)
+    trigger = post(api, path, {"to": "ops", "text": "Start now.", "delivery": "steer"})["comment"]
+    attempt = post(api, "jobs/claim", {"next_run": True}, token=machine["token"])["attempt"]
+    assert attempt["message"]["id"] == trigger["id"]
+    assert old["id"] not in {m["id"] for m in attempt["history"]}, "the page does not reach it"
+    # Written out in the prompt, so its deadline is met.
+    assert f"[{old['id']}]" in attempt["deferred"] and "Billing first." in attempt["deferred"]
+    assert rows(api, item=old["id"])[0]["how"] == "carried"
+    # What did not fit waits for the next turn, unsettled, and says so.
+    assert "56 more deferred here wait for your next turn" in attempt["deferred"]
+    assert len([r for r in rows(api, bot="ops", kind="comment") if r["settled_at"] is None]) == 56
+
+
+def test_deadlines_in_one_session_share_one_run_and_another_turn_cancels_it(api):
+    machine = setup(api)
+    task = post(
+        api,
+        "tasks",
+        {
+            "owner": "ops",
+            "title": "Plan the launch",
+            "body": "For the team.",
+        },
+    )
+    path = f"tasks/{task['id']}/comments"
+    first = post(api, path, {"to": "ops", "text": "Billing first.", "delivery": "defer", "defer_for": "30m"})["comment"]
+    tick(api, 31)
+    assert job_of(api, first["id"])[1] == "queued"
+    # A later item comes due while that run is still queued: it joins the run rather than starting a second.
+    second = post(api, path, {"to": "ops", "text": "Then the docs.", "delivery": "defer", "defer_for": "1m"})["comment"]
+    tick(api, 32)
+    assert fired(api) == [first["id"]] and job_of(api, second["id"]) is None
+    assert {r["fired_job"] for r in rows(api, kind="comment")} == {first["id"]}
+
+    # A turn there in another way carries both (the run's job is stamped at the deadline, so this one goes first):
+    # the deadline run is no longer needed.
+    trigger = post(api, path, {"to": "ops", "text": "Start now.", "delivery": "steer"})["comment"]
+    attempt = post(api, "jobs/claim", {"next_run": True}, token=machine["token"])["attempt"]
+    assert attempt["message"]["id"] == trigger["id"]
+    assert "Billing first." in attempt["deferred"] and "Then the docs." in attempt["deferred"]
+    assert {r["how"] for r in rows(api, kind="comment")} == {"carried"}
+    assert job_of(api, first["id"])[1] == "canceled"
+
+
+# The statements the deferral hot paths run on every claim, scheduler pass and stalled-task check (backend/delivery.py).
+# Settled rows are never deleted, so each must reach its rows through an index, not a scan of the whole table.

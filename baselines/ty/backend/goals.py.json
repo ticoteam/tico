@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/goals.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 107,
+        "endColumn": 111,
+        "lineCount": 1
+      }
+    ]
+  }
+}

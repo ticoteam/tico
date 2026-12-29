@@ -1,0 +1,22 @@
+{
+  "id": "blank",
+  "name": "Blank",
+  "summary": "Start empty: does nothing until you add rules or ask your Assistant to add them.",
+  "destinations": [
+    {"id": "me", "name": "Me", "color": "amber",
+     "then": [{"do": "leave_for_you", "args": {}}]},
+    {"id": "archive", "name": "Archive", "color": "gray",
+     "then": [{"do": "archive", "args": {}}]}
+  ],
+  "steps": [
+    {"id": "rules", "type": "filter", "rules": []},
+    {"id": "vip_alerts", "type": "filter", "enabled": false, "rules": [
+      {"when": [{"field": "message.from", "op": "is", "value": "vip@acme.example"}],
+       "then": [
+         {"do": "label", "args": {"name": "STARRED"}},
+         {"do": "notify_person", "args": {"text": "VIP email from {{message.from}}: {{message.subject}}", "push": true}}
+       ],
+       "to": "me", "next": "end", "stop": true}
+    ]}
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "turns": [
+    [
+      {
+        "kind": "status",
+        "tool_events": true,
+        "state": "active",
+        "warm": false,
+        "warm_miss": "not_reused"
+      },
+      {
+        "kind": "tool",
+        "subagent": {
+          "id": "toolu_019NwSNGE1NpxhABjh6jk88v",
+          "parent_id": null,
+          "type": "general-purpose",
+          "model": null,
+          "status": "started"
+        },
+        "parent_id": null,
+        "tool": "Agent",
+        "status": "started",
+        "item_id": "toolu_019NwSNGE1NpxhABjh6jk88v",
+        "summary": ""
+      },
+      {
+        "kind": "rate_limits",
+        "status": "allowed",
+        "resets_at": "2026-10-16T08:10:00+00:00",
+        "used_percent": 87.0,
+        "window_minutes": 300
+      },
+      {
+        "kind": "rate_limits",
+        "status": null,
+        "resets_at": "2026-10-19T20:00:00+00:00",
+        "used_percent": 32.0,
+        "window_minutes": 10080
+      },
+      {
+        "kind": "tool",
+        "subagent": {
+          "id": "toolu_019NwSNGE1NpxhABjh6jk88v",
+          "parent_id": null,
+          "type": "general-purpose",
+          "model": null,
+          "status": "completed",
+          "tool_uses": 0,
+          "duration_ms": 2607
+        },
+        "parent_id": null,
+        "tool": "Agent",
+        "status": "completed",
+        "item_id": "toolu_019NwSNGE1NpxhABjh6jk88v"
+      },
+      {
+        "kind": "delta",
+        "delta_kind": "text",
+        "text": "The subagent replied:"
+      },
+      {
+        "kind": "delta",
+        "delta_kind": "text",
+        "text": " pong"
+      },
+      {
+        "kind": "message",
+        "item_id": "msg_011Cg5VF647prGhibmFGKVNu",
+        "final": false,
+        "text": "The subagent replied: pong"
+      },
+      {
+        "kind": "tokens",
+        "usage": {
+          "input": 32975,
+          "cached": 26866,
+          "cache_write": 6105,
+          "cache_write_1h": 6105,
+          "output": 148,
+          "requests": [[5700, 10584, 137, 1], [409, 16282, 11, 1]]
+        },
+        "cost_usd": 0.1086272,
+        "input": 32975,
+        "output": 148,
+        "total": 33123
+      },
+      {
+        "kind": "message",
+        "final": true,
+        "text": "The subagent replied: pong"
+      },
+      {
+        "kind": "turn_completed",
+        "stop_reason": "end_turn",
+        "status": "completed"
+      },
+      {
+        "kind": "status",
+        "state": "idle"
+      }
+    ]
+  ],
+  "after": []
+}

@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_sql.py": {
+    "or-assert": 2
+  }
+}

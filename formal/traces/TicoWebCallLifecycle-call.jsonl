@@ -1,0 +1,13 @@
+{"state":{"phase":"idle","mic":["none","none","none","none"],"server":[],"inRoom":false}}
+{"action":"Prime","state":{"phase":"joining","mic":["pending","none","none","none"],"server":[],"inRoom":false}}
+{"action":"MicGranted","params":[1],"state":{"phase":"joining","mic":["on","none","none","none"],"server":[],"inRoom":false}}
+{"action":"JoinAfterMic","params":[1],"state":{"phase":"joining","mic":["on","none","none","none"],"server":[],"inRoom":false}}
+{"action":"ServerJoined","params":[1],"state":{"phase":"joining","mic":["on","none","none","none"],"server":[1],"inRoom":false}}
+{"action":"Connected","params":[1],"state":{"phase":"live","mic":["on","none","none","none"],"server":[1],"inRoom":true}}
+{"action":"Leave","state":{"phase":"ended","mic":["stopped","none","none","none"],"server":[],"inRoom":false}}
+{"action":"Prime","state":{"phase":"joining","mic":["stopped","none","pending","none"],"server":[],"inRoom":false}}
+{"action":"MicGranted","params":[3],"state":{"phase":"joining","mic":["stopped","none","on","none"],"server":[],"inRoom":false}}
+{"action":"JoinAfterMic","params":[3],"state":{"phase":"joining","mic":["stopped","none","on","none"],"server":[],"inRoom":false}}
+{"action":"ServerJoined","params":[3],"state":{"phase":"joining","mic":["stopped","none","on","none"],"server":[3],"inRoom":false}}
+{"action":"Leave","state":{"phase":"ended","mic":["stopped","none","stopped","none"],"server":[3],"inRoom":false}}
+{"action":"Connected","params":[3],"state":{"phase":"ended","mic":["stopped","none","stopped","none"],"server":[3],"inRoom":false}}

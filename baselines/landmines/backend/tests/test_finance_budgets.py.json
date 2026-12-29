@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_finance_budgets.py": {
+    "or-assert": 1
+  }
+}

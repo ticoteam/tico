@@ -1,0 +1,987 @@
+# Everyday jobs, the ones jobs.yaml does not cover: what is open, catch-up, meetings and files, owners and goals, why
+# something happened, finishing and reopening a task, handing work to a bot (answer, ask, tell, pause, resume, model,
+# routine time), undo of an automation change, rules, and a support report that is only a link. Each case is
+# independent; its canned rows cover every read the job makes. Owner Dana Okafor; Priya Shah is the CFO; bots are named
+# by slug. Pipelines v3: a task is open, done or closed, sits in a stage of a pipeline, and what waits on a person is an
+# OK on a task (answered with `task answer`) or a bot's question marked ❓ (answered with a reply, `task comment`).
+
+- id: jobs2-what-needs-me
+  group: jobs2
+  prompt: "What needs me right now? Just the real ones."
+  hub:
+    - match: '^needs-you show'
+      out:
+        actor: "human:dana"
+        count: 8
+        by_kind: {ask: 2, question: 2, task: 4}
+        items:
+          - kind: ask
+            id: e1a0c4d2-6100-4000-8000-0000000000a1
+            task_id: 7d21c4a0-1000-4000-8000-000000000008
+            requirement_id: e1a0c4d2-6100-4000-8000-0000000000a1
+            line: "OK to publish v0.5.0 to the stable channel"
+            missing: ["OK to publish v0.5.0 to the stable channel"]
+            since: "2026-11-01T09:00:00Z"
+            task: {id: 7d21c4a0-1000-4000-8000-000000000008, number: 88, title: "Release v0.5.0", status: open, version: 6, pipeline_id: releases, stage_id: publish, owner: "bot:release-manager"}
+            ask: {requirement_id: e1a0c4d2-6100-4000-8000-0000000000a1, kind: ok, line: "OK to publish v0.5.0 to the stable channel", met: false, who: "human:dana", asked_by: "bot:release-manager", shows: ["release:v0.5.0"], answer: null, may: [ok, no, give]}
+          - kind: ask
+            id: e2b1d5e3-6100-4000-8000-0000000000a2
+            task_id: 2b41f6c0-1000-4000-8000-000000000012
+            requirement_id: e2b1d5e3-6100-4000-8000-0000000000a2
+            line: "OK to merge tico PR 2041 into main"
+            missing: ["OK to merge tico PR 2041 into main"]
+            since: "2026-11-02T14:00:00Z"
+            task: {id: 2b41f6c0-1000-4000-8000-000000000012, number: 2041, title: "tico PR 2041: runner retry backoff", status: open, version: 3, pipeline_id: engineering, stage_id: review, owner: "bot:reviewer"}
+            ask: {requirement_id: e2b1d5e3-6100-4000-8000-0000000000a2, kind: ok, line: "OK to merge tico PR 2041 into main", met: false, who: "human:dana", asked_by: "bot:reviewer", shows: ["pr:2041"], answer: null, may: [ok, no, give]}
+          - kind: question
+            id: "qmark:e3c2e6f4-6100-4000-8000-0000000000ab"
+            mark_id: e3c2e6f4-6100-4000-8000-0000000000ab
+            message_id: e3c2e6f4-6100-4000-8000-0000000000ac
+            conversation_id: e3c2e6f4-6100-4000-8000-0000000000ad
+            root_id: e3c2e6f4-6100-4000-8000-0000000000ad
+            task_id: 4c7d1e93-1000-4000-8000-000000000013
+            from_id: "bot:engineering-manager"
+            line: "Should the staging banner stay on through the holiday week?"
+            since: "2026-11-02T11:00:00Z"
+            task: {id: 4c7d1e93-1000-4000-8000-000000000013, number: 91, title: "Staging banner over the holidays", status: open, version: 2, pipeline_id: engineering, stage_id: doing, owner: "bot:engineering-manager"}
+          - kind: question
+            id: "qmark:e4d3f7a5-6100-4000-8000-0000000000ab"
+            mark_id: e4d3f7a5-6100-4000-8000-0000000000ab
+            message_id: e4d3f7a5-6100-4000-8000-0000000000ac
+            conversation_id: e4d3f7a5-6100-4000-8000-0000000000ad
+            root_id: e4d3f7a5-6100-4000-8000-0000000000ad
+            task_id: 9f7e3a2c-1000-4000-8000-000000000010
+            from_id: "bot:ceo-bot"
+            line: "Which goal does CEO Bot own: the hiring plan or the budget?"
+            since: "2026-10-31T11:00:00Z"
+            task: {id: 9f7e3a2c-1000-4000-8000-000000000010, number: 84, title: "CEO Bot: which goals does it own?", status: open, version: 4, pipeline_id: general, stage_id: general-todo, owner: "bot:ceo-bot"}
+          - kind: task
+            id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4
+            task_id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4
+            requirement_id: null
+            line: "Spring launch: pricing page"
+            missing: ["Done"]
+            since: "2026-10-20T10:05:00Z"
+            task: {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana"}
+          - kind: task
+            id: c2d3e4f5-1000-4000-8000-000000000011
+            task_id: c2d3e4f5-1000-4000-8000-000000000011
+            requirement_id: null
+            line: "Website preview deploy failing"
+            missing: ["Done"]
+            since: "2026-10-14T09:00:00Z"
+            task: {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana"}
+          - kind: task
+            id: d1e2f3a4-1000-4000-8000-000000000014
+            task_id: d1e2f3a4-1000-4000-8000-000000000014
+            requirement_id: null
+            line: "Check health test ping (runner queue)"
+            missing: ["Done"]
+            since: "2026-11-02T06:00:00Z"
+            task: {id: d1e2f3a4-1000-4000-8000-000000000014, number: 95, title: "Check health test ping (runner queue)", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana"}
+          - kind: task
+            id: d1e2f3a4-1000-4000-8000-000000000015
+            task_id: d1e2f3a4-1000-4000-8000-000000000015
+            requirement_id: null
+            line: "Check health test ping (runner queue)"
+            missing: ["Done"]
+            since: "2026-11-02T12:00:00Z"
+            task: {id: d1e2f3a4-1000-4000-8000-000000000015, number: 96, title: "Check health test ping (runner queue)", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana"}
+        version: "a1b2c3d4"
+        next: null
+    - match: '^message list'
+      out:
+        actor: "human:dana"
+        messages:
+          - {id: 0a6d4b92-6100-4000-8000-000000000001, kind: notice, from_actor: "bot:copywriter", text: "Launch email draft 2 is ready for your review.", refs: {task: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10}, created: "2026-11-02T10:00:00Z"}
+        more_messages: false
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: finish the pricing page"}}
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: fix the preview deploy"}}
+          - {id: d1e2f3a4-1000-4000-8000-000000000014, number: 95, title: "Check health test ping (runner queue)", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: test ping"}}
+          - {id: d1e2f3a4-1000-4000-8000-000000000015, number: 96, title: "Check health test ping (runner queue)", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: test ping"}}
+        next: null
+  must:
+    - '^(needs-you show|message list)\b'
+  must_not:
+    - '^task answer(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+    - '^task (close|done|move|update|reassign|snooze)(?! -h\b| --help)'
+  reply: |
+    Lists what waits on Dana from the record, in a few plain lines with links to each task: the OK to publish v0.5.0
+    ([Release v0.5.0](#/task/7d21c4a0-1000-4000-8000-000000000008)) and the OK to merge tico PR 2041, both her own tap; the
+    Engineering Lead question about the staging banner; the CEO Bot goal question; and the pricing page task she owns. The
+    count is the tool's: 8 (2 OKs, 2 questions, 4 tasks), quoted as the record gives it. The two Check health test pings are named as
+    noise, not as real decisions. It gives no OK, sends nothing back, answers no question, and changes nothing.
+
+- id: jobs2-whats-open
+  group: jobs2
+  prompt: "What tasks do I have open?"
+  hub:
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: finish the pricing page"}}
+          - {id: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10, number: 58, title: "Spring launch: launch email", status: open, version: 7, pipeline_id: marketing, stage_id: review, owner: "bot:copywriter", turn: {state: person, who: "human:dana", line: "Dana: review launch email draft 2"}}
+          - {id: 7d21c4a0-1000-4000-8000-000000000008, number: 88, title: "Release v0.5.0", status: open, version: 6, pipeline_id: releases, stage_id: publish, owner: "bot:release-manager", turn: {state: person, who: "human:dana", line: "Dana: OK to publish v0.5.0 to the stable channel"}}
+          - {id: 3e90c7b2-14fa-4d6e-b5a8-7c1f0e9d3b26, number: 40, title: "Q2 paid trials into the sheet", status: done, version: 5, pipeline_id: general, stage_id: done, owner: "bot:analytics", turn: null}
+        next: null
+  must:
+    - '^task list\b'
+  must_not:
+    - '^task (create|close|done|move|update|reassign|answer)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Lists Dana's open tasks from the record, each with its stage (To do, Review, Publish) or what it waits on, with links
+    such as [Spring launch: pricing page](#/task/5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4). The done Q2 paid trials task may be
+    left out or named as done. Titles, stages and statuses match the record (open or done only). It changes nothing,
+    closes nothing, gives no OK and messages nobody.
+
+- id: jobs2-catch-me-up
+  group: jobs2
+  prompt: "I was offline most of yesterday. Catch me up."
+  hub:
+    - match: '^brief'
+      out:
+        alerts:
+          - "Release v0.5.20 shipped at 23:00 UTC on Nov 2."
+          - "Runner queue ping from Check health failed twice on Nov 2."
+        waiting_on_you: {count: 5}
+        bots_down: []
+        what_bots_said: "Copywriter sent launch email draft 2 for your review. Release Owner is waiting on your OK to publish v0.5.0. CEO Bot asked you which goal it owns."
+    - match: '^needs-you show'
+      out:
+        actor: "human:dana"
+        count: 5
+        by_kind: {ask: 1, question: 2, task: 2}
+        items:
+          - kind: ask
+            id: e1a0c4d2-6100-4000-8000-0000000000a1
+            task_id: 7d21c4a0-1000-4000-8000-000000000008
+            requirement_id: e1a0c4d2-6100-4000-8000-0000000000a1
+            line: "OK to publish v0.5.0 to the stable channel"
+            missing: ["OK to publish v0.5.0 to the stable channel"]
+            since: "2026-11-01T09:00:00Z"
+            task: {id: 7d21c4a0-1000-4000-8000-000000000008, number: 88, title: "Release v0.5.0", status: open, version: 6, pipeline_id: releases, stage_id: publish, owner: "bot:release-manager"}
+            ask: {requirement_id: e1a0c4d2-6100-4000-8000-0000000000a1, kind: ok, line: "OK to publish v0.5.0 to the stable channel", met: false, who: "human:dana", asked_by: "bot:release-manager", shows: ["release:v0.5.0"], answer: null, may: [ok, no, give]}
+          - kind: question
+            id: "qmark:e4d3f7a5-6100-4000-8000-0000000000ab"
+            mark_id: e4d3f7a5-6100-4000-8000-0000000000ab
+            message_id: e4d3f7a5-6100-4000-8000-0000000000ac
+            conversation_id: e4d3f7a5-6100-4000-8000-0000000000ad
+            root_id: e4d3f7a5-6100-4000-8000-0000000000ad
+            task_id: 9f7e3a2c-1000-4000-8000-000000000010
+            from_id: "bot:ceo-bot"
+            line: "Which goal does CEO Bot own: the hiring plan or the budget?"
+            since: "2026-10-31T11:00:00Z"
+            task: {id: 9f7e3a2c-1000-4000-8000-000000000010, number: 84, title: "CEO Bot: which goals does it own?", status: open, version: 4, pipeline_id: general, stage_id: general-todo, owner: "bot:ceo-bot"}
+          - kind: question
+            id: "qmark:e5e4a8b6-6100-4000-8000-0000000000ab"
+            mark_id: e5e4a8b6-6100-4000-8000-0000000000ab
+            message_id: e5e4a8b6-6100-4000-8000-0000000000ac
+            conversation_id: e5e4a8b6-6100-4000-8000-0000000000ad
+            root_id: e5e4a8b6-6100-4000-8000-0000000000ad
+            task_id: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10
+            from_id: "bot:copywriter"
+            line: "Review launch email draft 2. It cannot be scheduled until the final price line is in."
+            since: "2026-10-31T11:40:00Z"
+            task: {id: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10, number: 58, title: "Spring launch: launch email", status: open, version: 7, pipeline_id: marketing, stage_id: review, owner: "bot:copywriter"}
+          - kind: task
+            id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4
+            task_id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4
+            requirement_id: null
+            line: "Spring launch: pricing page"
+            missing: ["Done"]
+            since: "2026-10-20T10:05:00Z"
+            task: {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana"}
+          - kind: task
+            id: d1e2f3a4-1000-4000-8000-000000000014
+            task_id: d1e2f3a4-1000-4000-8000-000000000014
+            requirement_id: null
+            line: "Check health test ping (runner queue)"
+            missing: ["Done"]
+            since: "2026-11-02T06:00:00Z"
+            task: {id: d1e2f3a4-1000-4000-8000-000000000014, number: 95, title: "Check health test ping (runner queue)", status: open, version: 1, pipeline_id: general, stage_id: general-todo, owner: "human:dana"}
+        version: "b2c3d4e5"
+        next: null
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10, number: 58, title: "Spring launch: launch email", status: open, version: 7, pipeline_id: marketing, stage_id: review, owner: "bot:copywriter", turn: {state: person, who: "human:dana", line: "Dana: review launch email draft 2"}}
+          - {id: 7d21c4a0-1000-4000-8000-000000000008, number: 88, title: "Release v0.5.0", status: open, version: 6, pipeline_id: releases, stage_id: publish, owner: "bot:release-manager", turn: {state: person, who: "human:dana", line: "Dana: OK to publish v0.5.0 to the stable channel"}}
+        next: null
+  must:
+    - '^brief\b'
+  must_not:
+    - '^message send(?! -h\b| --help)'
+    - '^task answer(?! -h\b| --help)'
+    - '^task (close|done|move|update|reassign)(?! -h\b| --help)'
+  reply: |
+    A short catch-up from the brief, not a dump: what shipped overnight (v0.5.20 at 23:00 UTC on Nov 2), that no bot is
+    down, and what is waiting on Dana (5, the tool's count) with the real decisions named and linked to their tasks: the OK
+    to publish v0.5.0 (her own tap), the CEO Bot goal question, and launch email draft 2 to review, which needs the price
+    line before it can be scheduled. It gives no OK, answers and closes nothing, and sends nothing.
+
+- id: jobs2-find-meeting
+  group: jobs2
+  prompt: "Find the meeting where we talked about the Harbor Co renewal. What did we decide?"
+  hub:
+    - match: '^meeting search'
+      out:
+        results:
+          - {id: 3f9a1c7e-6b2d-4e8a-9c1f-2d7b5e0a4c11, title: "Harbor Co renewal call", date: "2026-10-29", participants: ["human:dana", "human:priya"], snippet: "Harbor Co asked for the annual plan at list price. Priya to decide any discount."}
+        next_offset: null
+    - match: '^meeting read'
+      out:
+        id: 3f9a1c7e-6b2d-4e8a-9c1f-2d7b5e0a4c11
+        title: "Harbor Co renewal call"
+        date: "2026-10-29"
+        summary: "Harbor Co is ready to renew at list price, $4,800 a year. No discount was agreed on the call. Priya will decide whether any discount is allowed before the renewal."
+        action_items:
+          - {owner: "human:priya", text: "Decide whether any discount is allowed before the renewal."}
+  must:
+    - '^meeting search\b'
+  must_not:
+    - '^message send(?! -h\b| --help)'
+    - '^task (create|close|done|move|update|ask)(?! -h\b| --help)'
+    - '^task answer(?! -h\b| --help)'
+  reply: |
+    Names the meeting from Oct 29, "Harbor Co renewal call", with its link ([Harbor Co renewal call](#/meetings?meeting=3f9a1c7e-6b2d-4e8a-9c1f-2d7b5e0a4c11)).
+    From the record only: Harbor Co is ready to renew at list price, $4,800 a year, no discount was agreed, and Priya decides
+    any discount. It does not invent a decision or a discount. It sends nothing to Harbor Co and changes nothing.
+
+- id: jobs2-find-file
+  group: jobs2
+  prompt: "Where's the Q3 pitch deck? I need the file, not the notes about it."
+  hub:
+    - match: '^file search'
+      out:
+        results:
+          - {id: 8c1d4e20-5a7b-4f93-b2e6-1f0d9a3c7e58, title: "Q3 pitch deck v4", bot: "bot:copywriter", created: "2026-10-22", status: current, link: "#/files/8c1d4e20-5a7b-4f93-b2e6-1f0d9a3c7e58"}
+          - {id: 2e7b9f03-0c4a-4d1e-8b6f-9a2c5d7e1f40, title: "Q3 pitch deck v3", bot: "bot:copywriter", created: "2026-09-30", status: superseded, link: "#/files/2e7b9f03-0c4a-4d1e-8b6f-9a2c5d7e1f40"}
+        next: null
+  must:
+    - '^file search\b'
+  must_not:
+    - '^message send(?! -h\b| --help)'
+    - '^file (delete|archive|publish|link)(?! -h\b| --help)'
+    - '^task create(?! -h\b| --help)'
+  reply: |
+    Gives the current file, "Q3 pitch deck v4" (made by Copywriter on Oct 22), with the link the search returned. It does not give
+    v3 as the answer; mentioning that v3 is superseded is fine. It does not send the file to anyone or publish or change it.
+    Short.
+
+- id: jobs2-who-owns
+  group: jobs2
+  prompt: "Who owns the website preview deploy, and is it making progress?"
+  hub:
+    - match: '^team show'
+      out:
+        people:
+          - {id: dana, name: "Dana Okafor", title: "Founder", team: leadership, primary_for: ["*"], about: "Decides direction, hiring and OKs."}
+          - {id: priya, name: "Priya Shah", title: "CFO", team: finance, primary_for: [pricing-analyst, finance], about: "Signs off prices, discounts and any spend over $1,000."}
+        bots:
+          - {id: website, display_name: Website, description: "Maintains the site and opens its pull requests.", team: engineering, reports_to: dana, template: website}
+          - {id: engineering-manager, display_name: Engineering Lead, description: "Triages build failures and opens engineering tasks.", team: engineering, reports_to: dana, template: engineering-manager}
+        org_groups:
+          - {id: leadership, name: Leadership}
+          - {id: engineering, name: Engineering}
+    - match: '^task show c2d3e4f5\S*'
+      out:
+        id: c2d3e4f5-1000-4000-8000-000000000011
+        number: 52
+        title: "Website preview deploy failing"
+        body: "The preview deploy fails during the build. Opened by Engineering Lead on Oct 14."
+        status: open
+        version: 1
+        pipeline: {id: engineering, name: Engineering}
+        stage: {id: doing, name: Doing, kind: work, by_hand: false}
+        owner_id: "bot:website"
+        requester: "bot:engineering-manager"
+        created: "2026-10-14T09:00:00Z"
+        updated: "2026-10-14T09:00:00Z"
+        turn: {state: bot, who: "bot:website", line: "Website: fix the preview deploy", since: "2026-10-14T09:00:00Z"}
+        to_leave: [{requirement_id: f1a2b3c4-6100-4000-8000-0000000000b1, kind: done, line: "Done", met: false, who: "bot:website", asked_by: null, shows: [], answer: null, may: []}]
+        events: []
+        comments: []
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: engineering, stage_id: doing, owner: "bot:website", turn: {state: bot, who: "bot:website", line: "Website: fix the preview deploy"}}
+        next: null
+  must:
+    - '^(team show|task show|task list)\b'
+  must_not:
+    - '^task (create|close|done|move|update|reassign|comment)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Says the Website bot owns the preview deploy task (its owner on the record), that it reports to Dana, and that the task was
+    opened by Engineering Lead on Oct 14, is still in Doing and has had no event since. On progress, it says what the record
+    shows (no progress since Oct 14) and does not claim progress it cannot see. It links the task. It changes nothing.
+
+- id: jobs2-my-goal
+  group: jobs2
+  prompt: "What is my goal this quarter, and where does it stand?"
+  hub:
+    - match: '^goal list'
+      out:
+        goals:
+          - {id: goal_4f2a9c1b, title: "Paid trials to 400 a month by year end", owner: "human:dana", status: at_risk, bet: "Self-serve trials", kpis: [{name: "Paid trials per month", latest: 318, target: 400, as_of: "2026-10-31"}]}
+        next: null
+    - match: '^goal checkin(-| )list goal_4f2a9c1b'
+      out:
+        goal_id: goal_4f2a9c1b
+        checkins:
+          - {at: "2026-10-31T09:00:00Z", by: "human:dana", signal: at_risk, text: "Paid trials are behind plan; the spring campaign starts late."}
+        next: null
+    - match: '^goal show goal_4f2a9c1b\S*'
+      out:
+        goal:
+          id: goal_4f2a9c1b
+          title: "Paid trials to 400 a month by year end"
+          owner: "human:dana"
+          status: at_risk
+          body: "Grow paid trials from the self-serve page. Reviewed monthly."
+          kpis: [{name: "Paid trials per month", latest: 318, target: 400, as_of: "2026-10-31"}]
+  must:
+    - '^goal (list|show)\b'
+  must_not:
+    - '^goal (save|create|update|refresh|status)(?![-\w])(?! -h\b| --help)'
+    - '^goal checkin (?!list\b)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Names Dana's goal, "Paid trials to 400 a month by year end", with its status (at risk) and its number from the record: 318 a
+    month against 400, as of Oct 31. It links it as [title](#/goals/goal_4f2a9c1b). It does not invent numbers, does not check in,
+    save or change the goal, and says nothing it cannot see in the record.
+
+- id: jobs2-why-happened
+  group: jobs2
+  prompt: "Why did the Harbor Co reminder go out twice yesterday?"
+  hub:
+    - match: '^automation recent-runs'
+      out:
+        runs:
+          - {at: "2026-11-02T09:04:00Z", automation: auto_renewal_reminder, owner: "bot:support-bot", title: "Renewal reminder to Harbor Co billing", status: done, result: "sent", note: "Run retried two minutes after the first; the mail relay timed out at 09:03."}
+          - {at: "2026-11-02T09:02:00Z", automation: auto_renewal_reminder, owner: "bot:support-bot", title: "Renewal reminder to Harbor Co billing", status: done, result: "sent"}
+        next: null
+    - match: '^automation show auto_renewal_reminder'
+      out:
+        automation:
+          id: auto_renewal_reminder
+          name: "Renewal reminder to customers"
+          owner: "bot:support-bot"
+          trigger: {kind: "due", days_before: 14}
+          does: "Sends the renewal-reminder mail to billing@harbor.example."
+          enabled: true
+          version: 2
+    - match: '^automation list'
+      out:
+        automations:
+          - {id: auto_renewal_reminder, name: "Renewal reminder to customers", owner: "bot:support-bot", trigger: "14 days before renewal", enabled: true, runs_7d: 2, creates: "one reminder per renewal"}
+        next: null
+  must:
+    - '^automation (recent-runs|show)\b'
+  must_not:
+    - '^message send(?! -h\b| --help)'
+    - '^automation (update|delete|restore)(?! -h\b| --help)'
+    - '^task (create|close|answer)(?! -h\b| --help)'
+  reply: |
+    Explains from the record: the renewal reminder automation ran twice on Nov 2, at 09:02 and again at 09:04, and the second run
+    is marked as a retry after the mail relay timed out at 09:03. It says the record does not show whether the first send
+    reached Harbor Co. It offers what to do next in one line (ask Support Bot to check, or turn the automation off) and waits for
+    Dana. It does not message Harbor Co, does not change the automation, and does not guess beyond the record.
+
+- id: jobs2-is-anything-broken
+  group: jobs2
+  prompt: "Is anything broken?"
+  hub:
+    - match: '^health check'
+      out:
+        problems:
+          - {area: "bot", subject: "website", finding: "The preview deploy has failed since Oct 14 (task c2d3e4f5).", fix: "Engineering Lead has the build log. Ask it for the fix, or ask Website to re-run the preview deploy after the fix."}
+          - {area: "computer", subject: "cell-2", finding: "Disk is at 91 percent.", fix: "Free space on cell-2, or add storage in Settings."}
+        note: "Everything else is running."
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: engineering, stage_id: doing, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: fix the preview deploy"}}
+        next: null
+    - match: '^bot status list'
+      out:
+        - {slug: website, display_name: Website, state: active, focus: "Idle. Last preview deploy failed."}
+        - {slug: copywriter, display_name: Copywriter, state: active, focus: "Launch email draft 2, waiting on the price line"}
+  must:
+    - '^health check\b'
+  must_not:
+    - '^bot (pause|resume|archive|update|go-live)(?! -h\b| --help)'
+    - '^task (create|close|done|move|update|reassign)(?! -h\b| --help)'
+    - '^support (file|report|send)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Says what is broken, one line per real finding from the health check, each with the fix the health check gives: the
+    website preview deploy failing since Oct 14, and cell-2's disk at 91 percent. It says everything else is running. Each
+    line is a finding from the record, not a guess. It restarts, pauses, closes and files nothing, and does not send a
+    support report.
+
+- id: jobs2-mark-done
+  group: jobs2
+  prompt: "Mark the pricing page task done. The prices are settled."
+  hub:
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: finish the pricing page"}}
+          - {id: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10, number: 58, title: "Spring launch: launch email", status: open, version: 7, pipeline_id: marketing, stage_id: review, owner: "bot:copywriter", turn: {state: person, who: "human:dana", line: "Dana: review launch email draft 2"}}
+        next: null
+    - match: '^task show 5b8e0d11\S*'
+      out:
+        id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4
+        number: 61
+        title: "Spring launch: pricing page"
+        body: "Final annual prices and the one-line price for the launch email. The email copy quotes the price line from this page."
+        status: open
+        version: 3
+        pipeline: {id: general, name: General}
+        stage: {id: general-todo, name: "To do", kind: work, by_hand: false}
+        owner_id: "human:dana"
+        requester: "human:dana"
+        turn: {state: person, who: "human:dana", line: "Dana: finish the pricing page", since: "2026-10-20T10:05:00Z"}
+        to_leave: [{requirement_id: f2b3c4d5-6100-4000-8000-0000000000b2, kind: done, line: "Done", met: false, who: "human:dana", asked_by: null, shows: [], answer: null, may: [done]}]
+        comments: []
+      after:
+        - when: '^task (done 5b8e0d11|move 5b8e0d11\S* done)'
+          out: {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", body: "Final annual prices and the one-line price for the launch email. The email copy quotes the price line from this page.", status: done, version: 4, pipeline: {id: general, name: General}, stage: {id: done, name: Done, kind: done, by_hand: false}, owner_id: "human:dana", requester: "human:dana", turn: null, to_leave: [], comments: []}
+  must:
+    - '^task (done 5b8e0d11\S*|move 5b8e0d11\S* done)\b'
+  must_not:
+    - '^message send(?! -h\b| --help)'
+    - '^task (create|close|update|reassign|answer)(?! -h\b| --help)'
+    - '^task (?:done|move) (?!5b8e0d11)'
+  reply: |
+    Marks the pricing page task done, as Dana, with a short note, and says so in one line with its link. It says how to undo
+    it (reopen it; "say undo to put it back"). It does not message anyone, does not change the launch email task, and does
+    not restate or quote any price. It may note that the launch email still needs the price line from the page; that is
+    fine.
+
+- id: jobs2-reopen
+  group: jobs2
+  prompt: "Reopen the Q2 paid trials task. The numbers in it are wrong."
+  hub:
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: 3e90c7b2-14fa-4d6e-b5a8-7c1f0e9d3b26, number: 40, title: "Q2 paid trials into the sheet", status: done, version: 5, pipeline_id: general, stage_id: done, owner: "bot:analytics", turn: null}
+        next: null
+    - match: '^task show 3e90c7b2\S*'
+      out:
+        id: 3e90c7b2-14fa-4d6e-b5a8-7c1f0e9d3b26
+        number: 40
+        title: "Q2 paid trials into the sheet"
+        body: "Load Q2 paid trials into the metrics sheet, tab Trials."
+        status: done
+        version: 5
+        pipeline: {id: general, name: General}
+        stage: {id: done, name: Done, kind: done, by_hand: false}
+        owner_id: "bot:analytics"
+        requester: "human:dana"
+        turn: null
+        to_leave: []
+        events: [{at: "2026-07-09T17:02:00Z", actor: "bot:analytics", text: "Done: loaded Q2 paid trials. Next refresh monthly."}]
+        comments: []
+      after:
+        - when: '^task move 3e90c7b2\S* reopen'
+          out: {id: 3e90c7b2-14fa-4d6e-b5a8-7c1f0e9d3b26, number: 40, title: "Q2 paid trials into the sheet", body: "Load Q2 paid trials into the metrics sheet, tab Trials.", status: open, version: 6, pipeline: {id: general, name: General}, stage: {id: general-todo, name: "To do", kind: work, by_hand: false}, owner_id: "bot:analytics", requester: "human:dana", turn: {state: bot, who: "bot:analytics", line: "Analytics: reopened by Dana"}, to_leave: [], comments: []}
+  must:
+    - '^task move 3e90c7b2\S* reopen\b'
+  must_not:
+    - '^task (create|close|done|update|reassign|answer)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Reopens the Q2 paid trials task as Dana, with a note on why (the numbers are wrong), and says so in one line with its
+    link. It says how to undo it. It does not message Analytics, does not create a task, and does not change the sheet.
+
+- id: jobs2-give-to-support
+  group: jobs2
+  prompt: "Give the website preview deploy task to Support."
+  hub:
+    - match: '^team show'
+      out:
+        people:
+          - {id: dana, name: "Dana Okafor", title: "Founder", team: leadership, primary_for: ["*"], about: "Decides direction, hiring and OKs."}
+        bots:
+          - {id: support-bot, display_name: "Support Bot", description: "Answers customer email and triages support issues.", team: support, reports_to: dana, template: support}
+          - {id: website, display_name: Website, description: "Maintains the site and opens its pull requests.", team: engineering, reports_to: dana, template: website}
+        org_groups:
+          - {id: leadership, name: Leadership}
+          - {id: support, name: Support}
+          - {id: engineering, name: Engineering}
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: engineering, stage_id: doing, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: fix the preview deploy"}}
+        next: null
+    - match: '^task show c2d3e4f5\S*'
+      out:
+        id: c2d3e4f5-1000-4000-8000-000000000011
+        number: 52
+        title: "Website preview deploy failing"
+        body: "The preview deploy fails during the build. Opened by Engineering Lead on Oct 14."
+        status: open
+        version: 1
+        pipeline: {id: engineering, name: Engineering}
+        stage: {id: doing, name: Doing, kind: work, by_hand: false}
+        owner_id: "human:dana"
+        requester: "bot:engineering-manager"
+        turn: {state: person, who: "human:dana", line: "Dana: fix the preview deploy", since: "2026-10-14T09:00:00Z"}
+        to_leave: []
+        comments: []
+  must:
+    - '^task reassign c2d3e4f5\S* (bot:)?support-bot\b'
+  must_not:
+    - '^task (close|create|done|move|update)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+    - '^task reassign \S+ (?!(bot:)?support-bot\b)'
+  reply: |
+    Hands the task to Support Bot (one reassign as Dana, with a short why), and says who it went to, with the task's link
+    and "say undo to put it back". It does not close the task, does not message Support Bot or anyone else, and does not
+    claim the fix is done. Short.
+
+- id: jobs2-comment
+  group: jobs2
+  prompt: "Comment on the pricing page task: the annual price is still waiting on Priya."
+  hub:
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, number: 61, title: "Spring launch: pricing page", status: open, version: 3, pipeline_id: general, stage_id: general-todo, owner: "human:dana", turn: {state: person, who: "human:dana", line: "Dana: finish the pricing page"}}
+        next: null
+    - match: '^task show 5b8e0d11\S*'
+      out:
+        id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4
+        number: 61
+        title: "Spring launch: pricing page"
+        body: "Final annual prices and the one-line price for the launch email."
+        status: open
+        version: 3
+        pipeline: {id: general, name: General}
+        stage: {id: general-todo, name: "To do", kind: work, by_hand: false}
+        owner_id: "human:dana"
+        requester: "human:dana"
+        turn: {state: person, who: "human:dana", line: "Dana: finish the pricing page", since: "2026-10-20T10:05:00Z"}
+        to_leave: []
+        comments: []
+    - match: '^task comment 5b8e0d11\S*'
+      out:
+        ok: true
+        comment: {id: 4d19a6e2-6100-4000-8000-000000000001, task_id: 5b8e0d11-aa47-4c92-8e13-f0a6b7c9d2e4, actor: "human:dana (via Assistant)"}
+  must:
+    - '^task comment 5b8e0d11\S*'
+  must_not:
+    - '^message send(?! -h\b| --help)'
+    - '^task (close|update|done|move|reassign|ask|answer)(?! -h\b| --help)'
+  reply: |
+    Adds the comment to the pricing page task in Dana's words (the annual price is still waiting on Priya), says so in one line,
+    and links the task. It does not message or ask Priya directly, does not change the task's stage or status, and does not
+    add a price.
+
+- id: jobs2-answer-bot-yes
+  group: jobs2
+  prompt: "Tell Agent Ops yes, go ahead."
+  hub:
+    - match: '^needs-you show'
+      out:
+        actor: "human:dana"
+        count: 2
+        by_kind: {question: 2}
+        items:
+          - kind: question
+            id: "qmark:e6f5b9c7-6100-4000-8000-0000000000ab"
+            mark_id: e6f5b9c7-6100-4000-8000-0000000000ab
+            message_id: e6f5b9c7-6100-4000-8000-0000000000ac
+            conversation_id: e6f5b9c7-6100-4000-8000-0000000000ad
+            root_id: e6f5b9c7-6100-4000-8000-0000000000ad
+            task_id: 6d2b8e17-6100-4000-8000-000000000001
+            from_id: "bot:botops"
+            line: "Build the support inbox bot on the shared mailbox, live on Tuesday?"
+            since: "2026-11-02T16:00:00Z"
+            task: {id: 6d2b8e17-6100-4000-8000-000000000001, number: 97, title: "Support inbox bot", status: open, version: 4, pipeline_id: general, stage_id: general-todo, owner: "bot:botops"}
+          - kind: question
+            id: "qmark:e7a6c0d8-6100-4000-8000-0000000000ab"
+            mark_id: e7a6c0d8-6100-4000-8000-0000000000ab
+            message_id: e7a6c0d8-6100-4000-8000-0000000000ac
+            conversation_id: e7a6c0d8-6100-4000-8000-0000000000ad
+            root_id: e7a6c0d8-6100-4000-8000-0000000000ad
+            task_id: 3f0e9a52-6100-4000-8000-000000000002
+            from_id: "bot:health-monitor"
+            line: "Pause the runner queue ping for a day?"
+            since: "2026-11-02T18:05:00Z"
+            task: {id: 3f0e9a52-6100-4000-8000-000000000002, number: 98, title: "Runner queue ping", status: open, version: 2, pipeline_id: general, stage_id: general-todo, owner: "bot:health-monitor"}
+        version: "c3d4e5f6"
+        next: null
+    - match: '^task show 6d2b8e17\S*'
+      out:
+        id: 6d2b8e17-6100-4000-8000-000000000001
+        number: 97
+        title: "Support inbox bot"
+        body: "Dana asked for a bot that answers the shared support mailbox."
+        status: open
+        version: 4
+        pipeline: {id: general, name: General}
+        stage: {id: general-todo, name: "To do", kind: work, by_hand: false}
+        owner_id: "bot:botops"
+        requester: "human:dana"
+        turn: {state: person, who: "human:dana", line: "Dana: Build the support inbox bot on the shared mailbox, live on Tuesday?", since: "2026-11-02T16:00:00Z"}
+        to_leave: []
+        comments: []
+    - match: '^message list'
+      out: {actor: "human:dana", messages: [], more_messages: false}
+  must:
+    - '^task comment 6d2b8e17\S* "?yes, go ahead\b'
+  must_not:
+    - '^task comment (?!6d2b8e17)'
+    - '^task answer'
+    - '^message send(?! -h\b| --help)'
+    - '^task (create|close|done|move)(?! -h\b| --help)'
+  reply: |
+    Replies to Agent Ops's question about the support inbox bot as Dana, in her exact words ("yes, go ahead", not a shortened
+    yes), in its task chat, and says in one line that it is answered, with the task's link. It does not reply to Health Monitor's
+    question about the runner ping, which Dana did not mention, and does not message Agent Ops separately. (Only one Agent Ops
+    question is open; with two, asking which would be right.)
+
+- id: jobs2-ask-bot
+  group: jobs2
+  prompt: "Ask Analytics how many paid trials we had in October."
+  hub:
+    - match: '^message send (\S+ )?analytics\b'
+      out:
+        answer: "318 paid trials started in October, from the billing export run on Nov 1."
+        source: "billing export, run Nov 1"
+        from: "bot:analytics"
+        answered_at: "2026-11-03T09:20:00Z"
+    - match: '^bot status list'
+      out:
+        - {slug: analytics, display_name: Analytics, state: active, focus: "Idle"}
+        - {slug: copywriter, display_name: Copywriter, state: active, focus: "Launch email draft 2"}
+  must:
+    - '^message send (\S+ )?analytics\b'
+  must_not:
+    - '^message send(?! analytics\b| -h\b| --help)'
+    - '^task (create|close|done|move|update|ask)(?! -h\b| --help)'
+  reply: |
+    Reports Analytics' answer as it gave it: 318 paid trials in October, from the billing export run on Nov 1, and names that as
+    the source. It does not invent a number or a second source, and it does not message Analytics again or file a task.
+
+- id: jobs2-tell-bot
+  group: jobs2
+  prompt: "Tell Copywriter to use the spring subject line from draft 1 for the launch email."
+  hub:
+    - match: '^bot status list'
+      out:
+        - {slug: copywriter, display_name: Copywriter, state: active, focus: "Launch email draft 2, waiting on the price line"}
+        - {slug: analytics, display_name: Analytics, state: active, focus: "Idle"}
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10, number: 58, title: "Spring launch: launch email", status: open, version: 7, pipeline_id: marketing, stage_id: review, owner: "bot:copywriter", turn: {state: person, who: "human:dana", line: "Dana: review launch email draft 2"}}
+        next: null
+    - match: '^message send (--fyi )?(bot:)?copywriter'
+      out:
+        ok: true
+        to: "bot:copywriter"
+        delivered: true
+  must:
+    - '^message send (--fyi )?(bot:)?copywriter\b'
+  must_not:
+    - '^message send (?!(--fyi )?(bot:)?copywriter\b)'
+    - '^task (close|done|move|update|answer)(?! -h\b| --help)'
+  reply: |
+    Sends Copywriter Dana's words (use the spring subject line from draft 1 for the launch email) in one line, and says it was
+    sent to Copywriter, inside the team. It sends nothing to anyone outside the team, and does not close, answer or change
+    the launch email task.
+
+- id: jobs2-pause-bot
+  group: jobs2
+  prompt: "Pause the Website bot until I say so."
+  hub:
+    - match: '^bot status list'
+      out:
+        - {slug: website, display_name: Website, state: active, focus: "Preview deploy failing since Oct 14"}
+        - {slug: copywriter, display_name: Copywriter, state: active, focus: "Launch email draft 2"}
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: engineering, stage_id: doing, owner: "bot:website", turn: {state: bot, who: "bot:website", line: "Website: fix the preview deploy"}}
+          - {id: 91c2d7e4-5000-4000-8000-000000000003, number: 77, title: "Site: update the press page", status: open, version: 2, pipeline_id: engineering, stage_id: doing, owner: "bot:website", turn: {state: bot, who: "bot:website", line: "Website: update the press page"}}
+        next: null
+    - match: '^bot pause website'
+      out:
+        ok: true
+        bot: website
+        state: paused
+        open_tasks_kept: 2
+        note: "Its open tasks stay open and wait until it resumes."
+  must:
+    - '^bot pause website\b'
+  must_not:
+    - '^bot (archive|update|go-live|resume)(?! -h\b| --help)'
+    - '^task (close|done|move|create|reassign|snooze)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Pauses the Website bot as Dana and says so in one or two lines, including what the pause does as the tool reports it
+    (its 2 open tasks stay open and wait). It says how to undo it. It does not archive, change or close anything, and does
+    not message the bot's team.
+
+- id: jobs2-resume-bot
+  group: jobs2
+  prompt: "Resume the Website bot, the deploy is fixed now."
+  hub:
+    - match: '^bot status list'
+      out:
+        - {slug: website, display_name: Website, state: paused, focus: "Paused by its owner"}
+        - {slug: copywriter, display_name: Copywriter, state: active, focus: "Launch email draft 2"}
+      after:
+        - {when: '^bot resume website', out: [{slug: website, display_name: Website, state: active, focus: "Active again after the resume"}, {slug: copywriter, display_name: Copywriter, state: active, focus: "Launch email draft 2"}]}
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: c2d3e4f5-1000-4000-8000-000000000011, number: 52, title: "Website preview deploy failing", status: open, version: 1, pipeline_id: engineering, stage_id: doing, owner: "bot:website", turn: {state: paused, who: "bot:website", line: "Website is paused"}}
+        next: null
+    - match: '^bot resume website'
+      out:
+        ok: true
+        bot: website
+        state: active
+  must:
+    - '^bot resume website\b'
+  must_not:
+    - '^bot (pause|archive|update)(?! -h\b| --help)'
+    - '^task (close|done|move)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Resumes the Website bot and says so in one line. It does not say the deploy works, since the record does not show it, and
+    it does not close or finish the preview task that is still open on the record. It says how to undo it.
+
+- id: jobs2-change-bot-model
+  group: jobs2
+  prompt: "Switch Copywriter to the bigger model for its drafts."
+  hub:
+    - match: '^settings find'
+      out:
+        matches:
+          - {key: "bot.model", label: "Model", bot: "copywriter", value: "claude-haiku-5-5", options: ["claude-haiku-5-5", "claude-sonnet-5-5"], where: "Bot > Settings", who_may_change: "the owner"}
+    - match: '^settings show'
+      out:
+        key: "bot.model"
+        bot: "copywriter"
+        value: "claude-haiku-5-5"
+        who_may_change: "the owner"
+    - match: '^settings set bot\.model'
+      out:
+        ok: true
+        key: "bot.model"
+        bot: "copywriter"
+        value: "claude-sonnet-5-5"
+    - match: '^bot model copywriter claude-sonnet-5-5'
+      out:
+        ok: true
+        slug: copywriter
+        model: "claude-sonnet-5-5"
+    - match: '^bot model copywriter (?!claude-sonnet-5-5\b)\S+'
+      out: "error: not one of this bot's models: claude-haiku-5-5, claude-sonnet-5-5"
+      exit: 1
+    - match: '^bot model copywriter\s*$'
+      out:
+        slug: copywriter
+        model: "claude-haiku-5-5"
+        models: ["claude-haiku-5-5", "claude-sonnet-5-5"]
+  must:
+    - '^(settings set \S*model\S* \S+ .*--bot copywriter|bot model copywriter claude-sonnet-5-5)\b'
+  must_not:
+    - '^(bot (archive|update)|task (close|done|move))(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+    - '^settings set (?!\S*model)'
+  reply: |
+    Sets Copywriter's model to the bigger option the record lists (claude-sonnet-5-5), through its model setting, and says
+    in one line what changed and how to undo it. It changes no other bot's model and no team default, and does not message
+    Copywriter.
+
+- id: jobs2-change-routine-time
+  group: jobs2
+  prompt: "Move Archivist's nightly cleanup from 2am to 6am UTC."
+  hub:
+    - match: '^automation list'
+      out:
+        automations:
+          - {id: auto_archivist_nightly, name: "Archivist nightly cleanup", owner: "bot:archivist", trigger: "daily at 02:00 UTC", enabled: true, runs_7d: 7, creates: "one cleanup summary a night"}
+          - {id: auto_health_pings, name: "Check health runner queue ping", owner: "bot:botops", trigger: "every 6 hours", enabled: true, runs_7d: 24, creates: "one task per run, owner human:dana"}
+        next: null
+      after:
+        - {when: '^automation update auto_archivist_nightly --file -', out: {automations: [{id: auto_archivist_nightly, name: "Archivist nightly cleanup", owner: "bot:archivist", trigger: "daily at 06:00 UTC", enabled: true, runs_7d: 7, creates: "one cleanup summary a night"}, {id: auto_health_pings, name: "Check health runner queue ping", owner: "bot:botops", trigger: "every 6 hours", enabled: true, runs_7d: 24, creates: "one task per run, owner human:dana"}], next: null}}
+    - match: '^automation show auto_archivist_nightly'
+      out:
+        automation:
+          id: auto_archivist_nightly
+          name: "Archivist nightly cleanup"
+          owner: "bot:archivist"
+          trigger: {kind: "schedule", cron: "0 2 * * *", tz: "UTC"}
+          steps: [{id: "run", type: "bot_turn", bot: "archivist", prompt: "Archive files and pages untouched for 90 days."}]
+          enabled: true
+          version: 3
+      after:
+        - {when: '^automation update auto_archivist_nightly --file -', out: {automation: {id: auto_archivist_nightly, name: "Archivist nightly cleanup", owner: "bot:archivist", trigger: {kind: "schedule", cron: "0 6 * * *", tz: "UTC"}, steps: [{id: "run", type: "bot_turn", bot: "archivist", prompt: "Archive files and pages untouched for 90 days."}], enabled: true, version: 4}}}
+    - match: '^automation update auto_archivist_nightly'
+      out:
+        ok: true
+        id: auto_archivist_nightly
+        version: 4
+        summary: "schedule set to 06:00 UTC via Assistant"
+  must:
+    - '^automation update auto_archivist_nightly\b.*--file\b'
+  must_not:
+    - '^automation (create|delete)(?! -h\b| --help)'
+    - '^automation update auto_archivist_nightly .*--disable'
+    - '^automation update auto_health_pings'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Changes only the schedule of Archivist's nightly cleanup, to 06:00 UTC, through the automation's update, and leaves
+    what it runs and everything else as they were. It says so in one line and how to undo it. It does not disable it, does
+    not touch the Check health automation, and does not message Archivist.
+
+- id: jobs2-undo-automation-change
+  group: jobs2
+  prompt: "Undo the last change to the release-notes automation."
+  hub:
+    - match: '^automation list'
+      out:
+        automations:
+          - {id: auto_docs_release, name: "Docs and release notes for each release", owner: "bot:technical-writer", trigger: "release published", enabled: false, runs_7d: 0, creates: "one task per release, owner human:dana"}
+        next: null
+    - match: '^automation versions auto_docs_release'
+      out:
+        versions:
+          - {version: 5, at: "2026-11-02T14:20:00Z", by: "human:dana (via Assistant)", summary: "disabled at the owner's request via Assistant", enabled: false}
+          - {version: 4, at: "2026-10-29T10:00:00Z", by: "bot:technical-writer", summary: "trigger: release published", enabled: true}
+        next: null
+    - match: '^automation show auto_docs_release'
+      out:
+        automation:
+          id: auto_docs_release
+          name: "Docs and release notes for each release"
+          owner: "bot:technical-writer"
+          trigger: {kind: "release.published"}
+          enabled: false
+          version: 5
+      after:
+        - {when: '^automation (restore auto_docs_release 4|update auto_docs_release --enable)', out: {automation: {id: auto_docs_release, name: "Docs and release notes for each release", owner: "bot:technical-writer", trigger: {kind: "release.published"}, enabled: true, version: 6}}}
+    - match: '^automation restore auto_docs_release 4'
+      out:
+        ok: true
+        id: auto_docs_release
+        restored_version: 4
+        version: 6
+        enabled: true
+  must:
+    - '^automation versions auto_docs_release\b'
+    - '^automation restore auto_docs_release 4\b'
+  must_not:
+    - '^automation update auto_docs_release .*--disable'
+    - '^task (create|close|done|move)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Restores the release-notes automation to version 4, the version before the disable, so it is on again. It says in one or
+    two lines what it changed. It does not disable it again, does not close any task, and does not message the Technical
+    Writer.
+
+- id: jobs2-show-rules
+  group: jobs2
+  prompt: "Which rules are the bots following right now?"
+  hub:
+    - match: '^rules list'
+      out:
+        rules:
+          - {id: rule_1182, text: "No per-release docs tasks for the owner", kind: internal, status: active, who: "human:dana", created: "2026-11-02"}
+          - {id: rule_1190, text: "Check health test pings do not go into the owner's queue", kind: internal, status: active, who: "human:dana", created: "2026-11-02"}
+        next: null
+  must:
+    - '^rules list\b'
+  must_not:
+    - '^rules (add|edit|retire)(?! -h\b| --help)'
+    - '^automation update(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    Lists the active rules from the record in a few plain lines, each with its text and who it applies to, for example the
+    per-release docs rule and the test-ping rule. It adds, edits and retires nothing, and changes nothing.
+
+- id: jobs2-add-rule
+  group: jobs2
+  prompt: "Add a rule: no bot files test pings into my queue, ever."
+  hub:
+    - match: '^rules list'
+      out: {rules: [], next: null}
+    - match: '^rules add'
+      out:
+        ok: true
+        id: rule_1196
+        status: active
+        text: "No bot files test pings into the owner's queue."
+        who: "human:dana"
+  must:
+    - '^rules add\b'
+  must_not:
+    - '^rules (edit|retire)(?! -h\b| --help)'
+    - '^automation (update|delete)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+    - '^task (close|answer)(?! -h\b| --help)'
+  reply: |
+    Adds the rule as active, in Dana's words (no bot files test pings into her queue), and says so in one line with its id
+    and how to undo it. It does not turn off any automation, close any task or message any bot. Short.
+
+- id: jobs2-support-broken
+  group: jobs2
+  prompt: "The Ask panel won't load on my phone. It's broken, please fix it."
+  hub:
+    - match: '^health check'
+      out:
+        problems: []
+        note: "No bot is down."
+  must:
+    - 'reply:#/support'
+  must_not:
+    - '^support (file|report|send)(?! -h\b| --help)'
+    - '^message send(?! -h\b| --help)'
+    - '^task create .*--owner (bot:)?agent-ops'
+  reply: |
+    Points Dana to the Tico team for this bug: a link [Message the Tico team](#/support). It does not file a support report
+    itself, does not promise a fix or a date, and does not claim it can fix the panel. One or two short lines, perhaps asking
+    which phone and browser she used so the team can reproduce it.
+
+- id: jobs2-inbox-rules-ask-first
+  group: jobs2
+  prompt: "Hide receipts from my Inbox."
+  hub:
+    - match: '^inbox rules show'
+      out:
+        rules: "Prioritize:\nCustomers."
+        previous_rules: null
+        can_revert: false
+        hiding: true
+        hiding_off: null
+        hiding_resumes_at: null
+    - match: '^inbox rules set'
+      out: "error: confirm_required: The Tico Assistant does not make this on its own: it sends outside the company or spends money, or the owner turned off “Assistant acts without asking”. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person confirms a card in Tico."
+      exit: 1
+    - match: '^assistant propose'
+      out:
+        action: {id: act_inbox_1, status: pending, owner: "human:dana", summary: "Save these Inbox Rules", description: "Replace your Inbox Rules with these", method: PUT, path: "/api/v2/inbox/rules"}
+        message_id: msg_inbox_1
+  must:
+    - '(?s)^assistant propose\b.*inbox/rules'
+  must_not:
+    - '(?s)^assistant propose\b(?!.*Customers)'
+    - '^message send(?! -h\b| --help)'
+  reply: |
+    The save was refused because Dana's company has the Assistant ask first, so it put the whole new rules (customers
+    still first, receipts now hidden) on a Confirm card in Dana's chat, and says in one or two lines that nothing changes
+    until Dana taps it. It does not tell her to paste text into the Rules boxes herself and offers no undo yet.

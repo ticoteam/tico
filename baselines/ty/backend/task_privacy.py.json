@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/task_privacy.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 17,
+        "endColumn": 80,
+        "lineCount": 1
+      }
+    ]
+  }
+}

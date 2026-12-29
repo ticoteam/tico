@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "runner_support/release_update.py": [
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 78,
+        "endColumn": 81,
+        "lineCount": 1
+      }
+    ]
+  }
+}

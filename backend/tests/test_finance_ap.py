@@ -1,0 +1,1314 @@
+"""Finance phase 2: bills, invoices, contacts, settlements and the cash view, posting rules, the remaining defaults,
+the new events, the close, and the reads that show them (search, report, metric, inbox) cut to each viewer."""
+
+import json
+import random
+import time
+
+import pytest
+
+from backend import hubdb as H
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import payments as FP
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core.errors import DENIED, NOT_FOUND
+from backend.modules.finance.finance.store import ap as SAP
+from backend.modules.finance.finance.store import banking as SK
+from backend.tests.helpers.finance_ap import LATER, _balance, _bill, _events, _ingest, _pnl, _txn, _vendor
+from backend.tests.helpers.finance_ap_review import _approved, _mark
+from backend.tests.helpers.finance_fixtures import (
+    ACME_ADDRESS,
+    AT,
+    MERCURY,
+    OWNER,
+    FakeMercury,
+    account,
+    act,
+    books,
+    connect,
+    finance_template,
+    store,
+    sync_once,
+)
+from backend.tests.helpers.finance_oks import give, send_back, withdraw
+from backend.tests.helpers.finance_payments import HOURS, _checking, _payee
+from backend.tests.helpers.finance_fixtures import spend
+from backend.modules.finance.finance.core.errors import CONFLICT
+
+PLAIN = "human:eve"  # a web teammate with no grants or rights
+
+
+def test_every_new_read_answers_on_empty_books_and_refuses_what_the_viewer_cannot_see(books):  # noqa: F811
+    with books.read() as c:
+        assert FR.bills(c, OWNER)["bills"] == [] and FR.invoices(c, OWNER)["open"]["remaining"] == 0
+        assert FR.bills(c, OWNER)["bills_email"] is None
+        assert FR.contacts(c, OWNER)["contacts"] == []
+        assert FR.search(c, OWNER, kind=None, q="acme")["results"] == []
+        assert FR.inbox(c, OWNER)["items"] == []
+        for kind in FR.REPORTS:
+            assert FR.report(c, OWNER, kind, start="2026-10-01", end="2026-10-31", compare="prior")["kind"] == kind
+        for name in FR.METRICS:
+            if not name.startswith("budget_"):
+                assert FR.metric(c, OWNER, name, at=AT)["as_of"] == AT
+        assert FR.close_checklist(c, OWNER, "2026-09")["month"] == "2026-09"
+        for read in (FR.bills, FR.invoices, FR.contacts, FR.chart, FR.pay_from):
+            with pytest.raises(FA.FinanceError):
+                read(c, PLAIN)
+        with pytest.raises(FA.FinanceError):
+            FR.metric(c, PLAIN, "cash")
+        assert FR.search(c, PLAIN, kind=None)["results"] == []
+        assert FA.help("bill_create")["fields"][0]["name"] == "vendor_id"
+        codes = {a["number"] for a in FR.chart(c, OWNER, for_="bill")["accounts"]}
+        assert "6100" in codes and "2000" not in codes and "4000" not in codes
+        # A bill line never posts to a bank account, Gateway credit or a group of lines; other assets it may.
+        assert not {"1000", "1100", "5000", "6000"} & codes
+        act(c, OWNER, "account_create", {"code": "1500", "name": "Equipment", "type": "asset"})
+        codes = {a["number"] for a in FR.chart(c, OWNER, for_="bill")["accounts"]}
+        assert "1500" in codes
+        assert "1000" in {a["number"] for a in FR.chart(c, OWNER, for_="journal")["accounts"]}
+    with books.transaction() as c:
+        FA.set_bills_email(c, "bills@acme.example")
+        assert FR.bills(c, OWNER)["bills_email"] == "bills@acme.example"
+
+
+def test_a_bill_holds_budget_posts_ap_once_and_its_scheduled_payment_clears_ap_without_a_second_expense(books):
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
+        vendor = _vendor(c, recipient_id=rid)
+        bid = _bill(
+            c,
+            vendor,
+            [
+                {"account_id": account(c, "6100"), "amount": 40_000, "tags": {"team": "eng"}},
+                {"account_id": account(c, "6100"), "amount": 10_000},
+            ],
+            due_date="2026-10-15",
+        )
+        assert [tuple(r) for r in c.execute("SELECT amount, status FROM fin_holds WHERE source='bill'")] == [
+            (40_000, "held"),
+            (10_000, "held"),
+        ]
+        assert _events(c, "finance.bill.received") == [(bid, "")]
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}).code == "conflict"  # entered once
+        assert {tuple(r) for r in c.execute("SELECT status FROM fin_holds WHERE source='bill'")} == {("settled",)}
+        assert (_balance(c, "6100"), _balance(c, "2000")) == (50_000, -50_000)
+        assert (
+            act(
+                c, OWNER, "bill_schedule", {"bill_id": bid, "pay_on": "2026-10-15", "money_account_id": _checking(c)}
+            ).status
+            == "committed"
+        )
+        assert FA.watch_documents(c, AT) >= 1
+        pay = c.execute("SELECT id, amount, obligation, status FROM fin_payments").fetchone()
+        assert (pay[1], pay[2]) == (50_000, f"bill:{bid}")
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "account_id": account(c, "1000")}).code == "conflict"
+    sync_once(books, fake, HOURS[1])
+    fake.txns["txn-pay"] = _txn(
+        "txn-pay", -500.0, requestId="req-1", postedAt="2026-10-16T10:00:00Z", createdAt="2026-10-16T10:00:00Z"
+    )
+    fake.events_list.append(
+        {
+            "id": "evt-pay",
+            "resourceType": "transaction",
+            "resourceId": "txn-pay",
+            "operationType": "create",
+            "resourceVersion": 1,
+        }
+    )
+    sync_once(books, fake, HOURS[3])
+    with books.read() as c:
+        assert c.execute("SELECT status FROM fin_payments").fetchone()[0] == "settled"
+        bill = FR.bill(c, OWNER, bid)
+        assert (bill["status"], bill["remaining"]) == ("paid", 0)
+        assert (_balance(c, "6100"), _balance(c, "2000"), _balance(c, "6900")) == (50_000, 0, 0)
+        assert _pnl(c, "cash").get("6100") == _pnl(c, "accrual").get("6100") == 50_000
+
+
+def _scheduled_today(c, ask=False) -> str:
+    """Acme Supplies by ACH (not at Mercury yet), a 500.00 bill from them entered and scheduled for today. With `ask`,
+    paying a new recipient asks the finance approver, dan (the default rule)."""
+    if ask:
+        FA.setup(c, OWNER, AT, finance_approver="human:dan")
+    else:
+        assert act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"}).status == "committed"
+    added = act(
+        c,
+        OWNER,
+        "recipient_add",
+        {
+            "name": "Acme Supplies",
+            "method": "ach",
+            "account_number": "000099998888",
+            "routing_number": "000000000",
+            "address": ACME_ADDRESS,
+        },
+    )
+    assert added.status == "committed", added
+    bid = _bill(
+        c,
+        _vendor(c, recipient_id=str(added.result["recipient_id"])),
+        [{"account_id": account(c, "6100"), "amount": 50_000}],
+        due_date="2026-10-20",
+    )
+    assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+    done = act(c, OWNER, "bill_schedule", {"bill_id": bid, "pay_on": AT[:10], "money_account_id": _checking(c)})
+    assert done.status == "committed", done
+    return bid
+
+
+def test_a_payment_rejected_in_mercury_leaves_the_bill_unpaid_and_says_so(books):
+    """The bill shows its payment's state at each step and keeps its pay day; rejected in Mercury, the bill is open
+    and owes it all, shows the rejection, and can be scheduled again."""
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        bid = _scheduled_today(c)
+        FA.watch_documents(c, AT)
+        FA.watch_documents(c, AT)
+        assert c.execute("SELECT count(*) FROM fin_payments").fetchone()[0] == 1  # asked once per schedule
+        bill = FR.bill(c, OWNER, bid)
+        assert (bill["status"], bill["pay_on"], bill["payment"]["status"]) == ("scheduled", AT[:10], "queued")
+        listed = FR.bills(c, OWNER)["bills"][0]
+        assert (listed["pay_on"], listed["payment"]["status"]) == (AT[:10], "queued")
+    sync_once(books, fake, HOURS[1])  # recipient, then its payment, in one pass
+    assert len(fake.sent("create_recipient")) == 1 and len(fake.sent("request_send_money")) == 1
+    with books.read() as c:
+        assert FR.bill(c, OWNER, bid)["payment"]["status"] == "awaiting_bank_approval"
+    fake.requests["req-1"]["status"] = "rejected"
+    sync_once(books, fake, HOURS[2])
+    with books.transaction() as c:
+        bill = FR.bill(c, OWNER, bid)
+        assert (bill["status"], bill["remaining"], bill["pay_on"]) == ("open", 50_000, None)
+        assert (bill["payment"]["status"], bill["payment"]["error"]) == ("canceled", "rejected in Mercury")
+        assert _balance(c, "2000") == -50_000
+        assert c.execute("SELECT status FROM fin_holds WHERE source='payment'").fetchall() == []
+        again = act(
+            c, OWNER, "bill_schedule", {"bill_id": bid, "pay_on": "2026-10-16", "money_account_id": _checking(c)}
+        )
+        assert again.status == "committed", again
+
+
+def test_a_scheduled_payment_sent_back_or_withdrawn_reopens_the_bill_and_says_so(books):
+    """A payment a scheduled bill asked for that waits on an OK and never runs leaves no "Scheduled" bill behind:
+    the bill is open with no schedule, its row says how the ask ended, and a new schedule asks again (fresh key)."""
+
+    def asked(c, bid):
+        FA.watch_documents(c, AT)
+        bill = FR.bill(c, OWNER, bid)
+        assert (bill["status"], bill["pay_on"], bill["payment"]) == ("scheduled", AT[:10], None)
+        waiting = FA.action(c, str(bill["schedule"]["action_id"]))
+        assert waiting.status == "needs_approval", waiting
+        return waiting
+
+    def reopened(c, bid, status):
+        bill = FR.bill(c, OWNER, bid)
+        assert (bill["status"], bill["pay_on"], bill["remaining"]) == ("open", None, 50_000)
+        assert (bill["payment"]["id"], bill["payment"]["status"], bill["payment"]["amount"]) == (None, status, 50_000)
+        assert bill["payment"]["error"]
+        assert FR.bills(c, OWNER)["bills"][0]["payment"]["status"] == status
+        assert c.execute("SELECT count(*) FROM fin_payments").fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM fin_holds WHERE status='held'").fetchone()[0] == 0
+
+    def reschedule(c, bid):
+        assert (
+            act(c, OWNER, "bill_schedule", {"bill_id": bid, "pay_on": AT[:10], "money_account_id": _checking(c)}).status
+            == "committed"
+        )
+
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        bid = _scheduled_today(c, ask=True)
+        first = asked(c, bid)
+        send_back(c, str(first.approver), str(first.approval_id))
+        assert FA.approval_decided(c, str(first.approval_id), AT).status == "denied"
+        reopened(c, bid, "denied")
+        reschedule(c, bid)
+        assert FR.bill(c, OWNER, bid)["payment"] is None  # a new schedule clears how the last one ended
+        second = asked(c, bid)
+        assert second.action_id != first.action_id
+        withdraw(c, second.approval_id)
+        assert [r.status for r in FA.ok_sweep(c, AT)] == ["withdrawn"]
+        reopened(c, bid, "withdrawn")
+
+
+def test_a_feed_row_pays_bills_in_parts_and_together_and_never_posts_expense_twice(books):
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        vendor = _vendor(c)
+        one = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 30_000}], number="B-1")
+        two = _bill(c, vendor, [{"account_id": account(c, "6900"), "amount": 20_000}], number="B-2")
+        three = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 12_345}], number="B-3")
+        for b in (one, two, three):
+            assert act(c, OWNER, "bill_approve", {"bill_id": b}).status == "committed"
+        # The one open bill owing exactly 123.45 from the named vendor: matched, settled, posted to AP only.
+        fid = _ingest(c, _txn("txn-b3", -123.45))
+        assert FR.bill(c, OWNER, three)["status"] == "paid"
+        # One row paying two bills (combined), the second only in part; then the row has nothing left.
+        both = _ingest(c, _txn("txn-both", -400.0, who="Acme Supplies Ltd"))
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": one, "feed_id": both}).status == "committed"
+        part = act(c, OWNER, "bill_mark_paid", {"bill_id": two, "feed_id": both, "amount": 10_000})
+        assert part.status == "committed" and part.result["remaining"] == 10_000, part
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": two, "feed_id": both}).code == "invalid"
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": two, "feed_id": fid}).code == "invalid"  # used up
+        assert (
+            act(c, OWNER, "bill_mark_paid", {"bill_id": two, "account_id": account(c, "1000"), "amount": 10_001}).code
+            == "invalid"
+        )  # overpaid
+        assert (_balance(c, "6100"), _balance(c, "6900")) == (42_345, 20_000)
+        assert _balance(c, "2000") == -10_000  # bill two's unpaid half
+        assert _pnl(c, "cash") == {"6100": 42_345, "6900": 10_000}
+        # The bank cancels the combined row: what it paid is owed again, in the books and the cash view.
+        _ingest(c, {**_txn("txn-both", -400.0, who="Acme Supplies Ltd"), "status": "cancelled"}, LATER)
+        assert FR.bill(c, OWNER, one)["status"] == "open" and FR.bill(c, OWNER, two)["remaining"] == 20_000
+        assert _pnl(c, "cash", end="2026-10-31") == {"6100": 12_345}
+        assert _balance(c, "2000") == -50_000
+
+
+def test_a_feed_row_that_could_pay_two_open_bills_never_posts_and_names_both_for_review(books):  # noqa: F811
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        vendor = _vendor(c)
+        one = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 12_345}], number="B-1")
+        two = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 12_345}], number="B-2")
+        for b in (one, two):
+            assert act(c, OWNER, "bill_approve", {"bill_id": b}).status == "committed"
+        fid = _ingest(c, _txn("txn-twin", -123.45))
+        # Either bill may be the one this row pays: nothing posts, so no second expense, and both bills stay open.
+        assert _balance(c, "6900") == 0
+        assert _balance(c, "6100") == 24_690
+        assert FR.bill(c, OWNER, one)["status"] == "open" and FR.bill(c, OWNER, two)["status"] == "open"
+        assert tuple(c.execute("SELECT status, entry_id FROM fin_feed_txns WHERE id=?", (fid,)).fetchone()) == (
+            "new",
+            None,
+        )
+        [(raw,)] = c.execute(
+            "SELECT payload FROM fin_events WHERE name='finance.feed.needs_category' AND subject=?", (fid,)
+        ).fetchall()
+        assert sorted(json.loads(raw)["candidates"]) == sorted([one, two])
+        [listed] = [x for x in FR.inbox(c, OWNER, kind="uncategorized")["items"] if x["feed_id"] == fid]
+        assert sorted(x["id"] for x in listed["candidates"]) == sorted([one, two])
+        # Categorizing it by hand would expense it a second time, so it is refused until a bill takes it.
+        refused = act(c, OWNER, "categorize", {"feed_id": fid, "account_id": account(c, "6100")})
+        assert refused.code == "conflict", refused
+        assert _balance(c, "6900") == 0
+
+
+def test_cash_and_accrual_agree_exactly_once_documents_are_paid_and_partials_recognize_what_was_paid(books):
+    rng = random.Random(7)
+    with books.transaction() as c:
+        vendor = _vendor(c)
+        lines = [account(c, code) for code in ("6900", "6100")]
+        paid_total = 0
+        for n in range(12):
+            parts = [
+                {"account_id": rng.choice(lines), "amount": rng.randint(1, 99_999)} for _ in range(rng.randint(1, 4))
+            ]
+            bid = _bill(c, vendor, parts, day=f"2026-10-{rng.randint(1, 14):02d}")
+            assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+            total = sum(int(p["amount"]) for p in parts)
+            left = total if n % 3 else rng.randint(1, total)  # every third paid only in part
+            while left:
+                amount = min(left, rng.randint(1, total))
+                done = act(
+                    c,
+                    OWNER,
+                    "bill_mark_paid",
+                    {
+                        "bill_id": bid,
+                        "account_id": account(c, "1000"),
+                        "amount": amount,
+                        "date": f"2026-11-{rng.randint(1, 28):02d}",
+                    },
+                )
+                assert done.status == "committed", done
+                left -= amount
+                paid_total += amount
+            if n % 3 == 0:
+                cash, accrual = _pnl(c, "cash"), _pnl(c, "accrual")
+                assert sum(cash.values()) == paid_total
+                assert sum(accrual.values()) - sum(cash.values()) == _balance(c, "2000") * -1
+        unpaid = [str(r[0]) for r in c.execute("SELECT id FROM fin_bills WHERE status='open'")]
+        for bid in unpaid:
+            assert (
+                act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "account_id": account(c, "1000")}).status
+                == "committed"
+            )
+        assert _pnl(c, "cash") == _pnl(c, "accrual") and _balance(c, "2000") == 0
+        # A hand reversal of one payment entry puts that bill back to owing, in AP and the cash view alike.
+        entry = c.execute("SELECT entry_id FROM fin_settlements WHERE voided_at IS NULL LIMIT 1").fetchone()[0]
+        assert act(c, OWNER, "journal", {"reverses": entry, "date": "2026-11-30"}).status == "committed"
+        assert sum(_pnl(c, "accrual").values()) - sum(_pnl(c, "cash").values()) == -_balance(c, "2000") > 0
+        bill_entry = c.execute("SELECT entry_id FROM fin_bills LIMIT 1").fetchone()[0]
+        assert act(c, OWNER, "journal", {"reverses": bill_entry}).code == "conflict"  # void the bill instead
+
+
+def test_an_invoice_paid_in_part_and_written_off_leaves_ar_at_zero_and_cash_income_at_what_came_in(books):
+    with books.transaction() as c:
+        customer = str(
+            act(c, OWNER, "contact_create", {"name": "Acme Retail", "kind": "customer"}).result["contact_id"]
+        )
+        made = act(
+            c,
+            OWNER,
+            "invoice_create",
+            {
+                "customer_id": customer,
+                "invoice_date": "2026-10-01",
+                "terms_days": 10,
+                "lines": [{"account_id": account(c, "4000"), "amount": 100_000}],
+            },
+        )
+        iid = str(made.result["invoice_id"])
+        assert made.result["number"] == "INV-0001"
+        sent = act(c, OWNER, "invoice_send", {"invoice_id": iid})
+        assert sent.status == "committed" and sent.result["document"]["total"] == 100_000
+        got = act(
+            c,
+            OWNER,
+            "invoice_record_payment",
+            {"invoice_id": iid, "amount": 60_000, "account_id": account(c, "1000"), "date": "2026-10-12"},
+        )
+        assert got.result["status"] == "partial" and got.result["remaining"] == 40_000
+        off = act(c, OWNER, "invoice_write_off", {"invoice_id": iid})
+        assert off.result["status"] == "paid" and off.result["written_off"] == 40_000
+        assert act(c, OWNER, "invoice_void", {"invoice_id": iid}).code == "conflict"
+        assert _balance(c, "1200") == 0
+        assert _pnl(c, "accrual") == {"4000": 100_000, "6900": 40_000}
+        assert _pnl(c, "cash") == {"4000": 60_000}
+        # Overdue reminders: once per stage, however often the job looks.
+        for at in ("2026-10-12T12:00:00.000000Z", "2026-10-13T12:00:00.000000Z", "2026-10-19T12:00:00.000000Z"):
+            other = (
+                act(
+                    c,
+                    OWNER,
+                    "invoice_create",
+                    {
+                        "customer_id": customer,
+                        "invoice_date": "2026-09-01",
+                        "due_date": "2026-10-11",
+                        "lines": [{"account_id": account(c, "4000"), "amount": 5_000}],
+                    },
+                    key=f"inv-late",
+                )
+                if at.startswith("2026-10-12")
+                else None
+            )
+            if other is not None:
+                assert act(c, OWNER, "invoice_send", {"invoice_id": other.result["invoice_id"]}).status == "committed"
+            FA.watch_documents(c, at)
+            FA.watch_documents(c, at)
+        assert [k for _, k in _events(c, "finance.invoice.overdue")] == ["overdue_1", "overdue_7"]
+
+
+def test_defaults_are_seeded_once_stay_as_edited_and_guard_bots(books):
+    with books.transaction() as c:
+        ids = [str(r[0]) for r in c.execute("SELECT id FROM fin_rules WHERE id LIKE 'rule:bot-%' ORDER BY id")]
+        assert ids == [
+            "rule:bot-books-over-5000",
+            "rule:bot-card-single-use-over-200",
+            "rule:bot-card-standing",
+            "rule:bot-new-account",
+        ]
+        assert (
+            act(
+                c,
+                OWNER,
+                "rule_update",
+                {
+                    "rule_id": "rule:bot-books-over-5000",
+                    "when": {"kind": ["categorize", "journal"], "actor.kind": "bot", "amount": {"gt": 1_000_000}},
+                    "examples": [
+                        {
+                            "input": {"kind": "journal", "actor.kind": "bot", "amount": 1_000_001},
+                            "expect": "needs_approval",
+                        }
+                    ],
+                },
+            ).status
+            == "committed"
+        )
+        FA.setup(c, OWNER, LATER)
+        assert c.execute("SELECT count(*) FROM fin_rules WHERE id LIKE 'rule:bot-%'").fetchone()[0] == 4
+        assert (
+            "1000000" in c.execute("SELECT condition FROM fin_rules WHERE id='rule:bot-books-over-5000'").fetchone()[0]
+        )
+        assert FA.grant_defaults(c, "bot:coder", at=AT) == [
+            "finance.book",
+            "finance.ap",
+            "finance.ar",
+            "finance.pay",
+            "finance.cards",
+            "finance.rules",
+        ]
+        assert FA.grant_defaults(c, "bot:coder", at=AT) == []
+        entry = {
+            "date": "2026-10-10",
+            "lines": [
+                {"account_id": account(c, "6100"), "amount": 900_000, "tags": {"team": "web"}},
+                {"account_id": account(c, "1000"), "amount": -900_000},
+            ],
+        }
+        act(c, OWNER, "view_grant", {"subject": "bot:coder", "what": "expenses", "whose": "team", "whose_team": "web"})
+        act(c, OWNER, "view_grant", {"subject": "bot:coder", "what": "bs_lines", "account_ids": [account(c, "1000")]})
+        assert act(c, "bot:coder", "journal", entry).status == "committed"  # under the edited limit
+        big = {
+            **entry,
+            "lines": [{**entry["lines"][0], "amount": 1_000_001}, {**entry["lines"][1], "amount": -1_000_001}],
+        }
+        result = act(c, "bot:coder", "journal", big)
+        assert result.status == "needs_approval", result
+        assert (
+            act(c, "bot:coder", "account_create", {"code": "6160", "name": "Tools", "type": "expense"}).status
+            == "needs_approval"
+        )
+
+
+def test_rights_and_views_cut_every_new_kind_and_read(books):
+    with books.transaction() as c:
+        assert act(c, PLAIN, "contact_create", {"name": "Acme Parts", "kind": "vendor"}).code == "denied"
+        assert act(c, OWNER, "right_grant", {"teammate": "human:dan", "right": "finance.ar"}).status == "committed"
+        assert act(c, "human:dan", "contact_create", {"name": "Acme Parts", "kind": "vendor"}).code == "denied"
+        customer = act(
+            c, "human:dan", "contact_create", {"name": "Acme Shop", "kind": "customer", "tax_id": "12-3456789"}
+        )
+        assert customer.status == "committed", customer
+        vendor = _vendor(c, tax_id="98-7654321")
+        assert (
+            act(
+                c,
+                PLAIN,
+                "bill_create",
+                {
+                    "vendor_id": vendor,
+                    "bill_date": "2026-10-10",
+                    "lines": [{"account_id": account(c, "6100"), "amount": 100}],
+                },
+            ).code
+            == "denied"
+        )
+        for n in range(3):
+            _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 1_000 + n}], number=f"A-{n}")
+        assert "98-7654321" not in str(c.execute("SELECT * FROM fin_actions").fetchall())  # sealed, never stored
+        FA.grant_defaults(c, "bot:seller", at=AT)
+    with books.read() as c:  # a right is an action only: seeing is the view (§7.4, §7.5)
+        for read in (FR.bills, FR.contacts):
+            with pytest.raises(FA.FinanceError):
+                read(c, "bot:seller")
+        with pytest.raises(FA.FinanceError):
+            FR.invoices(c, "human:dan")
+        assert FR.search(c, "bot:seller", kind="bill", q="A-")["results"] == []
+    with books.transaction() as c:
+        for who, what in (("bot:seller", "payables"), ("human:dan", "receivables")):
+            assert act(c, OWNER, "view_grant", {"subject": who, "what": what}).status == "committed"
+    with books.read() as c:
+        assert FR.contacts(c, "human:dan")["contacts"][0]["tax_id_last4"] is None  # last 4 for admins only
+        assert {x["tax_id_last4"] for x in FR.contacts(c, OWNER)["contacts"]} == {"6789", "4321"}
+        page = FR.bills(c, OWNER, limit=2)
+        assert len(page["bills"]) == 2 and page["next_cursor"]
+        assert len(FR.bills(c, OWNER, cursor=page["next_cursor"])["bills"]) == 1
+        for who in ("human:ben", "bot:coder", "human:dan"):  # manager, plain bot, AR only
+            with pytest.raises(FA.FinanceError):
+                FR.bills(c, who)
+        assert len(FR.bills(c, "bot:seller")["bills"]) == 3  # a bot with the grants
+        assert FR.invoices(c, "human:dan")["invoices"] == []
+        assert FR.pay_from(c, "bot:seller")["accounts"] == []  # nothing connected
+        assert FR.search(c, "human:ben", kind="bill", q="A-")["results"] == []
+        assert len(FR.search(c, "bot:seller", kind="bill", q="A-")["results"]) == 3
+
+
+def test_marked_paid_from_checking_then_its_bank_row_arrives_posts_cash_once_and_clears_ap_once(books):
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        vendor = _vendor(c)
+        bank = _balance(c, "1000")
+        # A row the bank showed before anyone marked the bill paid: Other expenses, until the mark-paid links it.
+        early = _ingest(c, _txn("txn-m0", -99.0, day="2026-10-12"))
+        one, two, early_bill, outside = (
+            _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": n}], number=f"M-{n}")
+            for n in (25_000, 7_000, 9_900, 1_000)
+        )
+        for b in (one, two, early_bill, outside):
+            assert act(c, OWNER, "bill_approve", {"bill_id": b}).status == "committed"
+        paid = act(c, OWNER, "bill_mark_paid", {"bill_id": one, "money_account_id": _checking(c), "date": "2026-10-13"})
+        assert paid.status == "committed", paid
+        assert (paid.result["from"], paid.result["status"]) == ("expected", "paid")
+        named = act(
+            c, OWNER, "bill_mark_paid", {"bill_id": two, "account_id": account(c, "1000"), "date": "2026-10-13"}
+        )
+        assert named.result["from"] == "expected"  # the account's own line names the account
+        assert _balance(c, "1000") - bank == -32_000 - 9_900
+        rows = [
+            _ingest(c, _txn("txn-m1", -250.0, day="2026-10-14")),
+            _ingest(c, _txn("txn-m2", -70.0, day="2026-10-15")),
+        ]
+        linked = [c.execute("SELECT entry_id, status FROM fin_feed_txns WHERE id=?", (r,)).fetchone() for r in rows]
+        assert [tuple(x) for x in linked] == [(paid.result["entry_id"], "posted"), (named.result["entry_id"], "posted")]
+        late = act(c, OWNER, "bill_mark_paid", {"bill_id": early_bill, "money_account_id": _checking(c)})
+        assert (late.result["from"], late.result["feed_id"]) == ("feed", early)
+        assert _balance(c, "1000") - bank == -32_000 - 9_900  # every bank row posted once
+        assert (_balance(c, "2000"), _balance(c, "6900"), _balance(c, "6100")) == (-1_000, 0, 42_900)
+        assert not {r for r, _ in _events(c, "finance.feed.needs_category")} & set(rows)
+        # Paid outside every connected account: a clearing line the feed never touches.
+        away = act(c, OWNER, "bill_mark_paid", {"bill_id": outside})
+        assert away.result["from"] == "account" and _balance(c, "1050") == -1_000 and _balance(c, "2000") == 0
+        # The bank cancels a linked row: the bill owes it again and its bank line is given back.
+        _ingest(c, {**_txn("txn-m1", -250.0, day="2026-10-14"), "status": "cancelled"}, LATER)
+        assert FR.bill(c, OWNER, one)["status"] == "open"
+        assert (_balance(c, "2000"), _balance(c, "1000") - bank) == (-25_000, -7_000 - 9_900)
+
+
+def _no_number(rows, number):
+    return [r for r in rows if number in f"{r.get('account')} {r.get('description')} {r.get('memo')}"]
+
+
+def test_a_pays_bill_line_never_names_the_bill_to_a_teammate_without_payables(books):
+    """Grok fix check: gus sees the P&L but not payables. The row's "Pays bill" line still shows, on its own line,
+    with no bill number in its line, description or memo; in Transactions and in the line's detail."""
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        _ingest(c, _txn("txn-ac105", -30.0, who="ACME CLOUD", day="2026-10-14"))
+        bid = _bill(c, _vendor(c, "Acme Cloud"), [{"account_id": account(c, "6100"), "amount": 3_000}], number="AC-105")
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "money_account_id": _checking(c)}).status == "committed"
+        assert act(c, OWNER, "view_grant", {"subject": "human:gus", "what": "pnl"}).status == "committed"
+    with books.read() as c:
+        rows = FR.transactions(c, "human:gus", start="2026-10-01", end="2026-10-31", source="entry")["rows"]
+        moved = [(r["account"], r["amount"]) for r in rows if r["entry_id"] and r["amount"] == -3_000]
+        assert moved == [("Other expenses", -3_000)], rows
+        assert _no_number(rows, "AC-105") == [], _no_number(rows, "AC-105")
+        detail = FR.line_detail(c, "human:gus", account(c, "6900"), "2026-10-01", "2026-10-31", at=AT)
+        assert len(detail["entries"]) == 2 and _no_number(detail["entries"], "AC-105") == []
+        mine = FR.line_detail(c, OWNER, account(c, "6900"), "2026-10-01", "2026-10-31", at=AT)
+        assert "Pays bill AC-105" in {e["memo"] for e in mine["entries"]}
+
+
+def test_a_pays_invoice_line_never_names_an_invoice_with_a_private_line(books):
+    """Grok fix check: an invoice with a line on a private account is cut from dan's receivables (keep_docs), so its
+    "Pays invoice" line shows the line it moved off, with no invoice number, to dan; the owner sees the invoice.
+    Private lines are expense lines today, so the income line is made private in the store, as a later rule might."""
+    from backend.modules.finance.finance.store import access as SA
+
+    connect(books, FakeMercury())
+    with books.transaction() as c:
+        made = act(
+            c,
+            OWNER,
+            "account_create",
+            {"code": "4100", "name": "Advisory", "type": "income", "parent_id": account(c, "4000")},
+        )
+        private = str(made.result["account_id"])
+        SA.set_private(c, private, "totals", [], OWNER, AT)
+        SA.bump_view(c, f"private {private}", AT)
+        row = _ingest(c, _txn("txn-inv", 500.0, who="ACME RETAIL", day="2026-10-14", kind="incomingDomesticWire"))
+        assert act(c, OWNER, "categorize", {"feed_id": row, "account_id": account(c, "4000")}).status == "committed"
+        customer = str(
+            act(c, OWNER, "contact_create", {"name": "Acme Retail", "kind": "customer"}).result["contact_id"]
+        )
+        made = act(
+            c,
+            OWNER,
+            "invoice_create",
+            {
+                "customer_id": customer,
+                "invoice_date": "2026-10-01",
+                "terms_days": 30,
+                "lines": [{"account_id": private, "amount": 50_000}],
+            },
+        )
+        assert made.status == "committed", made
+        iid = str(made.result["invoice_id"])
+        assert act(c, OWNER, "invoice_send", {"invoice_id": iid}).status == "committed"
+        got = act(
+            c, OWNER, "invoice_record_payment", {"invoice_id": iid, "amount": 50_000, "account_id": account(c, "1000")}
+        )
+        assert (got.result["from"], got.result["status"]) == ("feed", "paid"), got
+        for what in ("pnl", "receivables"):
+            assert act(c, OWNER, "view_grant", {"subject": "human:dan", "what": what}).status == "committed"
+    with books.read() as c:
+        assert FR.invoices(c, "human:dan")["invoices"] == []  # cut from dan's receivables
+        mine = FR.transactions(c, OWNER, start="2026-10-01", end="2026-10-31", source="entry")["rows"]
+        assert [r["account"] for r in mine if r["memo"] == "Pays invoice INV-0001"] == ["Invoice INV-0001"]
+        rows = FR.transactions(c, "human:dan", start="2026-10-01", end="2026-10-31", source="entry")["rows"]
+        assert [r for r in rows if r["entry_id"] and r["amount"] == 50_000], rows
+        assert _no_number(rows, "INV-0001") == [], rows
+
+
+def _settled(c, table: str, row_id: str) -> tuple[dict[str, object], int]:
+    """A document's whole row and the number of journal entries: what a refused settlement must leave as it was."""
+    row = dict(c.execute(f"SELECT * FROM {table} WHERE id=?", (row_id,)).fetchone())
+    return row, int(c.execute("SELECT COUNT(*) FROM fin_entries").fetchone()[0])
+
+
+def test_an_explicit_zero_settles_nothing_on_an_invoice_write_off_or_payment(books):
+    """An amount of 0 (or less) is refused, never read as the whole balance left: the write-off and the payment fail
+    before anything posts, and the invoice and the journal stay exactly as they were."""
+    with books.transaction() as c:
+        customer = str(
+            act(c, OWNER, "contact_create", {"name": "Acme Retail", "kind": "customer"}).result["contact_id"]
+        )
+        iid = str(
+            act(
+                c,
+                OWNER,
+                "invoice_create",
+                {
+                    "customer_id": customer,
+                    "invoice_date": "2026-10-01",
+                    "lines": [{"account_id": account(c, "4000"), "amount": 30_000}],
+                },
+            ).result["invoice_id"]
+        )
+        assert act(c, OWNER, "invoice_send", {"invoice_id": iid}).status == "committed"
+        before = _settled(c, "fin_invoices", iid)
+        for amount in (0, -1):
+            off = act(c, OWNER, "invoice_write_off", {"invoice_id": iid, "amount": amount})
+            paid = act(
+                c,
+                OWNER,
+                "invoice_record_payment",
+                {"invoice_id": iid, "amount": amount, "account_id": account(c, "1000")},
+            )
+            assert (off.status, off.code) == ("failed", "invalid"), off
+            assert (paid.status, paid.code) == ("failed", "invalid"), paid
+        assert _settled(c, "fin_invoices", iid) == before
+
+
+def test_a_voided_document_reverses_on_its_own_date_and_a_closed_date_rolls_to_the_open_period(books):
+    """§4.1: a void reverses on the document's own date. Only a date in a closed period moves to the current open one
+    (AT is 2026-10-15), so a September bill's and invoice's reversals stay in September and an August bill's rolls."""
+    with books.transaction() as c:
+        vendor = _vendor(c)
+        bill = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 5_000}], day="2026-09-10")
+        assert act(c, OWNER, "bill_approve", {"bill_id": bill}).status == "committed"
+        customer = str(
+            act(c, OWNER, "contact_create", {"name": "Acme Retail", "kind": "customer"}).result["contact_id"]
+        )
+        inv = str(
+            act(
+                c,
+                OWNER,
+                "invoice_create",
+                {
+                    "customer_id": customer,
+                    "invoice_date": "2026-09-12",
+                    "lines": [{"account_id": account(c, "4000"), "amount": 7_000}],
+                },
+            ).result["invoice_id"]
+        )
+        assert act(c, OWNER, "invoice_send", {"invoice_id": inv}).status == "committed"
+        assert act(c, OWNER, "bill_void", {"bill_id": bill}).status == "committed"
+        assert act(c, OWNER, "invoice_void", {"invoice_id": inv}).status == "committed"
+        assert [
+            r[0]
+            for r in c.execute(
+                "SELECT entry_date FROM fin_entries WHERE memo LIKE 'Void %' ORDER BY entry_date"
+            ).fetchall()
+        ] == ["2026-09-10", "2026-09-12"]
+        august = _bill(c, vendor, [{"account_id": account(c, "6100"), "amount": 3_000}], day="2026-08-10")
+        assert act(c, OWNER, "bill_approve", {"bill_id": august}).status == "committed"
+        assert act(c, OWNER, "close_period", {"month": "2026-08"}).status == "committed"
+        assert act(c, OWNER, "bill_void", {"bill_id": august}).status == "committed"
+        assert [
+            r[0]
+            for r in c.execute(
+                "SELECT entry_date FROM fin_entries WHERE memo LIKE 'Void bill %' AND "
+                "entry_date>'2026-09-30' ORDER BY entry_date"
+            ).fetchall()
+        ] == ["2026-10-15"]
+
+
+DEC_15 = "2026-12-15T12:00:00.000000Z"  # November and December have come
+
+
+def test_the_open_totals_read_no_lines_unless_the_viewer_has_accounts_cut(books, monkeypatch):  # noqa: F811
+    from backend.modules.finance.finance import tab_ap
+    from backend.modules.finance.finance.context import load
+
+    with books.transaction() as c:
+        made = act(
+            c,
+            OWNER,
+            "account_create",
+            {"code": "6200", "name": "Payroll", "type": "expense", "parent_id": account(c, "6000")},
+        )
+        payroll = str(made.result["account_id"])
+        vendor = _vendor(c)
+        plain = _bill(c, vendor, [{"account_id": account(c, "6900"), "amount": 3_000}], number="A-1")
+        private = _bill(
+            c, vendor, [{"account_id": payroll, "amount": 4_000}], number="A-2", day="2026-09-01", due_date="2026-09-01"
+        )
+        for bid in (plain, private):
+            assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        read: list[int] = []
+        real = SAP.lines
+
+        def counted(c, kind, doc_ids):  # noqa: ANN001, ANN202 - a spy on the store read
+            read.append(len(doc_ids))
+            return real(c, kind, doc_ids)
+
+        monkeypatch.setattr(SAP, "lines", counted)
+        ctx = load(c, AT)
+        whole = tab_ap.aging_summary(c, ctx, "bill", set())
+        assert (whole["count"], whole["remaining"], whole["more"]) == (2, 7_000, False)
+        assert sum(whole["aging"].values()) == 7_000 and whole["aging"]["current"] == 3_000
+        assert read == []
+        cut = tab_ap.aging_summary(c, ctx, "bill", {payroll})
+        assert (cut["count"], cut["remaining"]) == (1, 3_000) and read == [2]
+
+
+def test_a_bill_payment_must_pay_the_bill_to_ap_and_asks_when_its_budget_is_spent(books):  # noqa: F811
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
+        vendor = _vendor(c, recipient_id=rid)
+        bid = _approved(c, vendor, 10_000)
+        pay = {
+            "recipient_id": rid,
+            "money_account_id": _checking(c),
+            "obligation": f"bill:{bid}",
+            "account_id": account(c, "2000"),
+            "amount": 10_000,
+        }
+        # Codex 5: the expense again, more than it owes, or a bill outside these books are refused.
+        assert act(c, OWNER, "payment_create", {**pay, "account_id": account(c, "6100")}).code == "invalid"
+        assert act(c, OWNER, "payment_create", {**pay, "amount": 10_001}).code == "invalid"
+        assert act(c, OWNER, "payment_create", {**pay, "obligation": "bill:nope"}).code == "not_found"
+        FA.grant_defaults(c, "bot:seller", at=AT)
+        act(c, OWNER, "view_grant", {"subject": "bot:seller", "what": "everything"})
+        before = act(c, "bot:seller", "payment_create", pay, dry_run=True)
+        # Codex 6: a hold_payment budget already past its amount sends the bill's payment to a finance admin.
+        assert (
+            act(
+                c,
+                OWNER,
+                "budget_create",
+                {"name": "Software", "account_id": account(c, "6100"), "amount": 5_000, "at_limit": "hold_payment"},
+            ).status
+            == "committed"
+        )
+        asked = act(c, "bot:seller", "payment_create", pay)
+        assert (before.status, before.rule, asked.status, asked.rule[:7]) == (
+            "committed",
+            "",
+            "needs_approval",
+            "budget:",
+        ), asked
+        assert c.execute("SELECT count(*) FROM fin_payments").fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM fin_holds WHERE source='payment'").fetchone()[0] == 0
+
+
+def test_payments_marked_paid_meet_one_combined_row_and_an_unclear_row_waits_instead_of_posting(books):  # noqa: F811
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        vendor = _vendor(c)
+        bank = _balance(c, "1000")
+        one, two = _approved(c, vendor, 10_000, number="C-1"), _approved(c, vendor, 20_000, number="C-2")
+        _mark(c, one, date="2026-10-13")
+        _mark(c, two, date="2026-10-13")
+        # Codex 3: one 300.00 debit named for the rail, not the vendor, pays both marked payments: the bank moves once.
+        row = _ingest(c, _txn("txn-c", -300.0, who="MERCURY ACH"))
+        assert _balance(c, "1000") - bank == -30_000
+        assert (_balance(c, "2000"), _balance(c, "6900"), _balance(c, "6100")) == (0, 0, 30_000)
+        assert {str(r[0]) for r in c.execute("SELECT from_id FROM fin_settlements WHERE voided_at IS NULL")} == {row}
+        # Two equal payments and an unnamed match: the row waits for a person and posts nothing.
+        three, four = _approved(c, vendor, 5_000, number="C-3"), _approved(c, vendor, 5_000, number="C-4")
+        _mark(c, three, date="2026-10-14")
+        _mark(c, four, date="2026-10-14")
+        waits = _ingest(c, _txn("txn-d", -50.0, who="MERCURY ACH"))
+        assert c.execute("SELECT status, entry_id FROM fin_feed_txns WHERE id=?", (waits,)).fetchone()[:] == (
+            "new",
+            None,
+        )
+        assert waits in {s for s, _ in _events(c, "finance.feed.needs_category")}
+        assert _balance(c, "1000") - bank == -40_000 and _balance(c, "6900") == 0
+        # A person picks: the row's expected list names both, and feed_match links it like the automatic match.
+        listed = FR.feed_expected(c, OWNER, waits, at=AT)["expected"]
+        assert sorted(x["number"] for x in listed) == ["C-3", "C-4"]
+        pick = {"feed_id": waits, "settlement_ids": [listed[0]["settlement_id"]]}
+        assert (
+            act(c, OWNER, "feed_match", {**pick, "settlement_ids": [x["settlement_id"] for x in listed]}).code
+            == "invalid"
+        )  # 100.00 is not the row's 50.00
+        assert act(c, "human:eve", "feed_match", pick).code in ("denied", "not_found")
+        assert act(c, OWNER, "feed_match", pick, dry_run=True).status == "committed"
+        linked = act(c, OWNER, "feed_match", pick)
+        assert linked.status == "committed", linked
+        assert c.execute("SELECT status FROM fin_feed_txns WHERE id=?", (waits,)).fetchone()[0] == "posted"
+        assert _balance(c, "1000") - bank == -40_000 and FR.feed_expected(c, OWNER, waits, at=AT)["expected"] == []
+
+
+def test_one_receipt_settles_two_invoices_and_a_posted_rows_excess_moves_to_ap_unapplied(books):  # noqa: F811
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        customer = str(
+            act(c, OWNER, "contact_create", {"name": "Acme Retail", "kind": "customer"}).result["contact_id"]
+        )
+        invoices = []
+        for amount in (10_000, 20_000):
+            made = act(
+                c,
+                OWNER,
+                "invoice_create",
+                {
+                    "customer_id": customer,
+                    "invoice_date": "2026-10-01",
+                    "lines": [{"account_id": account(c, "4000"), "amount": amount}],
+                },
+            )
+            assert act(c, OWNER, "invoice_send", {"invoice_id": made.result["invoice_id"]}).status == "committed"
+            invoices.append(str(made.result["invoice_id"]))
+        # Codex 8: an uncategorized 300.00 receipt applied to both (the first puts it all in AR).
+        got = _ingest(c, _txn("txn-in", 300.0, who="Someone", kind="externalTransfer"))
+        for iid in invoices:
+            done = act(c, OWNER, "invoice_record_payment", {"invoice_id": iid, "feed_id": got})
+            assert done.status == "committed" and done.result["status"] == "paid", done
+        assert _balance(c, "1200") == 0
+        # Grok 2: a 500.00 debit ingest left in Other expenses pays a 300.00 bill; the other 200.00 waits in AP for the
+        # next bill. A row a person or a posting rule categorized keeps the rest where they put it.
+        vendor = _vendor(c)
+        first, second = _approved(c, vendor, 30_000, number="G-1"), _approved(c, vendor, 20_000, number="G-2")
+        out = _ingest(c, _txn("txn-out", -500.0, who="Someone Else"))
+        assert _balance(c, "6900") == 50_000
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": first, "feed_id": out}).status == "committed"
+        assert (_balance(c, "6900"), _balance(c, "2000")) == (0, 20_000 - 20_000)
+        assert act(c, OWNER, "bill_mark_paid", {"bill_id": second, "feed_id": out}).status == "committed"
+        assert (_balance(c, "6900"), _balance(c, "2000"), _balance(c, "6100")) == (0, 0, 50_000)
+        assert FR.bill(c, OWNER, second)["status"] == "paid"
+        by_hand = _ingest(c, _txn("txn-hand", -500.0, who="Someone Else"))
+        assert act(c, OWNER, "categorize", {"feed_id": by_hand, "account_id": account(c, "6000")}).status == "committed"
+        assert (
+            act(
+                c,
+                OWNER,
+                "rule_create",
+                {
+                    "kind": "posting",
+                    "name": "Tools",
+                    "when": {"counterparty": {"matches": "Toolshop"}},
+                    "outcome": {"outcome": "post", "account_id": account(c, "5000")},
+                    "examples": [{"input": {"counterparty": "Acme Toolshop"}, "expect": "post"}],
+                },
+            ).status
+            == "committed"
+        )
+        by_rule = _ingest(c, _txn("txn-rule", -500.0, who="Acme Toolshop"))
+        before = (_balance(c, "6000"), _balance(c, "5000"))
+        for row in (by_hand, by_rule):
+            bid = _approved(c, vendor, 30_000, number=f"H-{row[:4]}")
+            assert act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "feed_id": row}).status == "committed"
+        assert (_balance(c, "6000"), _balance(c, "5000")) == (before[0] - 30_000, before[1] - 30_000)
+        assert _balance(c, "2000") == 0 and _balance(c, "6900") == 0
+
+
+def test_reads_cut_private_amounts_unseen_accounts_and_nested_lists(books):  # noqa: F811
+    fake = FakeMercury()
+    connect(books, fake)
+    with books.transaction() as c:
+        pay = str(
+            act(
+                c,
+                OWNER,
+                "account_create",
+                {"code": "6200", "name": "Payroll", "type": "expense", "parent_id": account(c, "6000")},
+            ).result["account_id"]
+        )
+        act(c, OWNER, "private_lines_set", {"account_id": pay, "others_see": "totals"})
+        vendor = _vendor(c, "Acme Payroll")
+        _approved(c, vendor, 10_000, code="6200")
+        shown = _approved(c, vendor, 2_500, code="6100")
+        for who, what in (("human:dan", "payables"), ("human:dan", "receivables")):
+            act(c, OWNER, "view_grant", {"subject": who, "what": what})
+        act(c, OWNER, "right_grant", {"teammate": "human:dan", "right": "finance.ap"})
+        act(c, OWNER, "right_grant", {"teammate": "human:cara", "right": "finance.book"})
+        act(c, OWNER, "right_grant", {"teammate": "human:cara", "right": "finance.pay"})
+        act(c, OWNER, "view_grant", {"subject": "bot:coder", "what": "expenses", "whose": "team", "whose_team": "web"})
+        act(c, OWNER, "right_grant", {"teammate": "bot:coder", "right": "finance.book"})
+        for n in range(2):
+            act(
+                c,
+                OWNER,
+                "attach",
+                {"subject_kind": "bill", "subject_id": shown, "file_ids": [f"file-{n}-{i}" for i in range(30)]},
+            )
+        act(c, OWNER, "attach", {"subject_kind": "unmatched", "file_ids": ["file-loose"]})
+        rule = act(
+            c,
+            OWNER,
+            "rule_create",
+            {
+                "kind": "posting",
+                "name": "Hosting",
+                "priority": 0,
+                "when": {"counterparty": {"matches": "Cloud"}},
+                "outcome": {"outcome": "post", "account_id": account(c, "6100")},
+                "examples": [{"input": {"counterparty": "Acme Cloud"}, "expect": "post"}],
+            },
+        )
+        assert act(c, OWNER, "rule_update", {"rule_id": rule.result["rule_id"], "name": "Cloud"}).status == "committed"
+        assert c.execute("SELECT priority FROM fin_rules WHERE id=?", (rule.result["rule_id"],)).fetchone()[0] == 0
+        act(c, OWNER, "payment_settings", {"cash_below": 999_999_999})
+        FA.watch_documents(c, AT)
+    with books.read() as c:
+        owed = {x["name"]: x["owed"]["bills"] for x in FR.contacts(c, "human:dan")["contacts"]}
+        assert owed["Acme Payroll"] == 2_500  # Codex 2
+        assert {x["name"]: x["owed"]["bills"] for x in FR.contacts(c, OWNER)["contacts"]}["Acme Payroll"] == 12_500
+        bill = FR.bill(c, OWNER, shown)  # Codex 14
+        assert (len(bill["attachments"]), bill["attachment_count"], bill["attachments_more"]) == (50, 60, True)
+        checklist = FR.close_checklist(c, "human:cara", "2026-09")  # Codex 12
+        keys = {x["key"] for x in checklist["checks"]}
+        assert "unmatched_receipts" not in keys and "draft_bills" not in keys
+        assert next(x for x in checklist["checks"] if x["key"] == "reconciled")["accounts"] == []
+        assert not [i for i in FR.inbox(c, "human:cara")["items"] if i.get("file_id") == "file-loose"]
+
+        assert FR.pay_from(c, "human:cara")["accounts"] == []  # Grok 3
+        assert len(FR.pay_from(c, OWNER)["accounts"]) == 2
+        data = c.execute("SELECT payload FROM fin_events WHERE name='finance.cash.below'").fetchall()
+        assert all("cash" not in json.loads(r[0]) for r in data)  # Codex 7
+        line = next(x for x in FR.chart(c, "bot:coder", for_="bill")["accounts"] if x["number"] == "6100")
+        assert not line["company_wide"] and {"team": "web"} in line["attributable"]
+        mine = [x for x in line["attributable"] if x == {"teammate": "bot:coder"}]
+        assert mine and line["attributable"][0] == mine[0]  # their own tag first
+        assert all(x.get("attributable") is None for x in FR.chart(c, OWNER)["accounts"])
+        report = FR.report(c, OWNER, "pnl", start="2026-10-01", end="2026-10-31", top_n=1)
+        assert len([r for r in report["rows"] if r.get("key") != FR.OTHER]) == 1
+        assert report["rows_total"] > 1 and any(str(r.get("label", "")).startswith("Other · ") for r in report["rows"])
+
+
+# Codex review findings (combined fix B): one regression per finding. A teammate expenses a prepaid month only on a
+# bill they see and on lines they may write; a bill emailed to the bookkeeper is in an inbox only for a viewer who
+# sees bills; a card retried with its idempotency key replays once the Mercury user for it was found from the holder's
+# email. Synthetic fixtures (Acme), a fake Mercury.
+def _entered_prepaid(c, tags: dict[str, str] | None = None) -> tuple[str, str]:
+    """An approved bill of one 1,800 prepaid line over November to January, tagged as given; (bill id, line id)."""
+    line: dict[str, object] = {
+        "account_id": account(c, "6100"),
+        "amount": 1_800,
+        "prepaid": {"start": "2026-11", "months": 3},
+    }
+    if tags is not None:
+        line["tags"] = tags
+    bid = _bill(c, _vendor(c), [line])
+    assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+    return bid, str(c.execute("SELECT id FROM fin_bill_lines WHERE bill_id=?", (bid,)).fetchone()[0])
+
+
+def _balance_of(c, code: str) -> int:
+    return int(
+        c.execute(
+            "SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
+            "JOIN fin_entries e ON e.id=l.entry_id WHERE a.code=? AND e.status='posted'",
+            (code,),
+        ).fetchone()[0]
+    )
+
+
+def test_a_teammate_who_cannot_see_the_bill_cannot_expense_its_prepaid_month(books):
+    """The month is a bill action: the asker must see the bill (its payables view), not only hold finance.book. A line
+    tagged to someone else is hidden from a teammate with the default own view, so the month is not found to them."""
+    with books.transaction() as c:
+        _bid, line = _entered_prepaid(c, {"teammate": "human:ben"})
+        assert act(c, OWNER, "right_grant", {"teammate": "human:cara", "right": "finance.book"}).status == "committed"
+        got = act(c, "human:cara", "prepaid_amortize", {"bill_line_id": line, "month": "2026-11"}, at=DEC_15)
+        assert (got.status, got.code) == ("failed", NOT_FOUND), got
+        assert c.execute("SELECT count(*) FROM fin_prepaid_postings").fetchone()[0] == 0
+        assert _balance_of(c, "1150") == 1_800
+
+
+def _mark_on(c, bid, day, at=AT):
+    done = act(c, OWNER, "bill_mark_paid", {"bill_id": bid, "money_account_id": _checking(c), "date": day}, at=at)
+    assert done.status == "committed", done
+
+
+def test_a_private_bills_payment_and_bank_row_stay_hidden_from_a_balance_sheet_viewer(books):  # noqa: F811
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
+        payroll = str(
+            act(
+                c,
+                OWNER,
+                "account_create",
+                {"code": "6200", "name": "Payroll", "type": "expense", "parent_id": account(c, "6000")},
+            ).result["account_id"]
+        )
+        act(c, OWNER, "private_lines_set", {"account_id": payroll, "others_see": "totals"})
+        vendor = _vendor(c, recipient_id=rid)
+        hidden, shown = _approved(c, vendor, 10_000, code="6200"), _approved(c, vendor, 2_500)
+        for bid in (hidden, shown):
+            made = act(
+                c,
+                OWNER,
+                "payment_create",
+                {
+                    "recipient_id": rid,
+                    "money_account_id": _checking(c),
+                    "obligation": f"bill:{bid}",
+                    "account_id": account(c, "2000"),
+                    "amount": 10_000 if bid == hidden else 2_500,
+                },
+            )
+            assert made.status == "committed", made
+        act(c, OWNER, "view_grant", {"subject": "human:dan", "what": "balance_sheet"})
+        act(c, OWNER, "view_grant", {"subject": "human:dan", "what": "payables"})
+        act(c, OWNER, "view_grant", {"subject": "human:gus", "what": "balance_sheet"})
+        # The bank side of a private bill marked paid (no Finance payment) is cut too.
+        late = _approved(c, _vendor(c, "Acme Payroll"), 4_000, code="6200")
+        _mark_on(c, late, "2026-10-13")
+        row = _ingest(c, _txn("txn-pay", -40.0, who="Acme Payroll"))
+        assert c.execute("SELECT status FROM fin_feed_txns WHERE id=?", (row,)).fetchone()[0] == "posted"
+    with books.read() as c:
+        amounts = {p["obligation"]: p["amount"] for p in FR.payments(c, OWNER)["payments"]}
+        assert amounts == {f"bill:{hidden}": 10_000, f"bill:{shown}": 2_500}
+        dan = [p["amount"] for p in FR.payments(c, "human:dan")["payments"]]
+        assert dan == [2_500]  # fix-check 2
+        assert [p["amount"] for p in FR.payments(c, "human:gus")["payments"]] == []  # no payables view
+        due = [s["due_out"]["amount"] for a in FR.balance_sheet(c, "human:dan")["assets"] for s in a["sources"]]
+        assert sum(due) == 2_500  # due-out totals too
+        assert row in {x["id"] for x in FR.transactions(c, OWNER)["rows"]}
+        assert row not in {x["id"] for x in FR.transactions(c, "human:dan")["rows"]}
+
+
+def test_an_approval_for_one_budget_never_covers_another_now_over(books):  # noqa: F811
+    from backend import hubdb as H
+
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
+        a = act(
+            c,
+            OWNER,
+            "budget_create",
+            {"name": "Software", "account_id": account(c, "6100"), "amount": 5_000, "at_limit": "hold_payment"},
+        ).result["budget_id"]
+        made = act(
+            c,
+            OWNER,
+            "budget_create",
+            {"name": "Freight", "account_id": account(c, "6900"), "amount": 50_000, "at_limit": "hold_payment"},
+        )
+        assert made.status == "committed", made
+        b = made.result["budget_id"]
+        bid = _bill(
+            c,
+            _vendor(c, recipient_id=rid),
+            [{"account_id": account(c, "6100"), "amount": 10_000}, {"account_id": account(c, "6900"), "amount": 5_000}],
+        )
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        FA.grant_defaults(c, "bot:seller", at=AT)
+        act(c, OWNER, "view_grant", {"subject": "bot:seller", "what": "everything"})
+        asked = act(
+            c,
+            "bot:seller",
+            "payment_create",
+            {
+                "recipient_id": rid,
+                "money_account_id": _checking(c),
+                "obligation": f"bill:{bid}",
+                "amount": 15_000,
+                "account_id": account(c, "2000"),
+            },
+        )
+        assert (asked.status, asked.rule) == ("needs_approval", f"budget:{a}"), asked
+        give(c, OWNER, asked.approval_id)
+        pid = str(FA.approval_decided(c, asked.approval_id, AT).result["payment_id"])
+        assert FP.recheck(load(c, AT), SK.get(c, "fin_payments", pid)) == ""
+        act(c, OWNER, "budget_update", {"budget_id": a, "amount": 100_000})  # A recovers
+        act(c, OWNER, "budget_update", {"budget_id": b, "amount": 1_000})  # B is over now
+        # Codex r4: the approval was for budget A; B asks a person again (the bot may not approve it itself).
+        assert FP.recheck(load(c, AT), SK.get(c, "fin_payments", pid)) == "wait"
+        assert SK.get(c, "fin_payments", pid)["last_error"] == "the Freight budget is over"
+
+
+def _pay_bill(c, rid, bid, who="bot:seller"):
+    return act(
+        c,
+        who,
+        "payment_create",
+        {
+            "recipient_id": rid,
+            "money_account_id": _checking(c),
+            "amount": 15_000,
+            "account_id": account(c, "2000"),
+            "obligation": f"bill:{bid}",
+        },
+    )
+
+
+@pytest.mark.parametrize("first", ["payment", "scheduled"])
+def test_a_bill_with_a_scheduled_pay_and_a_payment_both_waiting_is_paid_once_whichever_is_approved(books, first):
+    """Item 3: two asks for one bill can both wait when one is a scheduled pay (bill_schedule) and the other a payment
+    (the one-ask guard covers payments and mark-paid asks). Approving both, in either order, pays the bill once: the
+    payment is live, or it is withdrawn by the schedule, and the scheduled day never pays it a second time."""
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        bid = _approved(c, _vendor(c, recipient_id=rid), 15_000)
+        obligation = f"bill:{bid}"
+        FA.grant_defaults(c, "bot:seller", at=AT)
+        act(c, OWNER, "view_grant", {"subject": "bot:seller", "what": "everything"})
+        # A bot's scheduling is allowed by default: a finance rule makes it wait for a finance admin (a waiting ask).
+        assert (
+            act(
+                c,
+                OWNER,
+                "rule_create",
+                {
+                    "kind": "gate",
+                    "name": "Bill schedules",
+                    "when": {"kind": "bill_schedule"},
+                    "outcome": {"outcome": "needs_approval", "who": "finance_admin"},
+                    "examples": [{"input": {"kind": "bill_schedule"}, "expect": "needs_approval"}],
+                },
+                at=AT,
+            ).status
+            == "committed"
+        )
+        sched = act(
+            c, "bot:seller", "bill_schedule", {"bill_id": bid, "pay_on": "2026-11-05", "money_account_id": _checking(c)}
+        )
+        assert sched.status == "needs_approval", sched
+        pay = _pay_bill(c, rid, bid)
+        assert pay.status == "needs_approval", pay
+        for ask in (pay, sched) if first == "payment" else (sched, pay):
+            status = c.execute("SELECT status FROM fin_actions WHERE id=?", (ask.action_id,)).fetchone()[0]
+            if status != "needs_approval":
+                continue  # the schedule withdrew the payment's ask: its approval is gone
+            give(c, OWNER, ask.approval_id)
+            FA.approval_decided(c, ask.approval_id, AT)
+        assert c.execute("SELECT status FROM fin_actions WHERE id=?", (pay.action_id,)).fetchone()[0] == (
+            "committed" if first == "payment" else "withdrawn"
+        )
+        assert c.execute("SELECT COUNT(*) FROM fin_payments WHERE obligation=?", (obligation,)).fetchone()[0] == (
+            1 if first == "payment" else 0
+        )
+    sync_once(books, fake, HOURS[1])
+    assert [b["amount"] for b in fake.sent("request_send_money")] == ([150] if first == "payment" else [])
+    # The scheduled day: a live payment stops it; without one it asks again, once (a waiting ask, never a second pay).
+    with books.transaction() as c:
+        FA.watch_documents(c, "2026-11-05T13:00:00.000000Z")  # the hourly look: pay_due on the scheduled day
+    with books.transaction() as c:
+        asks = c.execute(
+            "SELECT id, approval_id FROM fin_actions WHERE status='needs_approval' "
+            "AND kind='payment_create' AND payload LIKE ?",
+            (f"%{obligation}%",),
+        ).fetchall()
+        paid = c.execute("SELECT COUNT(*) FROM fin_payments WHERE obligation=?", (obligation,)).fetchone()[0]
+        assert paid + len(asks) == 1, (paid, asks)
+        for _, approval in asks:
+            give(c, OWNER, approval)
+            assert FA.approval_decided(c, approval, AT).status == "committed"
+    sync_once(books, fake, "2026-11-05T14:00:00.000000Z")
+    assert [b["amount"] for b in fake.sent("request_send_money")] == [150]
+
+
+EVE = "human:eve"  # a person with no finance rights
+
+
+def _merge_setup(books):
+    """Google Ads (the vendor to keep) and Google LLC (a duplicate contact), with spend under each."""
+    with books.transaction() as c:
+        ads = str(act(c, OWNER, "contact_create", {"name": "Google Ads", "kind": "vendor"}).result["contact_id"])
+        llc = str(act(c, OWNER, "contact_create", {"name": "Google LLC", "kind": "vendor"}).result["contact_id"])
+        spend(c, "6100", 30_000, day="2026-10-10", vendor=llc)
+        spend(c, "6100", 20_000, day="2026-10-11", vendor=ads)
+    return ads, llc
+
+
+def test_only_a_holder_of_finance_book_may_merge(books):
+    ads, llc = _merge_setup(books)
+    with books.transaction() as c:
+        denied = act(c, EVE, "vendor_merge", {"into": ads, "merge": [llc]})
+        assert denied.code == DENIED
+        assert c.execute("SELECT active FROM fin_contacts WHERE id=?", (llc,)).fetchone()[0] == 1
+
+
+NOV_15 = "2026-11-15T12:00:00.000000Z"
+
+
+def test_voiding_a_prepaid_bill_reverses_each_month_on_its_own_date_so_that_month_is_back_where_it_was(books):
+    """§4.1: a void reverses each posting on its own date, or in the current open period when that date is closed. The
+    month's expense is reversed on its own date with the bill's entry, so October's prepaid asset ends at zero in October
+    rather than dipping below zero until the void's later date."""
+    with books.transaction() as c:
+        bid = _bill(
+            c,
+            _vendor(c),
+            [{"account_id": account(c, "6100"), "amount": 1_800, "prepaid": {"start": "2026-10", "months": 1}}],
+            day="2026-10-10",
+        )
+        assert act(c, OWNER, "bill_approve", {"bill_id": bid}).status == "committed"
+        assert FA.amortize_prepaids(c, NOV_15) == 1
+        assert act(c, OWNER, "bill_void", {"bill_id": bid, "reason": "entered twice"}, at=NOV_15).status == "committed"
+        assert _dated_through(c, "1150", "2026-10-31") == 0
+        assert _dated_through(c, "6100", "2026-10-31") == 0
+        assert _dated_through(c, "1150", "9999-12-31") == 0 and _dated_through(c, "6100", "9999-12-31") == 0
+
+
+def _dated_through(c, code: str, day: str) -> int:
+    """Every line the account took on entries dated through `day`, reversed ones and their reversals included: what the
+    period's postings net to as they stand on that day."""
+    return int(
+        c.execute(
+            "SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id "
+            "JOIN fin_entries e ON e.id=l.entry_id WHERE a.code=? AND e.entry_date<=?",
+            (code, day),
+        ).fetchone()[0]
+    )
+
+
+def test_a_bill_pays_once_across_a_declined_ask_a_second_ask_and_its_approval(books):  # noqa: F811
+    """Item 3: a declined ask ends its wait, so the bill may be asked again; while that second one waits no third ask is
+    taken, and approving it pays the bill once. Nothing pays it a second time (the live payment refuses another)."""
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
+        assert (
+            act(
+                c,
+                OWNER,
+                "budget_create",
+                {"name": "Software", "account_id": account(c, "6100"), "amount": 5_000, "at_limit": "ask"},
+            ).status
+            == "committed"
+        )
+        bid = _approved(c, _vendor(c, recipient_id=rid), 15_000)
+        FA.grant_defaults(c, "bot:seller", at=AT)
+        act(c, OWNER, "view_grant", {"subject": "bot:seller", "what": "everything"})
+        first = _pay_bill(c, rid, bid)
+        assert first.status == "needs_approval", first
+        send_back(c, OWNER, first.approval_id)
+        assert FA.approval_decided(c, first.approval_id, AT).status != "committed"
+        assert FR.bill(c, OWNER, bid)["status"] == "open"
+        second = _pay_bill(c, rid, bid)
+        assert second.status == "needs_approval", second
+        third = _pay_bill(c, rid, bid)
+        assert (third.status, third.code) == ("failed", CONFLICT), third
+        assert "waiting for approval" in third.reason
+        give(c, OWNER, second.approval_id)
+        done = FA.approval_decided(c, second.approval_id, AT)
+        assert done.status == "committed", done
+        again = _pay_bill(c, rid, bid)
+        assert (again.status, again.code) == ("failed", CONFLICT), again
+        assert "live" in again.reason
+        assert c.execute("SELECT COUNT(*) FROM fin_payments WHERE obligation=?", (f"bill:{bid}",)).fetchone()[0] == 1
+    sync_once(books, fake, HOURS[1])
+    assert [b["amount"] for b in fake.sent("request_send_money")] == [150]

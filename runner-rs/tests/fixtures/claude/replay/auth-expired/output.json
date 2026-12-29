@@ -1,0 +1,34 @@
+{
+  "turns": [
+    [
+      {
+        "kind": "status",
+        "tool_events": true,
+        "state": "active",
+        "warm": false,
+        "warm_miss": "not_reused"
+      },
+      {
+        "kind": "message",
+        "item_id": "532d40fe-cfd5-4820-a309-a5144721bd1a",
+        "final": false,
+        "text": "Failed to authenticate: OAuth session expired and could not be refreshed"
+      },
+      {
+        "kind": "turn_failed",
+        "auth_retry": false,
+        "limit": false,
+        "class": "permission_error",
+        "code": "authentication_failed",
+        "retryable": false,
+        "auth_rejected": true,
+        "error": "Failed to authenticate: OAuth session expired and could not be refreshed"
+      },
+      {
+        "kind": "status",
+        "state": "idle"
+      }
+    ]
+  ],
+  "after": []
+}

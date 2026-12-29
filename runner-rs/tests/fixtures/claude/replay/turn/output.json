@@ -1,0 +1,68 @@
+{
+  "turns": [
+    [
+      {
+        "kind": "status",
+        "tool_events": true,
+        "state": "active",
+        "warm": false,
+        "warm_miss": "not_reused"
+      },
+      {
+        "kind": "delta",
+        "delta_kind": "text",
+        "text": "hello from the replay"
+      },
+      {
+        "kind": "message",
+        "item_id": "msg_011Cg5VE1TmZzUzFaw41bfoh",
+        "final": false,
+        "text": "hello from the replay"
+      },
+      {
+        "kind": "rate_limits",
+        "status": "allowed",
+        "resets_at": "2026-10-16T08:10:00+00:00",
+        "used_percent": 87.0,
+        "window_minutes": 300
+      },
+      {
+        "kind": "rate_limits",
+        "status": null,
+        "resets_at": "2026-10-19T20:00:00+00:00",
+        "used_percent": 32.0,
+        "window_minutes": 10080
+      },
+      {
+        "kind": "tokens",
+        "usage": {
+          "input": 16419,
+          "cached": 10584,
+          "cache_write": 5833,
+          "cache_write_1h": 5833,
+          "output": 8,
+          "requests": [[5835, 10584, 8, 1]]
+        },
+        "cost_usd": 0.0489488,
+        "input": 16419,
+        "output": 8,
+        "total": 16427
+      },
+      {
+        "kind": "message",
+        "final": true,
+        "text": "hello from the replay"
+      },
+      {
+        "kind": "turn_completed",
+        "stop_reason": "end_turn",
+        "status": "completed"
+      },
+      {
+        "kind": "status",
+        "state": "idle"
+      }
+    ]
+  ],
+  "after": []
+}

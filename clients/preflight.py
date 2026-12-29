@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""Preflight: is an employee ready to be flipped from `planned` to `active`?
+
+Read-only. Checks the registry entry, the repo, bot.yaml (older: employee.yaml), AGENTS.md, the routines (the
+seed `tico bot create` turns into the bot's first routines in the hub), the secrets the `tools:`
+block (older: `access:`) declares, and the runtime binary. One line per check, prefixed PASS / WARN / FAIL, then a
+summary. Exit 1 if anything FAILed.
+
+Usage:
+  preflight.py <slug> [<slug> ...]
+  preflight.py --all
+"""
+
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+if __package__ in (None, ""):  # run as a script: python clients/preflight.py
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from clients import registry as REG
+from clients import harness_manifests
+from clients.manifest import manifest_path, repo_dir, routines_of, tools_of
+from clients.op_refs import OP_REF, resolve_op_refs
+from clients.routines import MAX_CONTENT, validate_schedules
+
+TEMPLATE = REG.HUB_DIR / "templates/employee-repo"
+SECRETS = REG.ROOT / "secrets"
+SCAN_DIRS = ["playbooks", "memory"]  # plus AGENTS.md, scanned for stale references
+STALE = [
+    (re.compile(r"/workspace/"), "path `/workspace/` (repos live in the projects folder)"),
+    (re.compile(r"Chief of Staff", re.I), "'Chief of Staff' (that role no longer exists)"),
+    (re.compile(r"\btell\s+Chief\b", re.I), "'tell Chief' (ask the owner in the hub instead)"),
+    (
+        re.compile(r"\bChief\b(?!\s+(?:Executive|Technical|Product|Marketing|Financial|Operating))"),
+        "'Chief' as an actor",
+    ),
+    # The bot mail CLI is retired: mail and calendar go through the server.
+    (re.compile(r"\bmail\.sh\b"), "`mail.sh` (retired: use `tico email` and `tico calendar`)"),
+]
+STALE_MAX = 20  # keep a messy repo from burying the rest of the report
+
+
+class Report:
+    """The check lines for one employee, plus the counts that decide the exit code."""
+
+    def __init__(self, slug):
+        self.slug = slug
+        self.counts = {"PASS": 0, "WARN": 0, "FAIL": 0}
+
+    def line(self, level, text):
+        self.counts[level] += 1
+        print(f"{level:4} {text}")
+
+    def ok(self, text):
+        self.line("PASS", text)
+
+    def warn(self, text):
+        self.line("WARN", text)
+
+    def fail(self, text):
+        self.line("FAIL", text)
+
+
+# ----------------------------------------------------------------------------- checks
+def check_repo(r, d):
+    """Repo exists, is git, has a remote. Returns False when nothing else is worth checking."""
+    if not d.is_dir():
+        r.fail(f"repo: {d} does not exist")
+        return False
+    r.ok(f"repo: {d}")
+    if not (d / ".git").exists():
+        r.fail("repo: not a git repo")
+        return True
+    dirty = subprocess.run(["git", "-C", str(d), "status", "--porcelain"], capture_output=True, text=True, check=False)
+    if dirty.returncode != 0:
+        r.fail(f"repo: git status failed: {dirty.stderr.strip()[:120]}")
+    elif dirty.stdout.strip():
+        n = len(dirty.stdout.strip().splitlines())
+        r.warn(f"repo: working tree not clean ({n} changed path{'s' if n != 1 else ''})")
+    else:
+        r.ok("repo: working tree clean")
+    remotes = subprocess.run(["git", "-C", str(d), "remote"], capture_output=True, text=True, check=False)
+    if remotes.returncode == 0 and remotes.stdout.split():
+        r.ok(f"repo: remote {' '.join(remotes.stdout.split())}")
+    else:
+        r.fail("repo: no git remote (the employee cannot push)")
+    return True
+
+
+def check_manifest(r, slug, d, also=()):
+    """bot.yaml (older: employee.yaml) parses and identifies this employee: by `slug`, or by a name in `also` the
+    server ties to the same bot (its id, which a checkout made before a rename names). Returns the parsed manifest or
+    None."""
+    p = manifest_path(d)
+    if not p.exists():
+        r.fail(f"{p.name}: missing")
+        return None
+    try:
+        m = yaml.safe_load(p.read_text()) or {}
+    except yaml.YAMLError as e:
+        r.fail(f"{p.name}: does not parse: {str(e).splitlines()[0][:120]}")
+        return None
+    r.ok(f"{p.name}: parses")
+    if m.get("name") == slug or m.get("name") in also:
+        r.ok(f"{p.name}: name is {m.get('name')}")
+    else:
+        r.fail(f"{p.name}: name is {m.get('name')!r}, expected {slug!r}")
+    return m
+
+
+def instructions_file(d):
+    """The bot's instruction file: AGENTS.md, else AGENT.md in a repository the runner has not moved to AGENTS.md yet."""
+    return next((d / name for name in ("AGENTS.md", "AGENT.md") if (d / name).exists()), d / "AGENTS.md")
+
+
+def check_instructions(r, d):
+    a = instructions_file(d)
+    if not a.exists():
+        r.fail("AGENTS.md: missing")
+    else:
+        if a.name != "AGENTS.md":
+            r.warn(f"{a.name}: not moved to AGENTS.md yet (the runner moves it on the bot's next turn)")
+        text = a.read_text()
+        tmpl = TEMPLATE / "AGENTS.md"
+        if tmpl.exists() and text == tmpl.read_text():
+            r.fail("AGENTS.md: still the untouched template")
+        else:
+            r.ok("AGENTS.md: written for this employee")
+        owns = re.search(r"^##\s+Owns\s*$(.*?)(?=^##\s|\Z)", text, re.M | re.S)
+        if not owns:
+            r.fail("AGENTS.md: no `## Owns` section")
+        else:
+            bullets = [l.strip()[1:].strip() for l in owns.group(1).splitlines() if l.strip()[:1] in ("-", "*")]
+            filled = [b for b in bullets if b]
+            if filled:
+                r.ok(f"AGENTS.md: `## Owns` has {len(filled)} bullet{'s' if len(filled) != 1 else ''}")
+            else:
+                r.fail("AGENTS.md: `## Owns` has no non-empty bullet")
+
+
+def check_schedules(r, d, m):
+    """The manifest's `routines:` (older: `schedules:`), validated as `tico bot create` validates them before seeding
+    the hub. Once a bot exists, its routines are the hub's rows, not this file (docs/routines.md)."""
+    scheds = routines_of(m) or []
+    if not scheds:
+        r.ok("routines: none declared")
+        return
+
+    def read_file(relative):
+        target = (d / relative).resolve()
+        if not target.is_relative_to(d.resolve()):
+            raise ValueError(f"template {relative} must stay inside the repository")
+        with target.open("rb") as stream:
+            raw = stream.read(MAX_CONTENT + 1)
+        if len(raw) > MAX_CONTENT:
+            raise ValueError(f"template {relative} exceeds 100 KB")
+        return raw.decode("utf-8")
+
+    try:
+        rows = validate_schedules(scheds, read_file)
+    except (ValueError, OSError, UnicodeError) as exc:
+        r.fail(f"routines: `tico bot create` would refuse to seed these routines: {exc}")
+        return
+    for row in rows:
+        where = row["title"]
+        if not row.get("enabled", True):
+            r.ok(f"schedule {where!r}: declared, not armed (enabled: false); a person arms it after the first result")
+        if row.get("on"):
+            r.ok(f"schedule {where!r}: on {row['on']}")
+        else:
+            r.ok(f"schedule {where!r}: cron {row['cron']!r} ({row['timezone']})")
+        if row["template"]:
+            r.ok(f"schedule {where!r}: template {row['template']}")
+        elif not row["instructions"].strip():
+            r.warn(f"schedule {where!r}: no template or instructions, the routine would run on an empty prompt")
+
+
+def read_env_file(p):
+    """{KEY: value} from a secrets file, same parsing the runner uses. Values are never printed."""
+    out = {}
+    for line in p.read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def check_mode(r, p):
+    mode = stat.S_IMODE(p.stat().st_mode)
+    if mode != 0o600:
+        r.warn(f"secrets: {p.name} is mode {mode:o}, should be 600 (chmod 600 {p})")
+
+
+def check_access(r, slug, m):
+    keys = REG.declared_env_keys(m)
+    own, shared = SECRETS / f"{slug}.env", SECRETS / "_shared.env"
+    if own.exists():
+        check_mode(r, own)
+    declared = tools_of(m) or []
+    if not declared:
+        r.ok("tools: no connectors declared")
+        return
+    services = [a.get("service", "?") for a in declared if isinstance(a, dict)]
+    r.ok(f"tools: {len(services)} connector(s): {', '.join(services)}")
+    # An inbox bot's identity arrives as {{mailbox}} and is filled from the `Mailbox:` line in the
+    # reviewed instructions. Left in, it refuses at the first run instead of here.
+    for access in declared:
+        if isinstance(access, dict) and "{{" in str(access.get("identity") or ""):
+            r.fail(
+                f"tools: {access.get('service', '?')} identity is still the template placeholder "
+                f"{access['identity']!r}; fill it from the Mailbox: line in the instructions"
+            )
+    if not keys:
+        r.ok("tools: no secrets required")
+        return
+    if shared.exists():
+        check_mode(r, shared)
+    env = {}
+    for p in (shared, own):
+        if p.exists():
+            env.update({k: (v, p.name) for k, v in read_env_file(p).items()})
+    checked_profiles = set()
+    for access in declared:
+        if not isinstance(access, dict) or not access.get("credential_profile") or not access.get("env"):
+            continue
+        profile = str(access["credential_profile"])
+        if not REG.CREDENTIAL_PROFILE_RE.fullmatch(profile):
+            r.fail(f"secrets: credential profile {profile!r} is not a safe profile name")
+            continue
+        path = SECRETS / (profile + ".env")
+        if path.exists():
+            if path not in checked_profiles:
+                check_mode(r, path)
+                checked_profiles.add(path)
+            key = str(access["env"])
+            value = read_env_file(path).get(key)
+            if value is not None:
+                env[key] = (value, path.name)
+    if not own.exists():
+        r.warn(f"secrets: {own} does not exist")
+    token = (env.get("OP_SERVICE_ACCOUNT_TOKEN", ("", None))[0] or "").strip()
+    # `vault: hub` on an access entry: the value is granted in Settings -> Credentials and arrives
+    # only during a run (docs/credential-vault.md), so there is nothing on disk to check here.
+    hub_keys = {str(a["env"]) for a in declared if isinstance(a, dict) and a.get("env") and a.get("vault") == "hub"}
+    for k in keys:
+        v, where = env.get(k, ("", None))
+        if k in hub_keys and not v:
+            r.ok(
+                f"secrets: {k} is granted through the hub vault (Settings -> Credentials); "
+                "confirm the grant to this bot is still in place"
+            )
+        elif v.startswith(OP_REF):
+            # A 1Password reference: prove it resolves, the way the runner will at turn start.
+            probe = {k: v, "OP_SERVICE_ACCOUNT_TOKEN": token}
+            why = resolve_op_refs(probe).get(k, "")
+            if why == "ok":
+                r.ok(f"secrets: {k} resolves from 1Password ({v})")
+            else:
+                r.fail(f"secrets: {k} is {v} but does not resolve: {why}")
+        elif v:
+            r.ok(f"secrets: {k} set (from {where})")
+        else:
+            r.fail(f"secrets: {k} missing or empty in {own}")
+
+
+# ----------------------------------------------------------------------------- mail
+def gmail_identities(m):
+    """Every gmail identity this employee declares, from its tools: block (older: access:)."""
+    out = []
+    for a in tools_of(m) or []:
+        if isinstance(a, dict) and str(a.get("service", "")).lower() == "gmail":
+            addr = str(a.get("identity") or "").strip()
+            if addr and addr not in out:
+                out.append(addr)
+    return out
+
+
+def check_mail(r, slug, m):
+    """An employee that declares gmail reads and acts on its mailboxes through the server (`tico email`), at the level
+    its Tools grant; nothing on this computer holds a Google key."""
+    boxes = gmail_identities(m)
+    if boxes:
+        r.ok(f"mail: {', '.join(boxes)} through `tico email` (`tico email mailboxes` shows {slug}'s access)")
+
+
+def check_stale(r, d):
+    hits = []
+    files = [instructions_file(d)] + [f for sub in SCAN_DIRS for f in sorted((d / sub).rglob("*"))]
+    for f in files:
+        if not f.is_file() or f.suffix not in ("", ".md", ".yaml", ".yml", ".txt"):
+            continue
+        try:
+            lines = f.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            rel = f.relative_to(d)
+            for pat, why in STALE:
+                if pat.search(line):
+                    hits.append(f"{rel}:{n}: {why}")
+                    break
+    if not hits:
+        r.ok("references: no stale paths or roles")
+        return
+    for h in hits[:STALE_MAX]:
+        r.warn(f"references: {h}")
+    if len(hits) > STALE_MAX:
+        r.warn(f"references: {len(hits) - STALE_MAX} more not listed")
+
+
+def listed_models(argv):
+    """The model names a CLI's model list (`model_list = "command"`, e.g. `acme models`) reports, or None if the call
+    did not work.
+
+    The listing is one model a line: `  * acme-2 (default)`, `  - acme-1`, or `acme-2-high<TAB>Acme 2 (High)`.
+    """
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode != 0:
+        return None
+    names = set()
+    for line in p.stdout.splitlines():
+        m = re.match(r"\s*[-*•]?\s*([A-Za-z0-9._-]+)\s*(?:\(.*\)|\t.*)?\s*$", line)
+        if m and m.group(1).lower() not in ("models", "model"):
+            names.add(m.group(1))
+    return names or None
+
+
+def check_runtime(r, entry, defaults):
+    e = REG.merge_employee(entry, defaults)
+    runtime = e.get("runtime")
+    if not runtime or runtime == "default":
+        # The registry names no runtime: the company's provider choice decides on the server.
+        r.warn("runtime: none in the registry; the bot runs on the company default (Settings > Agents > Defaults)")
+        return
+    model = e.get("model", "default")
+    effort = e.get("reasoning_effort", "default")
+    r.ok(f"runtime: {runtime} model={model} effort={effort} max_run_minutes={e.get('max_run_minutes', 24 * 60)}")
+    harness = harness_manifests.get(runtime)
+    binary = harness["executable"] if harness else ""
+    if not binary:
+        r.fail(f"runtime: {runtime!r} is not a runtime the runner can start")
+    elif shutil.which(binary):
+        r.ok(f"runtime: `{binary}` on PATH at {shutil.which(binary)}")
+        if harness["capabilities"]["model_list"] == "command":
+            argv = [binary, *harness["model_list_args"]]
+            names = listed_models(argv)
+            if names is None:
+                r.warn(f"runtime: `{' '.join(argv)}` did not answer; could not check the model")
+            # A CLI that lists a model once per thinking level (`acme-2-high`) offers the model itself.
+            elif model in names or any(n.rpartition("-")[0] == model for n in names):
+                r.ok(f"runtime: `{' '.join(argv)}` offers {model}")
+            else:
+                r.fail(f"runtime: `{' '.join(argv)}` does not offer {model}")
+    else:
+        r.fail(f"runtime: `{binary}` is not on PATH")
+
+
+# ----------------------------------------------------------------------------- driver
+def preflight(slug, defaults, entries):
+    r = Report(slug)
+    print(f"== {slug} ==")
+    entry = next((e for e in entries if e["name"] == slug), None)
+    if not entry:
+        r.fail(f"registry: no entry named {slug} in registry/employees.yaml")
+        print(f"-- {slug}: NOT READY (1 fail)")
+        return r
+    r.ok(f"registry: entry found, status={entry.get('status')} reports_to={entry.get('reports_to')}")
+    d = repo_dir(REG.ROOT, slug)
+    if check_repo(r, d):
+        m = check_manifest(r, slug, d, also=[str(entry.get("slug") or slug)])
+        check_instructions(r, d)
+        if m is not None:
+            check_schedules(r, d, m)
+            check_access(r, slug, m)
+            check_mail(r, slug, m)
+        check_stale(r, d)
+    check_runtime(r, entry, defaults)
+    c = r.counts
+    verdict = "NOT READY" if c["FAIL"] else ("READY (with warnings)" if c["WARN"] else "READY")
+    print(f"-- {slug}: {verdict} ({c['PASS']} pass, {c['WARN']} warn, {c['FAIL']} fail)")
+    return r
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    defaults, entries = REG.load_registry()
+    slugs = [e["name"] for e in entries] if argv[0] == "--all" else argv
+    reports = []
+    for i, slug in enumerate(slugs):
+        if i:
+            print()
+        reports.append(preflight(slug, defaults, entries))
+    failed = [r.slug for r in reports if r.counts["FAIL"]]
+    if len(reports) > 1:
+        warned = sum(1 for r in reports if r.counts["WARN"] and not r.counts["FAIL"])
+        print(
+            f"\n{len(reports)} checked, {len(reports) - len(failed)} ready ({warned} with warnings), "
+            f"{len(failed)} not ready" + (": " + ", ".join(failed) if failed else "")
+        )
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

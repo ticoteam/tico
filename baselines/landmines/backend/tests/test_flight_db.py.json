@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_flight_db.py": {
+    "unseamed-clock": 2
+  }
+}

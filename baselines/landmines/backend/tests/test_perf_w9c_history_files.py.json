@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w9c_history_files.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

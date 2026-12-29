@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/subscriptions.py": [
+      {
+        "rule": "redundant-condition",
+        "startColumn": 15,
+        "endColumn": 30,
+        "lineCount": 1
+      }
+    ]
+  }
+}

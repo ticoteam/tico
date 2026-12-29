@@ -1,0 +1,73 @@
+# OpenAI Codex CLI. Signs in with a ChatGPT subscription (device code, relayed to the browser).
+id = "codex"
+name = "Codex"
+host = "codex"
+runtime = "codex"
+executable = "codex"
+providers = ["openai"]
+
+[install]
+method = "npm"
+package = "@openai/codex"
+
+[version]
+args = ["--version"]
+pattern = '(\d+\.\d+\.\d+)'
+# The oldest release whose app-server has every method the runner calls (`thread/backgroundTerminals/list`, which
+# releases a kept app-server whose commands Codex never ended, is new in 0.140; `skills/extraRoots/set` in 0.136).
+minimum = "0.140.0"
+# Releases the daily update skips, staying on the installed one: a version ("0.170.0") or a range (">=0.170.0 <0.171.0").
+# Say why beside each entry.
+broken = []
+
+[update]
+policy = "latest"
+
+[auth]
+methods = ["device-code", "subscription", "api-key"]
+api_key_env = ["OPENAI_API_KEY"]
+
+[login]
+command = ["login", "--device-auth"]
+terminal = false
+# Sign out (Settings > Computers): the CLI's own logout, and the files under CODEX_HOME that hold the login, which a
+# Switch account moves into place only once the new sign-in has finished.
+logout = ["logout"]
+files = ["auth.json"]
+# Connect (Settings > Models): signs in on the side, so the computer's own login stays; the result is this file there.
+connect = ["login", "--device-auth"]
+connect_file = "auth.json"
+
+# What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
+[capabilities]
+terminal_login = ["login"]
+api_keys = "computer"
+api_key_login = ["login", "--with-api-key"]
+subscription_marker = "chatgpt"
+subscription_profiles = true
+profile_home = "CODEX_HOME"
+weekly_usage = "refresh"
+account = "app-server"
+mcp_transports = ["http"]
+# Checked against codex 0.163: a thread whose turn was interrupted takes the next turn, in the same app-server and
+# after a restart (thread/resume).
+resume_after_interrupt = true
+# `codex app-server`: one process per thread between turns (crate::keeper), a plan's with its home.
+persistent_session = true
+voice_session = true
+voice_session_runner = "voice_session_resume_v1"
+# A message for the running turn goes in with turn/steer.
+steer = true
+goal_runs_across_turns = true
+compaction = true
+resume_command = "codex resume"
+model_list = "host"
+
+[capabilities.sign_in_status]
+check = "command"
+args = ["login", "status"]
+ready = "logged in"
+not_ready = "not logged in"
+ready_detail = "Signed in with ChatGPT"
+missing_detail = "Codex login required"
+timeout_s = 8

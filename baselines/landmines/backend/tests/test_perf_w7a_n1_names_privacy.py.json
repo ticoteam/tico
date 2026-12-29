@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w7a_n1_names_privacy.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

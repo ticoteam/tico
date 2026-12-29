@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_visual_config_proof.py": {
+    "unseamed-clock": 1
+  }
+}

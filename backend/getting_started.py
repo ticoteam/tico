@@ -1,0 +1,384 @@
+"""After the wizard: the Getting started checklist and the tour.
+
+The checklist is computed from what the database says right now (a runner's last heartbeat, a
+bot's row, a finished task), so a step can never be ticked by hand and can never stay ticked
+after the thing it names goes away. What a person may do by hand is limited to their own
+choices: skipping an optional step, closing the tour, hiding the checklist.
+Those live in the person's `preferences` row, so each person has their own.
+"""
+
+import json
+
+from fastapi import Request
+
+from . import api_routing, cloud_machines, model_login, providers, runner_online
+from . import models as M
+from .statuses import PARKED_SQL
+from .store import H, Problem, encode, readiness_document
+from . import bot_settings as BS
+from .deps import Injected
+
+PREFERENCE = "onboarding.progress"
+AGENT_OPS = "botops"
+LIBRARIAN = "librarian"
+# The checklist items a person may skip. GitHub is not one: without it a bot's repository cannot be made.
+OPTIONAL = ("subscription",)
+
+
+def _person(who):
+    if who.role not in ("owner", "human"):
+        raise Problem("forbidden", "Getting started is for people, not machines or bots", 403)
+
+
+def _owner(who, what):
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner " + what, 403)
+
+
+def load_state(c, who):
+    row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (who.actor, PREFERENCE)).fetchone()
+    try:
+        stored = json.loads(row[0]) if row else {}
+    except ValueError:
+        stored = {}
+    stored = stored if isinstance(stored, dict) else {}
+    return {
+        "tour": bool(stored.get("tour")),
+        "checklist": bool(stored.get("checklist")),
+        "skipped": [k for k in stored.get("skipped") or [] if k in OPTIONAL],
+    }
+
+
+def save_state(c, who, state):
+    c.execute(
+        "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+        "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (who.actor, PREFERENCE, encode(state), H.now()),
+    )
+
+
+def change_state(c, who, body):
+    _person(who)
+    state = load_state(c, who)
+    if body.tour is not None:
+        state["tour"] = body.tour
+    if body.checklist is not None:
+        state["checklist"] = body.checklist
+    if body.skip:
+        if body.skip not in OPTIONAL:
+            raise Problem("kind", "Only optional steps can be skipped: " + ", ".join(OPTIONAL), 422)
+        state["skipped"] = sorted({*state["skipped"], body.skip})
+    save_state(c, who, state)
+    return state
+
+
+# ------------------------------------------------------------------ live checks
+_wanted_runtimes = providers.wanted_runtimes
+
+
+def _signed_in_runtime(runners, wanted, c=None):
+    """A wanted runtime an online computer is signed in to using its own login."""
+    for runner in runners:
+        for name, row in (readiness_document(runner["readiness"]).get("runtimes") or {}).items():
+            if name in wanted and row.get("installed") and row.get("authenticated") == "ready":
+                return name
+    return ""
+
+
+def _login_target(runners, wanted, c=None):
+    """A computer with a wanted runtime installed that the browser can sign in."""
+    for runner in runners:
+        for name, row in sorted((readiness_document(runner["readiness"]).get("runtimes") or {}).items()):
+            if (
+                name in wanted
+                and name in model_login.RUNTIMES
+                and row.get("installed")
+                and row.get("authenticated") != "ready"
+            ):
+                return {"runner_id": runner["id"], "runtime": name, "machine": runner["label"]}
+    return None
+
+
+def _plan_signed_in(c):
+    """Whether a computer's own login uses a Claude or ChatGPT plan. Offline computers keep their last report."""
+    from .model_subscriptions import KINDS
+    from .readiness import api_key_login, computer_login, local_sign_ins
+
+    # The tools a plan signs in to: the ones a subscription kind names (Claude and Codex today).
+    plan_runtimes = sorted({kind["runtime"] for kind in KINDS.values() if kind.get("billing") == "subscription"})
+    for runner in c.execute("SELECT id,readiness FROM runners_with_state WHERE revoked_at IS NULL").fetchall():
+        readiness = local_sign_ins(readiness_document(runner["readiness"]))
+        for runtime in plan_runtimes:
+            login = computer_login(readiness, runtime)
+            if login.get("installed") and login.get("authenticated") == "ready" and not api_key_login(login):
+                return True
+    return False
+
+
+def _saved_provider(c, *, allow_keys):
+    """Whether a plan (or, for Tico Cloud, a key) is saved and does not need reconnecting."""
+    from .model_subscriptions import KINDS
+
+    kinds = [kind for kind, spec in KINDS.items() if allow_keys or spec["billing"] == "subscription"]
+    return (
+        H._has_table(c, "model_subscriptions")
+        and c.execute(
+            f"SELECT 1 FROM model_subscriptions WHERE kind IN ({','.join('?' * len(kinds))}) "
+            "AND status<>'needs_reconnect' LIMIT 1",
+            kinds,
+        ).fetchone()
+        is not None
+    )
+
+
+def built_in(settings):
+    """The bots every install starts with: the four a person talks to, the General Manager (docs/general-manager.md), the
+    Finance Owner (docs/bookkeeper.md), the Design Owner, the Updates, Automations and Tools Owners, the Loop Agent, and the Rules Owner, which
+    onboarding.ensure_counsel adds once a computer enrolls. The Rules Owner is built in, so it is not one of the company's own
+    bots (own_bots)."""
+    return {
+        settings.assistant_bot,
+        AGENT_OPS,
+        LIBRARIAN,
+        "general-manager",
+        "finance-owner",
+        H.DESIGN_OWNER,
+        H.RULES_OWNER,
+        "updates-owner",
+        "automations-owner",
+        H.TOOLS_OWNER,
+        H.LOOP_AGENT,
+    }
+
+
+def own_bots(c, settings):
+    """Bots the company added, as opposed to the ones built in."""
+    bootstrap = built_in(settings)
+    return [
+        row["id"]
+        for row in c.execute("SELECT id FROM bots WHERE state!='archived' ORDER BY slug")
+        if row["id"] not in bootstrap
+    ]
+
+
+def _next_bot(c, settings):
+    """The starter bot to onboard next: Onboarding (`needs_setup`), in the order first run put them, which
+    puts the team's first bot first. Returns (id, name, why), or None when nothing is waiting."""
+    rows = c.execute(
+        f"SELECT bc.bot,b.display_name,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} JOIN bots b ON b.id=bc.bot "
+        "WHERE bc.onboarding_state IN " + PARKED_SQL + " AND b.state!='archived'"
+    ).fetchall()
+    if not rows:
+        return None
+    ranked = sorted(
+        ((json.loads(row["config"] or "{}"), row) for row in rows),
+        key=lambda pair: (pair[0].get("setup_rank", 999), pair[1]["bot"]),
+    )
+    row = ranked[0][1]
+    why = "Press Start onboarding on its page and answer its questions; it drafts a first result for you to approve."
+    return row["bot"], row["display_name"], why
+
+
+def _first_output(c):
+    """A starter bot has been onboarded: its onboarding is complete and a person has seen its first
+    result. The bot says so itself (`tico bot setup-done`), so this is what the database records."""
+    return c.execute(
+        "SELECT bc.bot FROM bot_config bc JOIN bots b ON b.id=bc.bot "
+        "WHERE bc.onboarding_state='onboarded' AND b.state!='archived' LIMIT 1"
+    ).fetchone()
+
+
+def _item(key, label, done, why, href="", tab="", optional=False, action="", login=None):
+    return {
+        "id": key,
+        "label": label,
+        "done": bool(done),
+        "optional": optional,
+        "why": "" if done else why,
+        "href": href,
+        "tab": tab,
+        "action": action,
+        **({"login": login} if login and not done else {}),
+    }
+
+
+def checklist(c, who, settings, github):
+    record = providers.load(c, settings)
+    runners = runner_online.online_rows(c)
+    wanted = _wanted_runtimes(record)
+    signed = _signed_in_runtime(runners, wanted, c)
+    login = (providers.PROVIDER_BY_RUNTIME.get(next(iter(sorted(wanted)), ""), {}) or {}).get("login", "")
+    agent_ops = H.bot(c, AGENT_OPS)
+    mine = own_bots(c, settings)
+    building = c.execute(
+        "SELECT id FROM tasks WHERE owner_id=? AND title LIKE 'Build a bot:%' "
+        "AND status='open' ORDER BY created_at DESC LIMIT 1",
+        ("bot:" + AGENT_OPS,),
+    ).fetchone()
+    installed = bool(github and github["installation_id"])
+    waiting = _next_bot(c, settings)
+    cloud = cloud_machines.cloud_company(c, settings)
+    items = [
+        _item("signed_in", "Signed in", True, ""),
+        _item(
+            "computer",
+            "A computer is online",
+            runners,
+            "Bots run on a computer you set up. Add one and keep it awake.",
+            "#/settings",
+            "devices",
+        ),
+        _item(
+            "model",
+            "A model is signed in on it",
+            signed,
+            (
+                "Sign in to a model on the computer" + (" (run `" + login + "`)" if login else "") + "."
+                if wanted
+                else "Choose your AI providers first."
+            ),
+            "#/settings",
+            "devices" if wanted else "models",
+            login=_login_target(runners, wanted, c),
+        ),
+        # On Tico Cloud a plan or key is required: the bots have no other model of the company's own to run on.
+        _item(
+            "subscription",
+            "Add a Claude or ChatGPT subscription",
+            _saved_provider(c, allow_keys=cloud) or _plan_signed_in(c),
+            "Use your own subscription for your own bots, within the provider's terms."
+            if cloud
+            else "Recommended. Use your own subscription for your own bots, within the provider's terms.",
+            "#/settings",
+            "models",
+            optional=not cloud,
+        ),
+        _item(
+            "github",
+            "GitHub is connected",
+            installed,
+            "Bots keep their work in your GitHub.",
+            "#/tools/github",
+        ),
+        _item(
+            "botops",
+            "Agent Ops is active",
+            agent_ops and agent_ops["state"] == "active",
+            "Agent Ops builds your other bots. It starts once a computer hosts it.",
+            "#/bot/" + AGENT_OPS,
+        ),
+        _item(
+            "first_bot",
+            "Create your first bot",
+            mine,
+            "Agent Ops is building it." if building else "Say what it should do and Agent Ops builds it.",
+            "#/task/" + building["id"] if building else "",
+            action="" if building else "create-bot",
+        ),
+        _item(
+            "next_bot",
+            "Onboard " + waiting[1] if waiting else "No bot is onboarding",
+            not waiting,
+            waiting[2] if waiting else "",
+            "#/bot/" + waiting[0] if waiting else "",
+        ),
+        _item(
+            "first_output",
+            "First approved output",
+            _first_output(c),
+            "Onboard a starter bot and approve the first thing it drafts. That is the point of the team.",
+            "#/bot/" + waiting[0] if waiting else "#/tasks",
+        ),
+        _item(
+            "first_update",
+            "Your first update arrived",
+            c.execute("SELECT 1 FROM updates LIMIT 1").fetchone(),
+            "Each active bot posts a short update every day.",
+            "#/updates",
+        ),
+    ]
+    return items
+
+
+# What each kind of person needs to see: the owner all of it, bot administrators what involves
+# bots, everyone else only what they can act on or read.
+AUDIENCE = {
+    "owner": None,
+    "admin": {"signed_in", "botops", "first_bot", "next_bot", "first_output", "first_update"},
+    "human": {"signed_in", "first_output", "first_update"},
+}
+
+
+def view(c, who, settings, auth, github=None):
+    _person(who)
+    state = load_state(c, who)
+    kind = "owner" if who.role == "owner" else "admin" if auth.bot_admin(who) else "human"
+    allowed = AUDIENCE[kind]
+    items = [i for i in checklist(c, who, settings, github) if allowed is None or i["id"] in allowed]
+    for item in items:
+        item["skipped"] = item["optional"] and not item["done"] and item["id"] in state["skipped"]
+    settled = [i for i in items if i["done"] or i["skipped"]]
+    return {
+        "items": items,
+        "done": len(settled),
+        "total": len(items),
+        "complete": len(settled) == len(items),
+        "dismissed": state["checklist"],
+        "tour_seen": state["tour"],
+        "can_build": auth.bot_admin(who),
+        "owner": who.role == "owner",
+    }
+
+
+# ------------------------------------------------------------------ actions
+def _task(c, auth, who, owner, title, instructions):
+    """A set-up task Tico files for the person who asked: its title says what is wanted, and `instructions`, the steps,
+    reach the bot through its run, never the task's chat (a task is a title and a chat)."""
+    from . import rooms
+
+    if owner == AGENT_OPS:
+        from .agent_ops_act import request_task
+
+        return request_task(c, auth, who, title, instructions=instructions)
+    return H.task_create(
+        c,
+        who.actor,
+        title,
+        "",
+        "bot:" + owner,
+        instructions=instructions,
+        allow_planned=True,
+        conversation_id=rooms.task_conversation_id(c, auth, "bot:" + owner, who.actor),
+    )
+
+
+def _active(c, slug):
+    bot = H.bot(c, slug)
+    return bot if bot and bot["state"] == "active" else None
+
+
+def _agent_ops(c):
+    if not _active(c, AGENT_OPS):
+        raise Problem("botops", "Agent Ops is not active yet. It starts once a computer hosts it.", 409)
+
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/setup/getting-started")
+def read(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    _person(who)
+    github = getattr(request.app.state, "github_app", None)
+    with store.read() as c:
+        return view(c, who, settings, auth, github.row(c) if github else None)
+
+
+@router.post("/api/v2/setup/getting-started/state")
+def state(request: Request, body: M.GettingStartedState, deps: Injected):
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: change_state(c, who, body))

@@ -1,0 +1,5 @@
+{
+  "backend/migrations/20261204081402_universal_rate_limits.py": {
+    "no-new-db-trigger": 2
+  }
+}

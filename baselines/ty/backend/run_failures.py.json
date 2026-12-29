@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/run_failures.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 65,
+        "endColumn": 117,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 65,
+        "endColumn": 117,
+        "lineCount": 1
+      }
+    ]
+  }
+}

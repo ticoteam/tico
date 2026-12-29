@@ -1,0 +1,97 @@
+/* Compact personal-pool model picker popover / phone sheet (mirrors ModelPicker segmented + radio idiom). */
+.ibx-mp-pop {
+  --surface: var(--raised);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-3);
+  width: min(300px, calc(100vw - var(--s-4)));
+  max-height: min(340px, var(--available-height, 340px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--raised);
+  box-shadow: var(--lift-3);
+  color: var(--ink);
+}
+
+.ibx-mp-pop .f {
+  justify-items: stretch;
+}
+
+.ibx-mp-seg.seg {
+  display: flex;
+  width: 100%;
+  background: var(--dock-field);
+}
+
+.ibx-mp-seg.seg button {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ibx-mp-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-self: stretch;
+  margin: calc(-1 * var(--s-0)) 0;
+}
+
+.ibx-mp-list .radio {
+  display: flex;
+  min-height: var(--ctl-sm);
+  gap: var(--s-2h);
+  padding: 0 var(--s-1h);
+  border-radius: var(--r-row);
+}
+
+.ibx-mp-list .radio:hover {
+  background: var(--raised-hover);
+}
+
+.ibx-mp-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ibx-mp-list .radio.is-on .ibx-mp-name {
+  font-weight: var(--w-strong);
+}
+
+.ibx-mp-val {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:where(html[data-layout="cards"]) {
+  .ibx-mp-pop.is-sheet {
+    position: relative;
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - var(--s-10) - var(--sheet-gap));
+    margin: 0 var(--s-2h) calc(var(--sheet-gap));
+    padding: var(--s-5) var(--s-4) var(--s-4);
+    border-radius: var(--r-pane);
+  }
+
+  .ibx-mp-pop.is-sheet::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: var(--s-2);
+    width: 36px;
+    height: 4px;
+    transform: translateX(-50%);
+    border-radius: var(--r-pill);
+    background: var(--line-strong);
+  }
+
+  .ibx-mp-list .radio {
+    min-height: var(--ctl);
+  }
+}

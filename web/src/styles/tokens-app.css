@@ -1,0 +1,51 @@
+:root{
+  --t-nav-name:15px;                        /* the company and pipeline names at the top of the menu, as in every picture */
+  --page-x:32px;                            /* one page margin, left and right; marks hang into it (aaa-audit-a, Top 1) */
+  --paper:#FFFFFF;                          /* an agent's page that keeps its own look */
+  --paper-ink:#000000;                      /* what a person writes on a PDF's page, whatever the theme (PdfSign) */
+  --lift-tip:0 4px 12px -4px rgba(0,0,0,.35);   /* a tip, as the mock drew it */
+  --dot-drop:0 2px 8px rgba(0,0,0,.35);     /* a droplet in flight, as the mock drew it */
+  --faint-lit:color-mix(in srgb,var(--faint) 82%,#fff);    /* the gray Dot's light side ("cannot") */
+  --faint-shade:color-mix(in srgb,var(--faint) 86%,#000);  /* the gray Dot's shaded side */
+}
+/* The phone's cards. One switch decides the phone: html[data-layout="cards"], which the shell sets from the window's
+   width with layout.md 8's hysteresis. No width query, so a 780px window that is still cards stays phone-sized. */
+:root[data-layout="cards"]{--page-x:16px}
+
+/* A sheet over the cards (a menu, a select's list, a dialog): its gap to the bottom edge clears the home indicator,
+   and it rises on the phone cards' spring (motion.md F1, section 6; shell/phone/phone.css uses the same numbers). */
+:root{
+  --sheet-gap:max(10px,env(safe-area-inset-bottom,0px));
+  --card-dur:560ms;--card-ease:cubic-bezier(.3,1.2,.4,1);
+}
+@supports (transition-timing-function:linear(0,1)){
+  :root{--card-ease:linear(0,0.0175,0.0634,0.1291,0.2072,0.2922,0.3793,0.4652,0.5473,0.6238,0.6935,0.7559,0.8107,0.858,0.8981,0.9315,0.9587,0.9805,0.9974,1.0101,1.0193,1.0255,1.0293,1.0312,1.0315,1.0307,1.0291,1.0269,1.0244,1.0217,1.0189,1.0162,1.0137,1.0113,1.0092,1.0073,1.0056,1.0042,1.0029,1.0019,1.0011,1.0005,1,0.9996,1)}
+}
+:root[data-motion="off"]{--card-dur:1ms}
+
+/* The phone's cards (B/phone/phone.css): the shadow cast up from a card, and how far the page behind dims. Their tones
+   are the desktop's layers (tokens.css, elevation: --surface-tico, --surface-nav, --surface-chat). */
+:root,[data-theme="light"]{
+  --phone-up:rgba(0,0,0,.16);--phone-dim:.21;
+}
+[data-theme="dark"]{
+  --phone-up:rgba(0,0,0,.6);--phone-dim:.64;
+}
+
+/* One colour to a calendar when several are laid over each other: a thin bar on the event, a box in the filter. Never
+   the only sign of whose it is: the event's tip, the day's columns and List say the name. */
+:root,[data-theme="light"]{
+  --cal-1:#3E74DB;--cal-2:#1F9A6D;--cal-3:#8A5FD3;--cal-4:#C9741F;--cal-5:#CF4F82;--cal-6:#A58A0C;--cal-7:#1C93A8;--cal-8:#C4503F;
+}
+[data-theme="dark"]{
+  --cal-1:#7FA8F5;--cal-2:#5FC9A4;--cal-3:#B79AF2;--cal-4:#E9A562;--cal-5:#EC91B3;--cal-6:#DFC861;--cal-7:#6CC7DB;--cal-8:#EE8C7C;
+}
+
+/* A control on the full-screen dim's bar (the Viewer) under the pointer: a light wash over the scrim, in both themes. */
+:root{--scrim-hover:rgba(255,255,255,.14);--scrim-active:rgba(255,255,255,.22)}
+
+
+:root{
+ --track-mission:-.035em;--track-ui:-.012em;--line-ground:color-mix(in srgb,var(--ink) 12%,transparent);
+ --nav-hover:var(--hover);--bubble-low:var(--bubble);--accent:var(--ink);--accent-soft:var(--selected);--studio:var(--sheet);
+}

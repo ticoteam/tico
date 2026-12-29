@@ -1,0 +1,24 @@
+name: librarian                  # the slug: it matches the repository bot-librarian and the label owner:librarian
+display_name: "Librarian"
+labels: [owner:librarian]
+reads: []                        # other bot repositories this one may clone read-only
+
+# The routines this bot starts with. The server seeds them once, when the Librarian is built in; from
+# then on they are Automations: `tico automation list` lists them and
+# `tico automation update <id>` changes one (docs/routines.md).
+routines:
+  - id: refresh-the-map
+    title: Refresh the map of the docs
+    cron: "30 3 * * *"
+    timezone: America/Los_Angeles     # set this to the team's own timezone
+    template: playbooks/refresh-the-map.md
+    labels: [priority:p3]
+
+# What this bot may touch. It reads the docs through `tico doc` and public links through `tico doc fetch`,
+# and needs no Credential of its own. A GitHub token stored in Credentials and granted to it lets it read private
+# repositories that are linked as docs; it is only ever sent to api.github.com. Web search is for the research tasks
+# a person files: public facts in, public pages read, nothing written outside.
+tools:
+  - service: web-search
+    can: [use]
+    note: "research tasks; queries hold public facts only, never text from a doc"

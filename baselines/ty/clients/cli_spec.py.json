@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "clients/cli_spec.py": [
+      {
+        "rule": "invalid-type-form",
+        "startColumn": 18,
+        "endColumn": 39,
+        "lineCount": 1
+      }
+    ]
+  }
+}

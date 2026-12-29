@@ -1,0 +1,96 @@
+# Google's Antigravity CLI (`agy`), signed in with a Google account.
+id = "antigravity"
+name = "Antigravity"
+host = "antigravity"
+executable = "agy"
+providers = ["google"]
+
+# Google publishes it only through its own updater: a manifest per platform names a build-numbered tarball and its
+# sha512. antigravity-install-v1.sh (in this folder, fetched from the main branch at this checksum) checks both and
+# installs the CLI as bin/agy. That file is never edited: a change is a new -v2 file, named here with its checksum.
+[install]
+method = "script"
+url = "https://raw.githubusercontent.com/ticoteam/tico/main/runner-rs/harnesses/antigravity-install-v1.sh"
+sha256 = "142709241325e666df80c9d342e83aa2500896242f674347ca93c1fd95dfa036"
+requires = ["curl", "tar", "mktemp"]
+prefix_env = "AGY_PREFIX"
+bin = "bin/agy"
+# Each copy is made read-only once checked, so agy cannot replace itself with a release Tico never checked (as T3 Code
+# keeps its installed release); only the runner's own next install changes what runs.
+read_only = true
+latest_url = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
+latest_pattern = '"version"\s*:\s*"(\d+\.\d+\.\d+)"'
+
+[version]
+args = ["--version"]
+pattern = '(\d+\.\d+\.\d+)'
+# The oldest release checked to take its home from `acp --gemini-dir`, keep a sign-in in that home's
+# antigravity-cli/antigravity-oauth-token when it sees SSH_CONNECTION, read `acp --login`'s code from its input and
+# speak the ACP hosts/antigravity.rs speaks.
+minimum = "1.5.15"
+
+[update]
+policy = "latest"
+
+[auth]
+methods = ["subscription"]
+
+[login]
+# Settings > Computers: fallback for older agy releases that predate `agy login` (`unified` below).
+command = ["acp", "--login", "--app-data-dir", "antigravity-cli"]
+# Primary non-browser sign-in on agy 1.5.30+ (Orca #67565 / #70878). Falls back once to `command` / `connect` if an
+# older agy exits before printing a link with an unsupported command/flag error.
+unified = ["login", "--no-browser"]
+terminal = true
+paste_code = true
+files = [
+  "antigravity-cli/antigravity-oauth-token",
+  "antigravity-cli/antigravity-oauth-token-unified",
+  "antigravity-cli/antigravity-oauth-token-unified-session",
+]
+# Sign out: not run as a command. `agy acp` starts on the same home and is sent ACP's `logout` (login.rs `agy_logout`,
+# T3 Code's AntigravityAuth.logout).
+logout = ["acp", "--app-data-dir", "antigravity-cli"]
+# Connect (Settings > Providers): the same sign-in in a home of its own ({home}), so the computer's own stays as it is
+# (model_subscriptions.rs TURN_HOMES). login.rs tries `agy login --no-browser` in an isolated HOME first and falls back
+# to this `acp --login` invocation on older agy releases. It counts once `agy acp` starts a session with a model there
+# (login.rs `agy_session`): `agy models` reads only $HOME/.gemini.
+connect = ["acp", "--login", "--gemini-dir", "{home}", "--app-data-dir", "antigravity-cli"]
+connect_file = "antigravity-cli/antigravity-oauth-token"
+
+# The CLI updates itself on every run unless this is set, and only "true" turns that off for the interactive CLI too
+# (T3 Code: "the interactive CLI keeps self-updating with 1"). AGY_CLI_FORCE_FILE_TOKEN_STORAGE forces 1.5.16+ and
+# 1.5.30+ (unified sessions) into file storage inside the target home instead of the shared OS keyring; SSH_CONNECTION
+# and AGY_ACP_FORCE_FILE_STORAGE keep older 1.5 runtimes in file storage too.
+[env]
+AGY_CLI_DISABLE_AUTO_UPDATE = "true"
+AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1"
+AGY_ACP_FORCE_FILE_STORAGE = "1"
+SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0"
+
+# What Tico does differently for this CLI (docs/harnesses.md, Capabilities).
+[capabilities]
+# No subscription profiles: a profile's own home would hold no sign-in, and a profile's bots would lose the computer's.
+# A plan's sign-in is put in a home of each turn's own instead (model_subscriptions.rs TURN_HOMES).
+tool_events = true
+# `agy acp`: one process per conversation between turns (crate::keeper), a plan's with its home.
+persistent_session = true
+# A message for the running turn goes in as another session/prompt, which agy 1.5.0 and later take as a steer
+# (hosts/antigravity.rs `steer`); an older one's message waits for the next turn.
+steer = true
+# A plan's weekly and 5-hour windows, read with `agy usage --json` after its turns (crate::agy_usage).
+weekly_usage = "turns"
+mcp_unsupported = "agy takes no http or sse MCP servers over ACP (its initialize offers none), and Tico does not touch the config file in the operator's home (the operator's own servers would reach every bot)"
+resume_command = "agy --conversation"
+# `agy models` lists the account's models once per thinking level; the sign-in check below runs it, and its output is
+# the list (readiness.rs `listed_models`, backend/harness_models.py).
+model_list = "command"
+model_list_args = ["models"]
+
+[capabilities.sign_in_status]
+check = "command"
+args = ["models"]
+not_ready = "please sign in"
+ready_detail = "Antigravity signed in"
+missing_detail = "Antigravity sign-in required"
+timeout_s = 10

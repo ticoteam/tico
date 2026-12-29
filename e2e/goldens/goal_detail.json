@@ -1,0 +1,95 @@
+{
+  "body": {
+    "actors": {
+      "human:ana": "Ana",
+      "keeper": "Tico"
+    },
+    "goal": {
+      "body": "",
+      "chain": [],
+      "checkins": [
+        {
+          "author": "human:ana",
+          "author_name": "Ana",
+          "body": "On plan.",
+          "created_at": "<time>",
+          "goal_id": "<goal>",
+          "id": "<id4>",
+          "sender_id": "human:ana",
+          "sender_name": "Ana",
+          "signal": "on_track"
+        }
+      ],
+      "children": [],
+      "created_at": "<time>",
+      "created_by_id": "human:ana",
+      "events": [
+        {
+          "actor": "human:ana",
+          "actor_name": "Ana",
+          "created_at": "<time>",
+          "field": "created",
+          "goal_id": "<goal>",
+          "id": "<id1>",
+          "new": "Raise activation",
+          "note": "",
+          "old": null,
+          "status_by": null,
+          "status_source": null
+        },
+        {
+          "actor": "human:ana",
+          "actor_name": "Ana",
+          "created_at": "<time>",
+          "field": "checkin",
+          "goal_id": "<goal>",
+          "id": "<id2>",
+          "new": "on_track",
+          "note": "On plan.",
+          "old": null,
+          "status_by": null,
+          "status_source": null
+        },
+        {
+          "actor": "keeper",
+          "actor_name": "Tico",
+          "created_at": "<time>",
+          "field": "status",
+          "goal_id": "<goal>",
+          "id": "<id3>",
+          "new": "green",
+          "note": "Check-in today: on track",
+          "old": null,
+          "status_by": "keeper",
+          "status_by_name": "Tico",
+          "status_source": "auto"
+        }
+      ],
+      "id": "<goal>",
+      "last_read_at": null,
+      "last_read_by_id": null,
+      "owner_id": "human:ana",
+      "owner_name": "Ana",
+      "parent_id": null,
+      "proposals": [],
+      "rank": 0,
+      "status": "green",
+      "status_at": "<time>",
+      "status_by_id": "keeper",
+      "status_by_name": "Tico",
+      "status_note": "Check-in today: on track",
+      "status_source": "auto",
+      "suggest_at": null,
+      "suggest_note": null,
+      "suggest_status": null,
+      "tasks": [],
+      "title": "Raise activation",
+      "updated_at": "<time>",
+      "why": "",
+      "why_at": null,
+      "why_by_id": null
+    }
+  },
+  "request": "GET /api/v2/goals/<goal>",
+  "status": 200
+}

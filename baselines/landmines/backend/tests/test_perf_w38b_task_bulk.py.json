@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w38b_task_bulk.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

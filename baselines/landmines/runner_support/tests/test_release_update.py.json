@@ -1,0 +1,6 @@
+{
+  "runner_support/tests/test_release_update.py": {
+    "or-assert": 1,
+    "unseamed-clock": 4
+  }
+}

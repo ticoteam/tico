@@ -1,0 +1,5 @@
+{
+  "backend/app.py": {
+    "no-sqlite-on-event-loop": 3
+  }
+}

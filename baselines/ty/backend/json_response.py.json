@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/json_response.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 11,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ]
+  }
+}

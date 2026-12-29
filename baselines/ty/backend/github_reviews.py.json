@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/github_reviews.py": [
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 116,
+        "lineCount": 1
+      }
+    ]
+  }
+}

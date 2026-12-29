@@ -1,0 +1,146 @@
+"""A feature that needs a person to act asks them a question (a comment on the task's chat that @mentions them), so it
+is in their Inbox (backend/person_asks.py): a plain task handed to them would be in no list they are told of.
+One test per feature here; legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
+are in their own.
+
+Synthetic rows only (backend/tests/helpers/engine.py).
+"""
+
+from types import SimpleNamespace
+
+import pytest
+
+from backend import person_asks as PA
+from backend import waiting_on as W
+from backend.store import H
+from backend.tests.helpers import engine as X
+from backend.tests.helpers.api import get, headers  # noqa: F401
+from backend.tests.helpers.asking_bot import asking_bot  # noqa: F401
+
+ANA = X.ANA
+
+
+@pytest.fixture
+def c(company):
+    with company.transaction() as conn:
+        X.bot(conn, "builder")
+        X.bot(conn, "botops")  # the built-in bot that asks for Tico's own notices
+        X.pipeline(conn)
+        yield conn
+
+
+def asked(c, person, task_id, by="bot:botops"):
+    """The open comments on `task_id` that ask `person` (person_asks.mention), each written by `by` (a bot, never Tico:
+    only bots write questions), whose words, its line and then its why, pass the checks a bot's question passes
+    (hubdb_text.plain_ask_refusal)."""
+    rows = c.execute(
+        "SELECT m.id FROM messages m JOIN tasks t ON t.conversation_id = m.conversation_id WHERE t.id=? "
+        "AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? ORDER BY m.rowid",
+        (task_id, PA.ASKS, person),
+    ).fetchall()
+    found = []
+    for (message_id,) in rows:
+        if not PA.open_mention(c, message_id):
+            continue
+        message = H.message(c, message_id)
+        assert message["sender_id"] == by, message["sender_id"]
+        line, _, why = message["body"].removeprefix(f"@{H.actor_id(person)} ").partition("\n\n")
+        assert why and not H.plain_ask_refusal(message["body"]), message["body"]
+        assert H.task_view(c, task_id, person), "the person reads the task"
+        found.append({"id": message_id, "line": line})
+    return found
+
+
+def test_a_person_asked_on_a_bots_task_finds_it_in_needs_you_and_the_bot_holds_it(c):
+    made = PA.ask(
+        c,
+        "bot:builder",
+        ANA,
+        "Grant the read key",
+        "x",
+        "Can you grant the read key?",
+        "It is stuck.",
+        bot="bot:builder",
+    )
+    assert made["owner_id"] == "bot:builder" and len(asked(c, ANA, made["id"], by="bot:builder")) == 1
+
+
+def test_with_no_such_bot_the_task_is_the_persons_and_agent_ops_asks(c):
+    made = PA.ask(
+        c, H.TICO_ACTOR, ANA, "Check the lease", "x", "Can you check the lease?", "It ends soon.", bot="bot:ghost"
+    )
+    assert made["owner_id"] == ANA and len(asked(c, ANA, made["id"])) == 1
+
+
+def test_a_review_of_agent_ops_refused_writes_asks_a_person(c):
+    H._review_task(
+        c, ANA, "Review Agent Ops's refused writes", "12 writes from Agent Ops were turned down today. More."
+    )
+    task_id = c.execute("SELECT id FROM tasks WHERE title=?", ("Review Agent Ops's refused writes",)).fetchone()[0]
+    assert len(asked(c, ANA, task_id)) == 1
+
+
+def test_an_org_rule_hold_asks_its_reviewer(c):
+    from backend import org_rule_check
+
+    task_id = org_rule_check._review_task(c, "hold-1", "bot:builder", "No Markdown", ANA)
+    assert len(asked(c, ANA, task_id)) == 1
+
+
+def test_a_finance_notice_asks_the_person(c):
+    from backend.modules.finance.finance.store import tico
+
+    task_id = tico.needs_you(c, ANA, "Add the missing receipt", "A card charge has no receipt.")
+    assert task_id and len(asked(c, ANA, task_id)) == 1
+
+
+def test_a_stopped_bot_asks_its_operator(c):
+    from backend import bot_stops
+
+    c.execute("UPDATE bot_config SET owner_id='ana' WHERE bot='builder'")
+    task_id = bot_stops.raise_item(c, SimpleNamespace(owner_email=""), "builder", "Builder stopped", "It hit a limit.")
+    assert task_id and len(asked(c, ANA, task_id)) == 1
+
+
+def test_a_bots_task_for_a_person_through_the_api_is_its_own_with_a_question_to_them(asking_bot):  # noqa: F811
+    api, _model, token = asking_bot
+    r = api.post(
+        "/api/v2/tasks", json={"owner": "ben", "title": "Pick the payroll vendor", "body": "x"}, headers=headers(token)
+    )
+    assert r.status_code == 200, r.text
+    task = r.json()["task"]
+    assert task["owner_id"] == "bot:ops"
+    with api.app.state.store.read() as c:
+        assert len(asked(c, "human:ben", task["id"], by="bot:ops")) == 1  # the bot that filed it asks
+
+
+def test_a_bot_that_cannot_run_has_agent_ops_ask_for_it_and_with_no_bot_nobody_asks(c):
+    X.bot(c, "curator", computer=False)  # here, with nowhere to run
+    made = PA.ask(
+        c, "bot:curator", ANA, "Pick a vendor", "x", "Which vendor should we use?", "It is due.", bot="bot:curator"
+    )
+    assert made["owner_id"] == "bot:curator" and len(asked(c, ANA, made["id"])) == 1
+    c.execute("UPDATE bots SET state='archived' WHERE id IN ('botops','builder')")
+    alone = PA.ask(c, H.TICO_ACTOR, ANA, "Check the lease", "x", "Can you check the lease?", "It ends soon.")
+    # Tico never writes the question: with no bot to ask, the task is only in her Tasks.
+    assert alone["owner_id"] == ANA and not asked(c, ANA, alone["id"])
+    assert (
+        c.execute(
+            "SELECT count(*) FROM requirements r JOIN visits v ON v.id=r.visit_id WHERE v.task_id=?", (alone["id"],)
+        ).fetchone()[0]
+        == 0
+    )
+
+
+def test_a_question_with_an_internal_storage_link_is_rewritten(c):
+    made = PA.ask(c, H.TICO_ACTOR, ANA, "Fix the webhook", "x", "Can you review s3://acme-bucket/orders?", "It failed.")
+    [item] = asked(c, ANA, made["id"])
+    assert item["line"] == PA.PLAIN_ASK
+
+
+def test_a_held_item_is_asked_by_agent_ops_never_its_sender(c):
+    from backend import screening
+
+    row = {"source": "message", "actor": "bot:builder", "bot": "builder"}
+    made = screening._open_task(c, None, row, None, ANA, "Held: refund request", "x")
+    assert made["owner_id"] == ANA and len(asked(c, ANA, made["id"])) == 1

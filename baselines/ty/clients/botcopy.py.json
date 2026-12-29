@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "clients/botcopy.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 37,
+        "endColumn": 69,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 13,
+        "endColumn": 80,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w43b_runner_hotpath.py": {
+    "no-unscoped-trace-callback": 4
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "runner_support/outage.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 13,
+        "endColumn": 33,
+        "lineCount": 1
+      }
+    ]
+  }
+}

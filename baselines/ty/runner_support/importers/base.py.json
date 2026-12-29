@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "runner_support/importers/base.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 98,
+        "endColumn": 110,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "redundant-condition",
+        "startColumn": 51,
+        "endColumn": 60,
+        "lineCount": 1
+      }
+    ]
+  }
+}

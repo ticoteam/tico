@@ -1,0 +1,31 @@
+{
+  "version": 0,
+  "files": {
+    "backend/file_reviews.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 43,
+        "endColumn": 55,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 67,
+        "endColumn": 85,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 89,
+        "endColumn": 100,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 41,
+        "endColumn": 53,
+        "lineCount": 1
+      }
+    ]
+  }
+}

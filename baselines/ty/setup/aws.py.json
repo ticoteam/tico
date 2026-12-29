@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "setup/aws.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 14,
+        "endColumn": 48,
+        "lineCount": 1
+      }
+    ]
+  }
+}

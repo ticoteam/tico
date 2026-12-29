@@ -1,0 +1,225 @@
+"""The limits on a bot's snoozes (task_engine.snooze_limit, `task.snooze` in backend/limits.py): how often a task is
+snoozed, and how far off (BOT_SNOOZE_DAYS; a snooze with no end gets BOT_SNOOZE_DEFAULT_DAYS). A snooze past either is
+refused with what to do instead, never shortened. A person's snooze and a customer wait are not held to them. Past the
+limits the snooze route refuses before the org rule check's model call.
+
+Synthetic rows only (backend/tests/helpers/engine.py).
+"""
+
+import pytest
+
+from backend import limits
+from backend import task_engine as E
+from backend.store import H
+from backend.tests.helpers import engine as X
+from backend.tests.helpers.api import headers, post  # noqa: F401  (api is a fixture)
+from backend.tests.helpers.org_rule_check import color_rule, ruled, sql, task_for_ops  # noqa: F401  (ruled: a fixture)
+from backend.tests.helpers.tasks_board import bot_token
+
+ANA = X.ANA
+BOT = "bot:ops"
+FAR = "2099-01-05T08:00:00.000000Z"
+
+
+@pytest.fixture
+def c(company):
+    with company.transaction() as conn:
+        X.bot(conn, "ops")
+        X.bot(conn, "lead")
+        conn.execute("UPDATE pipelines SET manager_id='bot:lead' WHERE id='general'")
+        yield conn
+
+
+def _snooze(c, task_id, until=FAR, by=BOT, why="Vendor replies later"):
+    return E.snooze(c, task_id, by, why, until, E.task(c, task_id)["version"])
+
+
+MIGRATION = "20261203210802_retire_while_here"
+
+
+def _refused_with_blocked():
+    return pytest.raises(H.Refused, match="Blocked\\? tico task relate <id> depends_on #N")
+
+
+def test_a_bots_snoozes_of_a_task_stop_at_its_limit_and_nothing_changes(c):
+    row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
+    for _ in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
+        assert _snooze(c, row["id"], until=H.shift(H.now(), days=1))["snooze"]
+        E.unsnooze(c, row["id"], ANA)
+    with _refused_with_blocked() as refused:
+        _snooze(c, row["id"], until=H.shift(H.now(), days=1))
+    assert "snoozed too often" in str(refused.value)
+    assert E.task(c, row["id"])["snooze"] is None
+    assert _snooze(c, row["id"], by=ANA)["snooze"]  # a person is not held to it
+
+
+def test_a_bots_snooze_past_thirty_days_is_refused_never_shortened(c):
+    row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
+    far = H.shift(H.now(), days=31)
+    with _refused_with_blocked() as refused:
+        _snooze(c, row["id"], until=far)
+    assert "30 days at most" in str(refused.value)
+    assert E.task(c, row["id"])["snooze"] is None
+    near = H.shift(H.now(), days=30)
+    assert _snooze(c, row["id"], until=near)["snooze"]["until_at"] == near
+    E.unsnooze(c, row["id"], ANA)
+    assert _snooze(c, row["id"], by=ANA, until=FAR)["snooze"]["until_at"] == FAR  # a person's is not capped
+
+
+def test_a_bots_snooze_with_no_end_ends_in_a_week_and_tells_nobody(c):
+    row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
+    out = _snooze(c, row["id"], until=None, why="Until the vendor is back")
+    assert out["snooze"]["until_at"] == H.shift(out["snooze"]["created_at"], days=E.BOT_SNOOZE_DEFAULT_DAYS)
+    assert not c.execute("SELECT 1 FROM messages WHERE recipient_id='bot:lead'").fetchone()
+    assert _snooze(c, row["id"], until=None, by=ANA)["snooze"]["until_at"] is None  # a person's may have no end
+
+
+def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api):
+    token = bot_token(api, "ops")
+    task = post(api, "tasks", {"owner": "ops", "title": "Tidy the roadmap", "body": "Close stale items."})
+    version = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"}).json()["task"]
+    refused = post(
+        api,
+        f"tasks/{task['id']}/snooze",
+        {"version": version["version"], "why": "Look again", "until": "2099-01-06"},
+        token,
+        expected=409,
+    )
+    assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
+    assert "calendar" in refused["detail"]
+    assert refused["next"][0] == f"tico task relate {task['id']} depends_on <task>"
+    question = f'tico task comment {task["id"]} "@<person> <question>"'
+    assert question in refused["next"]
+
+
+def test_the_migration_retires_the_while_here_rules_keeps_supports_and_adds_the_limits():
+    """An install from before: its Late rules, Quiet bot tasks, Snooze only for a real wait and a suggested change to one
+    retire, with their waiting tells dropped; Support's reply-time timers and a company's own rule stay. Run again, it
+    changes nothing."""
+    import importlib
+    import sqlite3
+
+    migration = importlib.import_module(f"backend.migrations.{MIGRATION}")
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE pipelines (id TEXT PRIMARY KEY, name TEXT)")
+    conn.execute(
+        "CREATE TABLE stage_rules (id TEXT PRIMARY KEY, builtin TEXT NOT NULL DEFAULT '', status TEXT NOT NULL "
+        "DEFAULT 'active', suggests TEXT NOT NULL DEFAULT '', updated_at TEXT, retired_at TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE stage_rule_marks (rule_id TEXT, task_id TEXT, mark TEXT, outcome TEXT, manager_id TEXT, "
+        "matched_at TEXT, told_at TEXT)"
+    )
+    rows = [
+        ("sr_late_general-todo", "late", "active", ""),
+        ("sr_late_support-open", "late", "active", ""),
+        ("sr_real_wait", "sr_real_wait", "active", ""),
+        ("sr_quiet_bot_tasks", "sr_quiet_bot_tasks", "active", ""),
+        ("sr_change", "", "suggested", "sr_real_wait"),
+        ("sr_support_waits", "sr_support_waits", "active", ""),
+        ("sr_urgent_support", "sr_urgent_support", "active", ""),
+        ("sr_ours", "", "active", ""),
+        ("sr_lateish", "", "active", ""),  # a company's own id that only starts like one
+    ]
+    conn.executemany("INSERT INTO stage_rules (id, builtin, status, suggests) VALUES (?,?,?,?)", rows)
+    conn.executemany(
+        "INSERT INTO stage_rule_marks (rule_id, task_id, mark, outcome) VALUES (?, 't1', 'm', ?)",
+        [("sr_quiet_bot_tasks", "pending"), ("sr_late_general-todo", "told"), ("sr_support_waits", "pending")],
+    )
+    migration.up(conn)
+    retired = {r[0] for r in conn.execute("SELECT id FROM stage_rules WHERE retired_at IS NOT NULL")}
+    assert retired == {
+        "sr_late_general-todo",
+        "sr_late_support-open",
+        "sr_real_wait",
+        "sr_quiet_bot_tasks",
+        "sr_change",
+    }
+    marks = dict(conn.execute("SELECT rule_id, outcome FROM stage_rule_marks").fetchall())
+    assert marks == {"sr_quiet_bot_tasks": "dropped", "sr_late_general-todo": "told", "sr_support_waits": "pending"}
+    assert {"max_snoozes", "max_snooze_hours"} <= {r[1] for r in conn.execute("PRAGMA table_info(pipelines)")}
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO pipelines (id, name, max_snoozes) VALUES ('p', 'P', 0)")
+    stamps = conn.execute("SELECT id, retired_at FROM stage_rules ORDER BY id").fetchall()
+    migration.up(conn)
+    assert conn.execute("SELECT id, retired_at FROM stage_rules ORDER BY id").fetchall() == stamps
+
+
+def test_a_customer_wait_is_not_counted_toward_the_snooze_limit(c):
+    row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
+    for _ in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
+        _snooze(c, row["id"], until=H.shift(H.now(), days=1))
+        E.unsnooze(c, row["id"], ANA)
+    thread, sent = _customer_thread(c)
+    end = H.shift(H.now(), days=5)
+    waiting = E.snooze(
+        c, row["id"], BOT, "", end, E.task(c, row["id"])["version"], customer_wait=(thread, CUSTOMER, sent)
+    )
+    assert waiting["snooze"]["until_at"] == end
+
+
+CUSTOMER = "ext:email:customer"
+
+
+def _customer_thread(c):
+    """A mail thread with the customer, and the seq of the bot's message in it."""
+    thread = H.new_id()
+    c.execute(
+        "INSERT INTO conversations(id,kind,participants,root_id,path,connection_id) VALUES(?,'chat',?,?,?,'sales')",
+        (thread, H._dump([ANA, CUSTOMER]), thread, f"/{thread}/"),
+    )
+    mid = H.new_id()
+    c.execute(
+        "INSERT INTO messages(id,conversation_id,sender_id,kind,body,refs,created_at,channel,direction,connection_id,"
+        "source_message_id) VALUES(?,?,?,'say','Hello','{}',?,'email','outbound','sales',?)",
+        (mid, thread, BOT, H.now(), mid),
+    )
+    return thread, H.message(c, mid)["seq"]
+
+
+def test_a_snooze_past_the_limit_is_refused_before_the_org_rule_check_even_when_a_rule_matches(ruled):
+    """A Block org rule that matches the snooze's words would hold it for a reviewer, after a model call. Past the
+    limits it is refused first: no model call, no hold, the BLOCKED line."""
+    api, judge = ruled
+    color_rule(api)
+    task = task_for_ops(api)
+
+    def snooze(why, until, expected):
+        version = sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"]
+        r = api.post(
+            f"/api/v2/tasks/{task['id']}/snooze",
+            json={"version": version, "why": why, "until": until},
+            headers=headers("ops-test"),
+        )
+        assert r.status_code == expected, r.text
+        return r.json()
+
+    asked = len(judge.calls)
+    refused = snooze("Waiting: our favorite color is red.", "2099-01-06", 409)
+    assert "Blocked? tico task relate <id> depends_on #N" in str(refused)
+    assert len(judge.calls) == asked  # no model call
+    assert sql(api, "SELECT id FROM org_rule_holds") == []  # and nothing held for a reviewer
+    assert sql(api, "SELECT id FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task["id"],)) == []
+
+
+def test_a_task_that_changed_between_the_check_and_the_write_is_sent_again_not_snoozed(api, monkeypatch):
+    """The route read the snooze as past the limits, and the write found it within them (a move reset the count, a
+    person raised the limit): nothing is written, and the bot is told to send it again."""
+    from backend import task_engine
+
+    token = bot_token(api, "ops")
+    task = post(api, "tasks", {"owner": "ops", "title": "Tidy the roadmap", "body": "Close stale items."})
+    monkeypatch.setattr(task_engine, "snooze_over", lambda *args: True)
+    version = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"}).json()["task"]
+    changed = post(
+        api,
+        f"tasks/{task['id']}/snooze",
+        {"version": version["version"], "why": "Look again", "until": H.shift(H.now(), days=2)[:10]},
+        token,
+        expected=409,
+    )
+    assert "changed while this was checked" in str(changed)
+    with api.app.state.store.read() as c:
+        assert E.task(c, task["id"])["snooze"] is None
+    # A task the bot may not reach is left to the write, which says why.
+    post(api, "tasks/nope/snooze", {"why": "Look again", "until": "2099-01-05"}, token, expected=404)

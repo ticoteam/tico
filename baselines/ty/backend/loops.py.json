@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/loops.py": [
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 15,
+        "endColumn": 67,
+        "lineCount": 1
+      }
+    ]
+  }
+}

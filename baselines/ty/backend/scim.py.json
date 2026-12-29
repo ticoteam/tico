@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/scim.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 16,
+        "endColumn": 23,
+        "lineCount": 1
+      }
+    ]
+  }
+}

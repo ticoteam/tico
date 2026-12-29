@@ -1,0 +1,166 @@
+# Tico's own release train (docs/releasing.md#the-release-train). Candidates are cut on four daily PT windows (07:00,
+# 11:00, 15:00 and 21:00 America/Los_Angeles) whenever main has merged work past the newest release and no candidate is
+# in flight. Every cut runs full Release validation (ci.yml); no new commit means no release.
+# Nothing is stored: each run works the state out from GitHub (scripts/release_train.py).
+#   - On every run of the train job: first promote the canary's (Tico Team) release to stable (TIDY) once it is approved,
+#     not held, healthy and past any risky dwell (15 minutes for migrations, runner wire changes or High risk notes;
+#     docs/releasing.md#approval), then mark it latest (GitHub release and images' latest tags). With
+#     RELEASE_NEEDS_PERSON off, a release whose notes are complete is approved automatically (High risk items included);
+#     cut-short notes or RELEASE_NEEDS_PERSON on wait for a person.
+#   - On every push to main, whenever a Release validation run finishes, on a manual run, and every 20 minutes as a
+#     backstop for a missed event (at :05, :25 and :45): ship the first green candidate (tag it, publish it with
+#     release.yml as not latest, update the canary, then promote to stable and mark latest once healthy and past any
+#     risky dwell); otherwise, when no validation is running, the active PT cut window has not run yet, and main's head
+#     has not failed, run full Release validation for main's head as the next patch (ci.yml). Pushes outside a fresh
+#     window exit go=false on the read-only guard unless an approval or lagging latest needs the train job.
+#   - A finished validation arrives as a workflow_dispatch with `validation_run`: ci.yml's last job sends it, because
+#     a run the train dispatched with GITHUB_TOKEN never fires workflow_run. The guard waits for that run to complete,
+#     and the dispatch counts as a finished run (RELEASE_TRAINS applies), not as a manual run.
+#   - A red or cancelled candidate goes on the one `release-train` issue, once; the next release that ships closes it.
+#     A tag whose release did not publish gets its Release workflow once more after 30 minutes.
+# The guard is read-only and outside the concurrency group, so a push with nothing to do costs one small GitHub-hosted
+# job and never queues behind, or displaces, a hotfix. Every job that acts (train here, hotfix in hotfix.yml) shares the
+# `release-train` group, so a push and a finished run can never both start a build or a release.
+# Schedules, pushes and finished runs act only when the repository variable RELEASE_TRAINS is `on`; a manual run always acts.
+name: Release train
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && inputs.validation_run != '' && format('Release train: validation run {0} finished', inputs.validation_run)
+  || github.event_name == 'workflow_dispatch' && format('Release train (manual, {0})', github.actor)
+  || github.event_name == 'schedule' && 'Release train check'
+  || github.event_name == 'workflow_run' && format('Release train: {0}', github.event.workflow_run.display_title)
+  || format('Release train: push {0}', github.sha) }}
+
+on:
+  schedule:
+    - cron: '5-59/20 * * * *'    # backstop: a step if an event was missed, and a release waiting for stable or latest
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [Release validation]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      validation_run:
+        description: Leave empty for a manual run. ci.yml passes the Release validation run on main that just finished
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read     # validation and hotfix runs
+      contents: read    # tags, releases, main
+      issues: read      # whether a red candidate is already on the release-train issue
+    outputs:
+      go: ${{ steps.guard.outputs.go }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release_train.py
+            scripts/release_notes.py
+            scripts/release_increment.py
+            scripts/pr_checks.py
+            scripts/flake_detect.py
+            templates/catalog/release-notes-writer/software/rollout.py
+            backend/release_floor.py
+          sparse-checkout-cone-mode: false
+      - name: Wait for the validation run to finish
+        if: inputs.validation_run != ''
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.validation_run }}
+        run: |
+          case $RUN_ID in *[!0-9]*) echo "::error::validation_run must be a run number, not '$RUN_ID'"; exit 1 ;; esac
+          until [ "$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" = completed ]; do sleep 15; done
+      - id: guard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+          OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
+          VALIDATION_RUN: ${{ inputs.validation_run }}
+          RELEASE_TRAINS: ${{ vars.RELEASE_TRAINS }}
+          RELEASE_NEEDS_PERSON: ${{ vars.RELEASE_NEEDS_PERSON }}
+          RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
+          SCHEDULE: ${{ github.event.schedule }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: python3 scripts/release_train.py guard
+
+  train:
+    needs: guard
+    if: needs.guard.outputs.go == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    environment: release
+    concurrency:
+      group: release-train
+      queue: max
+    permissions:
+      actions: write    # dispatches Release validation, and release.yml on the new tag
+      contents: write   # creates the version tag, marks the release latest
+      issues: write     # the release-train issue, and each candidate's approval issue
+      packages: write   # points the images' latest tags at the release once stable is healthy
+      pull-requests: read  # the merged pull requests in a candidate's release notes
+      checks: read      # their checks
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+      OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
+      CANARY_URL: ${{ vars.CANARY_URL }}
+      STABLE_URL: ${{ vars.STABLE_URL }}
+      CANARY_UPDATE_KEY: ${{ secrets.CANARY_UPDATE_KEY }}
+      STABLE_UPDATE_KEY: ${{ secrets.STABLE_UPDATE_KEY }}
+      RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
+      RELEASE_SPEED_HOLD: ${{ vars.RELEASE_SPEED_HOLD }}
+      RELEASE_NEEDS_PERSON: ${{ vars.RELEASE_NEEDS_PERSON }}
+      VALIDATION_RUN: ${{ inputs.validation_run }}
+      RUN_EVENT: ${{ github.event.workflow_run.event }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The whole history of main and every tag, and no other branch: an incremental validation's plan selects the
+      # changes since its anchor (scripts/release_increment.py), with the same selection the merge queue uses, and the
+      # train diffs releases by tag. fetch-depth 0 fetched all of the repository's ~1,100 branches (about 20 s). The
+      # token is passed to this one command, never stored in the checkout.
+      - name: Fetch main's history and the tags
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --unshallow origin \
+            '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
+      # imagetools reads and writes the registry directly: it needs no builder.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: step
+        name: Promote the approved release, then ship the first green candidate or validate main
+        run: python3 scripts/release_train.py step
+      # The job reports its own outcome; this covers a job that died or timed out before it could.
+      - name: Report a train step that did not finish
+        if: always() && steps.checkout.outcome == 'success' && steps.step.outputs.reported != 'true'
+        run: |
+          python3 - <<'EOF'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import release_train as t
+          gh = t.GitHub.from_env(os.environ)
+          t.report(gh, False, ["The release train job ended before it reported (canceled, timed out or crashed); see the run log."])
+          EOF

@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "clients/commands/finance.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 48,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 74,
+        "endColumn": 77,
+        "lineCount": 1
+      }
+    ]
+  }
+}

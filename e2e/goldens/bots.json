@@ -1,0 +1,748 @@
+{
+  "body": [
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": null,
+      "bot_owners": [
+        {
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "assistant",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-assistant",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "assistant",
+      "last_turn_at": null,
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": false,
+      "output_style": null,
+      "owner_id": "ana",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Directs others. Wakes for people, escalations and approvals; the rest is one digest a day.",
+        "digest_hour": 9,
+        "label": "Lead",
+        "name": "lead",
+        "options": {},
+        "pulls": "none",
+        "summary": "",
+        "sweeps": false,
+        "takes": "all"
+      },
+      "queued": 0,
+      "repo": "emp-assistant",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "assistant",
+      "stage": "active",
+      "state": "active",
+      "status": null,
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "personal",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": 9,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "lead",
+        "repeat_seconds": "<volatile>",
+        "summary": "The rest of the news arrives once a day, at 09:00 team time. People, escalations and asks wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    },
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": null,
+      "bot_owners": [
+        {
+          "id": "ben",
+          "name": "Ben"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "cpo",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-cpo",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "cpo",
+      "last_turn_at": null,
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": false,
+      "output_style": null,
+      "owner_id": "ben",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        },
+        {
+          "email": "ben@acme.example",
+          "id": "ben",
+          "name": "Ben"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Directs others. Wakes for people, escalations and approvals; the rest is one digest a day.",
+        "digest_hour": 9,
+        "label": "Lead",
+        "name": "lead",
+        "options": {},
+        "pulls": "none",
+        "summary": "",
+        "sweeps": false,
+        "takes": "all"
+      },
+      "queued": 0,
+      "repo": "emp-cpo",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "cpo",
+      "stage": "active",
+      "state": "active",
+      "status": null,
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "shared",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": 9,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "lead",
+        "repeat_seconds": "<volatile>",
+        "summary": "The rest of the news arrives once a day, at 09:00 team time. People, escalations and asks wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    },
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": null,
+      "bot_owners": [
+        {
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "doc-updater",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-doc-updater",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "doc-updater",
+      "last_turn_at": null,
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": false,
+      "output_style": null,
+      "owner_id": "ana",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Works the tasks it is given. News about them wakes it at once on its turn; people and hand-offs wake it at once.",
+        "digest_hour": null,
+        "label": "Doer",
+        "name": "doer",
+        "options": {},
+        "pulls": "all",
+        "summary": "News about its tasks wakes it at once, on its turn; the rest is a note for its next run; a routine runs at least 15 min after its last run.",
+        "sweeps": true,
+        "takes": "all"
+      },
+      "queued": 0,
+      "repo": "emp-doc-updater",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "doc-updater",
+      "stage": "active",
+      "state": "active",
+      "status": null,
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "personal",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": null,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "doer",
+        "repeat_seconds": "<volatile>",
+        "summary": "News about a task it owns (checks, reviews, a finished request) wakes it at once, on its turn; a routine runs at least 15 min after its last run started, and waits for a warm session as its own settings say. People, assignments, questions, awaited results and blockers wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    },
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": null,
+      "bot_owners": [
+        {
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "finance",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-finance",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "finance",
+      "last_turn_at": null,
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": false,
+      "output_style": null,
+      "owner_id": "ana",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Works the tasks it is given. News about them wakes it at once on its turn; people and hand-offs wake it at once.",
+        "digest_hour": null,
+        "label": "Doer",
+        "name": "doer",
+        "options": {},
+        "pulls": "all",
+        "summary": "News about its tasks wakes it at once, on its turn; the rest is a note for its next run; a routine runs at least 15 min after its last run.",
+        "sweeps": true,
+        "takes": "all"
+      },
+      "queued": 0,
+      "repo": "emp-finance",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "finance",
+      "stage": "active",
+      "state": "active",
+      "status": null,
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "personal",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": null,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "doer",
+        "repeat_seconds": "<volatile>",
+        "summary": "News about a task it owns (checks, reviews, a finished request) wakes it at once, on its turn; a routine runs at least 15 min after its last run started, and waits for a warm session as its own settings say. People, assignments, questions, awaited results and blockers wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    },
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": null,
+      "bot_owners": [
+        {
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "inbox",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-inbox",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "inbox",
+      "last_turn_at": null,
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": false,
+      "output_style": null,
+      "owner_id": "ana",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Works the tasks it is given. News about them wakes it at once on its turn; people and hand-offs wake it at once.",
+        "digest_hour": null,
+        "label": "Doer",
+        "name": "doer",
+        "options": {},
+        "pulls": "all",
+        "summary": "News about its tasks wakes it at once, on its turn; the rest is a note for its next run; a routine runs at least 15 min after its last run.",
+        "sweeps": true,
+        "takes": "all"
+      },
+      "queued": 0,
+      "repo": "emp-inbox",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "inbox",
+      "stage": "active",
+      "state": "active",
+      "status": null,
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "personal",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": null,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "doer",
+        "repeat_seconds": "<volatile>",
+        "summary": "News about a task it owns (checks, reviews, a finished request) wakes it at once, on its turn; a routine runs at least 15 min after its last run started, and waits for a warm session as its own settings say. People, assignments, questions, awaited results and blockers wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    },
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": {
+        "bot": "ops",
+        "generation": 1,
+        "label": "Test Mac",
+        "last_seen_at": "<time>",
+        "owner_id": "ana",
+        "revoked_at": null,
+        "runner_id": "<id1>"
+      },
+      "bot_owners": [
+        {
+          "id": "ana",
+          "name": "Ana"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "ops",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-ops",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "ops",
+      "last_turn_at": "<time>",
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": true,
+      "output_style": null,
+      "owner_id": "ana",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        },
+        {
+          "email": "ben@acme.example",
+          "id": "ben",
+          "name": "Ben"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Works the tasks it is given. News about them wakes it at once on its turn; people and hand-offs wake it at once.",
+        "digest_hour": null,
+        "label": "Doer",
+        "name": "doer",
+        "options": {},
+        "pulls": "all",
+        "summary": "News about its tasks wakes it at once, on its turn; the rest is a note for its next run; a routine runs at least 15 min after its last run.",
+        "sweeps": true,
+        "takes": "all"
+      },
+      "queued": 3,
+      "repo": "emp-ops",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "ops",
+      "stage": "active",
+      "state": "active",
+      "status": {
+        "bot": "ops",
+        "changed_at": "<time>",
+        "focus": "",
+        "last_result": null,
+        "last_turn_at": "<time>",
+        "needs_human": 1,
+        "next_due_at": null,
+        "open_tasks": 1,
+        "state": "idle",
+        "task_id": "",
+        "updated_at": "<time>"
+      },
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "personal",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": null,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "doer",
+        "repeat_seconds": "<volatile>",
+        "summary": "News about a task it owns (checks, reviews, a finished request) wakes it at once, on its turn; a routine runs at least 15 min after its last run started, and waits for a warm session as its own settings say. People, assignments, questions, awaited results and blockers wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    },
+    {
+      "access": {
+        "read": true,
+        "see": true,
+        "write": true
+      },
+      "agent": null,
+      "assignment": null,
+      "bot_owners": [
+        {
+          "id": "ben",
+          "name": "Ben"
+        }
+      ],
+      "claim_scoped": false,
+      "claim_task": null,
+      "compact_at": 250000,
+      "created_at": "<time>",
+      "description": "",
+      "display_name": "product-design",
+      "draining": false,
+      "effort": "",
+      "folder": "bot-product-design",
+      "goal_active": false,
+      "harness": "fake",
+      "host": "keeper",
+      "id": "product-design",
+      "last_turn_at": null,
+      "manages_reports": true,
+      "model": "",
+      "notes": 0,
+      "onboarding_state": "",
+      "online": false,
+      "output_style": null,
+      "owner_id": "ben",
+      "owners": [
+        {
+          "email": "ana@acme.example",
+          "id": "ana",
+          "name": "Ana"
+        },
+        {
+          "email": "ben@acme.example",
+          "id": "ben",
+          "name": "Ben"
+        }
+      ],
+      "private_tasks_default": false,
+      "profile": {
+        "chosen": true,
+        "description": "Works the tasks it is given. News about them wakes it at once on its turn; people and hand-offs wake it at once.",
+        "digest_hour": null,
+        "label": "Doer",
+        "name": "doer",
+        "options": {},
+        "pulls": "all",
+        "summary": "News about its tasks wakes it at once, on its turn; the rest is a note for its next run; a routine runs at least 15 min after its last run.",
+        "sweeps": true,
+        "takes": "all"
+      },
+      "queued": 0,
+      "repo": "emp-product-design",
+      "repo_url": "",
+      "reports_to": null,
+      "revision": 2,
+      "runtime": "fake",
+      "shared": false,
+      "shared_from": "",
+      "slug": "product-design",
+      "stage": "active",
+      "state": "active",
+      "status": null,
+      "task_flow": {
+        "going": 0,
+        "waiting": 0
+      },
+      "task_model": null,
+      "task_model_warning": "",
+      "team": null,
+      "temp": false,
+      "template": "",
+      "template_version": "",
+      "thread_mode": "personal",
+      "turns_at_once": null,
+      "update_subscriptions": [],
+      "verbosity": null,
+      "wake": {
+        "digest_hour": null,
+        "immediate": [
+          "A person's message or request",
+          "An assignment",
+          "A direct question",
+          "A task to work",
+          "An awaited result (a sub-task finished, a worktree ready, an account reconnected)",
+          "An actionable blocker"
+        ],
+        "notice_seconds": "<volatile>",
+        "profile": "doer",
+        "repeat_seconds": "<volatile>",
+        "summary": "News about a task it owns (checks, reviews, a finished request) wakes it at once, on its turn; a routine runs at least 15 min after its last run started, and waits for a warm session as its own settings say. People, assignments, questions, awaited results and blockers wake it at once.",
+        "warm_window": [
+          2700,
+          3300
+        ]
+      }
+    }
+  ],
+  "request": "GET /api/v2/bots",
+  "status": 200
+}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/task_text_keys.py": [
+      {
+        "rule": "disjoint-cast",
+        "startColumn": 12,
+        "endColumn": 66,
+        "lineCount": 1
+      }
+    ]
+  }
+}

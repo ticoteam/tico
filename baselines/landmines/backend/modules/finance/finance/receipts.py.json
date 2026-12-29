@@ -1,0 +1,5 @@
+{
+  "backend/modules/finance/finance/receipts.py": {
+    "no-wide-select-star": 1
+  }
+}

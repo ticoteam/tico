@@ -1,0 +1,158 @@
+{
+  "body": {
+    "actor": "human:ana",
+    "actor_name": "Ana",
+    "actors": {
+      "bot:ops": "ops",
+      "human:ana": "Ana",
+      "keeper": "Tico"
+    },
+    "conversations": [
+      {
+        "archived_at": null,
+        "audience": "personal",
+        "audience_group_id": null,
+        "closed_at": null,
+        "connection_id": "",
+        "created_at": "<time>",
+        "deleted_at": null,
+        "entity_id": null,
+        "id": "<conversation>",
+        "kind": "chat",
+        "last_message_at": "<time>",
+        "last_seq": 10,
+        "last_unread_seq": 10,
+        "owner_id": "human:ana",
+        "owner_name": "Ana",
+        "parent_id": null,
+        "parent_message_id": null,
+        "participant_names": [
+          "Ana",
+          "ops"
+        ],
+        "participants": [
+          "human:ana",
+          "bot:ops"
+        ],
+        "path": "/<conversation>/",
+        "personal_tainted": 0,
+        "pinned_for_everyone_at": null,
+        "retention_days": null,
+        "room_key": "ops",
+        "root_id": "<conversation>",
+        "scope": "personal",
+        "subject": "Chat with ops",
+        "task_id": null,
+        "updated_at": "<time>"
+      },
+      {
+        "archived_at": null,
+        "audience": "task",
+        "audience_group_id": null,
+        "closed_at": null,
+        "connection_id": "",
+        "created_at": "<time>",
+        "deleted_at": null,
+        "entity_id": null,
+        "id": "<id1>",
+        "kind": "task",
+        "last_message_at": "<time>",
+        "last_seq": 7,
+        "last_unread_seq": 7,
+        "owner_id": null,
+        "parent_id": null,
+        "parent_message_id": null,
+        "participant_names": [
+          "Ana",
+          "ops"
+        ],
+        "participants": [
+          "human:ana",
+          "bot:ops"
+        ],
+        "path": "/<id1>/",
+        "personal_tainted": 0,
+        "pinned_for_everyone_at": null,
+        "retention_days": null,
+        "room_key": null,
+        "root_id": "<id1>",
+        "scope": "task",
+        "subject": "Check the vendor list",
+        "task_id": "<open_task>",
+        "updated_at": "<time>"
+      },
+      {
+        "archived_at": null,
+        "audience": "task",
+        "audience_group_id": null,
+        "closed_at": null,
+        "connection_id": "",
+        "created_at": "<time>",
+        "deleted_at": null,
+        "entity_id": null,
+        "id": "<id2>",
+        "kind": "task",
+        "last_message_at": "<time>",
+        "last_seq": 6,
+        "last_unread_seq": 6,
+        "owner_id": null,
+        "parent_id": null,
+        "parent_message_id": null,
+        "participant_names": [
+          "Ana"
+        ],
+        "participants": [
+          "human:ana"
+        ],
+        "path": "/<id2>/",
+        "personal_tainted": 0,
+        "pinned_for_everyone_at": null,
+        "retention_days": null,
+        "room_key": null,
+        "root_id": "<id2>",
+        "scope": "task",
+        "subject": "Draft the launch plan",
+        "task_id": "<task>",
+        "updated_at": "<time>"
+      },
+      {
+        "archived_at": null,
+        "audience": "participants",
+        "audience_group_id": null,
+        "closed_at": null,
+        "connection_id": "",
+        "created_at": "<time>",
+        "deleted_at": null,
+        "entity_id": null,
+        "id": "<id3>",
+        "kind": "notice",
+        "last_message_at": "<time>",
+        "last_seq": 1,
+        "last_unread_seq": 1,
+        "owner_id": null,
+        "parent_id": null,
+        "parent_message_id": null,
+        "participant_names": [
+          "Tico",
+          "Ana"
+        ],
+        "participants": [
+          "keeper",
+          "human:ana"
+        ],
+        "path": "/<id3>/",
+        "personal_tainted": 0,
+        "pinned_for_everyone_at": null,
+        "retention_days": null,
+        "room_key": null,
+        "root_id": "<id3>",
+        "scope": "direct",
+        "subject": "",
+        "task_id": null,
+        "updated_at": "<time>"
+      }
+    ]
+  },
+  "request": "GET /api/v2/conversations",
+  "status": 200
+}

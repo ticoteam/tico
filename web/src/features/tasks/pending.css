@@ -1,0 +1,20 @@
+/* What a pipeline's page has in common with its loading page (Pending.tsx): the head and the board's own place. In the first
+   load with that page, or the loading board is drawn without it and moves when tasks.css lands. */
+
+/* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
+.tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
+:where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick) :is(.pk-crumb-up,.pk-crumb-sep){display:none}
+html[data-layout="cards"] .tasks-page .pk-head{gap:var(--s-1)}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick){flex:1 1 auto}
+html[data-layout="cards"] .tasks-page .pk-crumb>h1:has(.scope-pick){width:100%}
+html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:0;padding-left:0;max-width:100%}
+
+/* a card's text lands on the page title's axis (list.css .board): the board starts a card's padding and outline left
+   of the page margin */
+:where(html:not([data-layout="cards"])) .tasks-page .board{margin-left:calc(var(--page-x) - var(--s-3))}
+
+/* A phone: no sideways board. The stages stack (tasks.css says how each looks). */
+html[data-layout="cards"] .tasks-page .board{margin:0;padding:0 var(--s-4) calc(var(--s-18) + var(--s-6));overflow-x:hidden;scroll-snap-type:none}
+html[data-layout="cards"] .tasks-page .board-in{flex-direction:column;width:auto;min-width:0;gap:0}
+html[data-layout="cards"] .tasks-page .col{width:auto;align-self:stretch;gap:var(--s-2);padding-bottom:var(--s-2)}

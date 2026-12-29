@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w31b_prime_queued_reconnects.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

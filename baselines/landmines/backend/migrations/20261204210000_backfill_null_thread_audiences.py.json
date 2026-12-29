@@ -1,0 +1,5 @@
+{
+  "backend/migrations/20261204210000_backfill_null_thread_audiences.py": {
+    "no-new-db-trigger": 2
+  }
+}

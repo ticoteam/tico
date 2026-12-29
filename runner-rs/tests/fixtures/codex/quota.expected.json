@@ -1,0 +1,42 @@
+[
+ {
+  "kind": "status",
+  "thread_id": "thr_q",
+  "turn_id": "turn_1",
+  "state": "active",
+  "tool_events": true
+ },
+ {
+  "kind": "thread_confirmed",
+  "thread_id": "thr_q",
+  "turn_id": "turn_1",
+  "session_id": "thr_q"
+ },
+ {
+  "kind": "delta",
+  "thread_id": "thr_q",
+  "turn_id": "turn_1",
+  "text": "Checking the storage quota exceeded alert"
+ },
+ {
+  "kind": "turn_failed",
+  "thread_id": "thr_q",
+  "turn_id": "turn_1",
+  "error": "Quota exceeded. Check your plan and billing details.",
+  "limit": true
+ },
+ {
+  "kind": "status",
+  "thread_id": "thr_q",
+  "turn_id": "turn_2",
+  "state": "active",
+  "tool_events": true
+ },
+ {
+  "kind": "turn_failed",
+  "thread_id": "thr_q",
+  "turn_id": "turn_2",
+  "error": "You exceeded your current quota, please check your plan and billing details. (insufficient_quota)",
+  "limit": true
+ }
+]

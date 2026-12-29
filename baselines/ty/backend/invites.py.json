@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/invites.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 80,
+        "endColumn": 92,
+        "lineCount": 1
+      }
+    ]
+  }
+}

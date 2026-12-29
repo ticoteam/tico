@@ -1,0 +1,65 @@
+"""Turns an automation starts (backend/automations.py, backend/automation_actions.py): in the bot's own room, never the
+sender's; an llm step waits for the real turn and goes on with its text; the turn's priced cost is charged to the run,
+so the spend cap counts it; `assistant:<person>` makes the person's Assistant room on first use."""
+
+import json
+
+from backend.tests.helpers.api import assign, claim, get, post, put, ready, runner  # noqa: F401
+from backend.tests.helpers.automation_turns import draft_then_tell, finish
+
+
+def test_an_llm_step_waits_for_the_bots_turn_in_its_own_room_and_goes_on(api):
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    aid = post(api, "automations", draft_then_tell())["id"]
+    run = post(api, f"automations/{aid}/run", {})["run"]
+    assert run["status"] == "waiting"
+    turn = run["steps"][0]["outputs"]["turn"]
+    assert turn["bot"] == "ops" and turn["task"]
+    with api.app.state.store.read() as c:
+        room = c.execute("SELECT room_key, scope FROM conversations WHERE id=?", (turn["session"],)).fetchone()
+        task = c.execute("SELECT owner_id, requester_id FROM tasks WHERE id=?", (turn["task"],)).fetchone()
+    assert room is not None  # a task of its own, with its own room: never a person's chat or another task's session
+    assert task["owner_id"] == "bot:ops"
+    assert task["requester_id"] == "keeper"
+    finish(api, r)
+    done = get(api, f"automations/{aid}/runs")["runs"][0]
+    assert done["status"] == "ok" and [s["status"] for s in done["steps"]] == ["ok", "ok"]
+    assert done["steps"][0]["outputs"]["text"] == "A draft" and done["cost"] > 0
+    assert done["steps"][0]["cost"] == done["cost"]
+    with api.app.state.store.read() as c:
+        told = c.execute(
+            "SELECT body, refs FROM messages WHERE recipient_id='bot:assistant' ORDER BY created_at DESC"
+        ).fetchone()
+    # The answer reaches assistant as quoted data, never as the automation's own words.
+    assert '<data n="1" field="reply.text">\nA draft\n</data n="1">' in told["body"]
+    assert json.loads(told["refs"])["automation_run"] == run["id"]
+
+
+def test_a_turns_cost_counts_toward_the_spend_cap(api):
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    aid = post(api, "automations", draft_then_tell(spend_cap={"per_30m": 0.01}))["id"]
+    post(api, f"automations/{aid}/run", {})
+    finish(api, r)
+    capped = post(api, f"automations/{aid}/run", {})["run"]
+    assert [(s["id"], s["status"]) for s in capped["steps"]] == [("draft", "spend_cap"), ("tell", "ok")]
+    assert claim(api, r) is None  # no turn started
+    assert capped["summary"] == "1 stopped by the spend cap"
+
+
+def test_an_assistant_step_makes_the_persons_assistant_room_on_first_use(api):
+    assert get(api, "humans/ben/assistant") == {"bot": None}
+    flow = {
+        "name": "Brief",
+        "owner": "person:ben",
+        "trigger": {"type": "event", "name": "x.y"},
+        "steps": [{"id": "brief", "type": "llm", "as": "assistant:ben", "prompt": "Brief me", "out": "b"}],
+    }
+    aid = post(api, "automations", flow)["id"]
+    run = post(api, f"automations/{aid}/run", {})["run"]
+    bot = get(api, "humans/ben/assistant")["bot"]
+    assert bot and run["steps"][0]["outputs"]["turn"]["bot"] == bot
+    get(api, "humans/nobody/assistant", expected=404)

@@ -1,0 +1,49 @@
+{
+  "version": 0,
+  "files": {
+    "backend/decide_readout.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 12,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 13,
+        "endColumn": 39,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 16,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 24,
+        "endColumn": 55,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 26,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 30,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 30,
+        "endColumn": 61,
+        "lineCount": 1
+      }
+    ]
+  }
+}

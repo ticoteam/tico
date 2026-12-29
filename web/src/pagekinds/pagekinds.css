@@ -1,0 +1,339 @@
+/* The nine page kinds. Mock class names stay so parts.css draws them; this file holds what the mocks kept in their own
+   batch CSS (board, figures, settings split, centered card) and the choices that end the mocks' disagreements
+   (page-types.js DRIFT). A phone is `html[data-layout="cards"]`, set by the frame. */
+
+:root{
+  --head-h:var(--bar);                      /* one head height on every page (DRIFT: 56, 60 and 64 heads) */
+  --row-2:calc(var(--row) + var(--s-5));    /* a row with a second line; one-line rows keep --row */
+}
+
+.pk{container:page / inline-size}
+
+/* ---------- head: one height; the title holds only the name (where it sits is the frame's trail) ---------- */
+.pk .pk-head{height:var(--head-h)}
+.pk-title{min-width:0;display:flex;flex-direction:column;justify-content:center}
+/* the Calendar's own head has no title this narrow (calls.css): none while it loads */
+@container page (width <= 480px){
+  .pk-days .pk-title{visibility:hidden}
+}
+.pk-title h1{min-width:0;line-height:1.2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* the one-line crumb head: every part one size, the page brighter than the step above it */
+.pk-crumb{min-width:0;display:flex;align-items:center;gap:var(--s-1h);font-size:var(--t-md);font-weight:var(--w-strong);line-height:var(--lh-tight);white-space:nowrap}
+.pk-crumb>h1{min-width:0;overflow:hidden;text-overflow:ellipsis;font:inherit;letter-spacing:var(--track-text);color:var(--ink)}
+.pk-crumb-up{flex:0 1 auto;min-width:var(--s-4);overflow:hidden;text-overflow:ellipsis;color:var(--muted);text-decoration:none;border-radius:var(--r-chip)}
+.pk-crumb-up:hover{color:var(--ink)}
+.pk-crumb-sep{flex:none;color:var(--faint)}
+/* the frame's own trail names the steps above */
+.has-trail .pk-crumb :is(.pk-crumb-up,.pk-crumb-sep){display:none}
+.pk-acts{display:contents}
+/* the head's search gives way first: it takes only the room the head has left (up to its own 208, parts.css .search),
+   down to its magnifier in a control-sized well, so the title loses no letter until the search is an icon. Its
+   placeholder goes once it no longer fits (the query reads the well inside its padding). */
+.pk-head .search{container:head-search / inline-size;flex:1000 1 0;min-width:var(--ctl);max-width:208px;overflow:hidden}
+.pk-head .search>.ico{translate:clamp(calc(var(--s-0) * -1), (100cqw - 36px) / 2, 0px) 0}
+/* in use, it is the search's turn: it wants its whole width and the title gives way first, then the search */
+.pk-head .search:is(:focus-within,.has-words){flex:0 1 auto}
+.pk-head:has(.search:is(:focus-within,.has-words)) .pk-title{flex-shrink:1000}
+@container head-search (width < 72px){
+  .pk-head .search input::placeholder{color:transparent}
+}
+/* a picker after the title (Tasks' pipeline) gives way next: the room goes to it before the search, and it shortens to
+   a few letters before the title loses one (the menu shows the pipeline too) */
+.pk-head .scope-pick{flex:1000000 1 0;min-width:calc(var(--ctl) * 2);max-width:max-content}
+.pk-head .scope-pick>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk .pk-back{display:none}
+
+/* ---------- tabs: one underlined row right under the head, never pills, at the page margin ---------- */
+.pk .page-tabs{flex:none;padding:0 var(--page-x);box-shadow:inset 0 -1px 0 var(--line)}
+.pk .pk-head+.page-tabs{margin-top:calc(var(--s-2) * -1)}
+.pk>.sr-only+.page-tabs{padding-top:var(--s-1)}
+/* the space over the first line scrolls away with it: as padding it stayed, and rows showed over a stuck section head */
+.pk>.sr-only+.pk-body::before{content:"";display:block;flex:none;height:var(--s-2)}
+/* desktop: tabs that fit stay open and overflowing tabs move under More at the row's end (matching SectionStrip) */
+:where(html:not([data-layout="cards"])) .pk .page-tabs .docs{position:relative;overflow:hidden}
+.pk .page-tabs .doc-tab.is-over,.pk-tabs-more.is-over{position:absolute;top:0;visibility:hidden;pointer-events:none}
+.pk-tabs-more{margin-left:auto;display:flex;flex:none}
+.pk .page-tabs .doc-tab.is-more{display:inline-flex;align-items:center;gap:var(--s-1);border:0;background:none;font:inherit;cursor:pointer}
+.pk .page-tabs .doc-tab.is-more>.ico{width:14px;height:14px}
+.pk .page-tabs .doc-tab.is-more[data-popup-open]{color:var(--ink)}
+/* phone: row scrolls sideways and fades where it runs off */
+html[data-layout="cards"] .pk .page-tabs:not(.has-after) .docs{margin-right:calc(var(--page-x) * -1);padding-right:calc(var(--s-6) + var(--s-1))}
+/* the controls at the row's end (`tabsAfter`), as the mock's .tv-tabs keeps them */
+.pk .page-tabs.has-after{display:flex;align-items:center;gap:var(--s-2)}
+.pk .page-tabs.has-after .docs{flex:1}
+
+/* ---------- the filter row (pages/1-tasks/list.css) ---------- */
+.filter-row{flex:none;display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));height:36px;padding:0 var(--s-3) var(--s-2) var(--page-x);overflow-x:auto;scrollbar-width:none}
+.filter-row .scope{flex:none}
+/* the sheet starts with it where the title is in the strip above */
+.pk>.sr-only+.filter-row{height:calc(36px + var(--s-3));padding-top:var(--s-3)}
+.chip-clear{height:24px;flex:none;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:none;color:var(--muted);font-size:var(--t-xs);white-space:nowrap}
+.chip-clear:hover{background:var(--hover);color:var(--ink)}
+
+/* ---------- body: rows hang their marks in the margin, so titles land on --page-x ---------- */
+.pk-body{padding:0 var(--s-3) var(--s-5) calc(var(--page-x) - var(--s-8))}
+/* an empty state stands in the middle of its page */
+.pk-body:is(.is-empty,:has(>.empty)){display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
+/* What stands under a Section's name starts where the name does, on --page-x. The mock puts the body on the page margin
+   less 12 and each block 12 in (finance.css .fin-body, .sec-head, .table cells, .chart-sec, .hbars). Here the body has
+   no left padding, since rows hang their marks in the margin, so a table's first column and a chart block take the
+   whole margin. A mark column (.t-mark) keeps hanging in it; a table inside written text (.md-table) keeps its own edge.
+   The phone keeps the mock's phone edges. */
+:where(html:not([data-layout="cards"])) :is(.pk-body>.table,.pk-sec .table:not(.md-table *)) :is(th,td):first-child:not(.t-mark){padding-left:var(--page-x)}
+:where(html:not([data-layout="cards"])) .pk-body .pk-sec :is(.chart-sec,.hbars){padding-left:var(--page-x)}
+.pk-loading{flex:1;min-height:0;display:flex;flex-direction:column}
+
+/* ---------- a side panel with no shell place: over the page's right side; a raised card on a phone ---------- */
+.pk-panel{position:absolute;top:0;right:0;bottom:0;width:var(--chat-w);z-index:var(--z-pop);display:flex}
+.pk-panel>.pane{flex:1;box-shadow:var(--lift-3)}
+.pk-panel-host{display:contents}
+
+/* ---------- figures: one strip across the width, a rule between (pages/3-company/finance.css) ---------- */
+.pk .widgets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:var(--s-4) calc(var(--page-x) - var(--s-3)) var(--s-4) var(--page-x)}
+/* every tile draws its three lines from the top, whatever is missing (an empty line keeps its height), so the words
+   share baselines across the strip; the sparkline keeps to the bottom right and never moves them */
+.widget{container:figure / inline-size;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--s-2);padding:0 var(--s-4);border-left:1px solid var(--line)}
+/* a tile too narrow for its words and its line (a page beside an open thread) keeps the words */
+@container figure (max-width:170px){
+  .widget .spark{display:none}
+}
+.widget:first-child{padding-left:0;border-left:0}
+button.widget{border-width:0 0 0 1px;border-style:solid;border-color:var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:0}
+button.widget:first-child{border-left:0}
+button.widget:hover .widget-title{color:var(--ink)}
+button.widget:focus-visible{outline-offset:var(--focus-gap-in)}
+.widget:last-child{padding-right:0}
+.widget-main{display:grid;gap:calc(var(--s-0) + 1px);min-width:0}
+.widget-title{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.widget b{font-family:var(--font-display);font-size:var(--t-lg);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-title);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.widget-sub{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.widget>:not(.widget-main){align-self:flex-end}
+.widget b:empty::before,.widget-title:empty::before,.widget-sub:empty::before{content:"\a0"}
+.pk-sk-fig{gap:var(--s-2)}
+/* two by two only in a narrow column and on a phone (DRIFT: the 2x2 grid on wide pages) */
+@container page (max-width:480px){
+  .pk .widgets{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:var(--s-4)}
+  .widget{padding:0 var(--s-3)}
+  .widget:nth-child(odd){padding-left:0;border-left:0}
+  .widget:nth-child(even){padding-right:0}
+  .widget .spark{width:52px}
+  .pk-widgets{grid-template-columns:minmax(0,1fr)}
+}
+
+/* ---------- board (pages/1-tasks/list.css): every stage a column; a card is the only raised thing ---------- */
+.card{--surface:var(--raised);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-2);padding:calc(var(--s-2) + var(--s-0));border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-ctl);transition:background var(--dur-fast) var(--ease)}
+.card:hover,.card.is-hover{background:var(--raised-hover)}
+.card-title{line-height:1.35;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.card-foot{display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--s-1) + var(--s-0))}
+.card-marks{flex:0 1 auto;max-width:100%;min-height:var(--av-sm);display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) calc(var(--s-1) + var(--s-0))}
+.card-end{flex:none;display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));margin-left:auto}
+.pk .board-wrap{position:relative;display:flex;overflow:hidden}
+/* no snap on a desktop board: a snap pulls a short scroll by hand back to the column it left (the phone's deck snaps, below) */
+.board{flex:1;min-width:0;margin:0 var(--s-3) 0 var(--page-x);overflow:auto;scrollbar-width:none}
+.board-in{display:flex;align-items:stretch;gap:calc(var(--s-2) + var(--s-0));width:max-content;min-width:100%;min-height:100%;padding:0 var(--s-0) calc(var(--s-6) + var(--s-1))}
+.col{flex:none;width:var(--col-w,148px);scroll-snap-align:start;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-1) + var(--s-0));align-content:start}
+.col-cards{display:contents}
+.col-head{height:40px;display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));padding:0 var(--s-0) 0 calc(var(--s-2) + var(--s-0));position:sticky;top:0;z-index:var(--z-stick);background:var(--surface)}
+.col-head .sec-fold{height:auto;min-height:28px;gap:calc(var(--s-1) + 1px)}
+.col-head .sec-fold>span:first-child{display:block;white-space:normal}
+.col-gap{flex:1}
+.col:not(.is-fold) .col-head .col-flow{gap:var(--s-1)}
+.col-flow{display:inline-flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));flex:none;color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
+.col-more{height:var(--ctl-sm);display:flex;align-items:center;padding:0 var(--s-3);border-radius:var(--r-row);color:var(--muted);font-size:var(--t-sm)}
+.col-more:hover{background:var(--hover);color:var(--ink)}
+.col.is-fold{width:40px;align-self:stretch;display:block;border-radius:var(--r-ctl);background:var(--well)}
+.col.is-fold .col-head{height:auto;margin:0;padding:calc(var(--s-1) + var(--s-0)) 0 var(--s-3);flex-direction:column;gap:calc(var(--s-2) + var(--s-0));background:none}
+.col.is-fold .sec-name{writing-mode:vertical-rl}
+.col.is-fold .sec-fold{width:28px;height:auto;margin:0;padding:var(--s-2) 0;gap:var(--s-2)}
+.col.is-fold .sec-fold>span:first-child{white-space:nowrap}
+.col.is-fold .sec-fold:hover{background:var(--well-2)}
+.col.is-fold .stage-n{writing-mode:horizontal-tb}
+.col.is-fold .col-flow{flex-direction:column;gap:var(--s-1)}
+.board.is-loading .board-in{width:auto}
+.board.is-loading .col{flex:1 1 0;width:auto;min-width:0}
+/* as wide as BoardFit draws a column: what does not fit is past the edge */
+html:not([data-layout="cards"]) .board.is-loading .col{min-width:224px;max-width:400px}
+.card.is-skeleton{gap:calc(var(--s-2) + 1px);padding:calc(var(--s-3) + var(--s-0)) var(--s-3) calc(var(--s-2) + var(--s-0))}
+
+/* ---------- list and item (parts.css .page-thread): states and a skeleton in the list column ---------- */
+.tl .pk-loading .tl-list{overflow:hidden}
+/* a title renamed in place (an item head's, a page head's): the same line, as a field */
+.conv-head :is(h1,h2).is-editable,.pk-title h1.is-editable{cursor:text}
+.pk-title .ih-title{width:100%}
+.conv-head .ih-title,.pk-title .ih-title{flex:1;min-width:0;height:var(--ctl);margin:0;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-family:inherit;font-size:inherit;font-weight:inherit;box-shadow:inset 0 0 0 1.5px var(--focus)}
+
+/* ---------- record: facts with a side column at 30%; figures and sections under them ---------- */
+.pk-rec{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"facts" "figs" "secs"}
+.pk-rec.has-side{grid-template-columns:minmax(0,1fr) 30%;grid-template-areas:"facts side" "figs side" "secs side";column-gap:var(--s-6)}
+.pk-rec-facts{grid-area:facts;padding:var(--s-2) 0 var(--s-4) var(--page-x)}
+.pk-rec-side{grid-area:side;align-self:start;padding:var(--s-2) 0 var(--s-4)}
+.pk-rec-figs{grid-area:figs}
+.pk-rec-secs{grid-area:secs}
+.pk-rec.is-panel .pk-rec-facts{padding-left:0}
+.pk-sk-facts{display:grid;gap:var(--s-3)}
+.pk-sk-fact{display:grid;grid-template-columns:1fr 2fr;gap:var(--s-4)}
+
+/* ---------- document: one head, tabs right under it, reading text at the measure; outline at the right ---------- */
+.pk-doc{flex:1;min-height:0;display:flex}
+.pk-doc>.pk-body{flex:1;min-width:0}
+.pk .read-body{padding:var(--s-4) var(--page-x) var(--s-10)}
+.read{max-width:var(--measure)}
+.read h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-title);margin:calc(var(--s-6) + var(--s-1)) 0 var(--s-2)}
+.read h3{font-family:var(--font-text);font-size:var(--t-base);font-weight:var(--w-title);color:var(--ink);margin:var(--s-5) 0 var(--s-1)}
+.read p,.read li{font-size:var(--t-base);line-height:var(--lh-read);color:var(--ink-2);text-wrap:pretty}
+.read p+p{margin-top:var(--s-2h)}
+.read ul,.read ol{margin:var(--s-2) 0 0;padding-left:var(--s-5);display:grid;gap:var(--s-1)}
+.read li::marker{color:var(--muted)}
+.read ul+p,.read ol+p,.read blockquote+p{margin-top:var(--s-3)}
+.read blockquote{margin:var(--s-3h) 0 0;padding:var(--s-0) 0 var(--s-0) var(--s-3h);border-left:2px solid var(--line-strong)}
+.read blockquote p{color:var(--ink)}
+/* a brief, an instruction and an agent's questions too: written text outside a page or a chat */
+:is(.read,.inst,.dream-text,.dream-q,.tv-brief-text) :not(pre)>code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
+.read>:first-child{margin-top:0}
+.pk .pk-doc-body.is-framed{display:flex;padding:0;-webkit-mask-image:none;mask-image:none}
+.pk-doc-side{width:24%;flex:none;min-height:0;overflow:auto;scrollbar-width:none;padding:var(--s-4) var(--s-5) var(--s-10);border-left:1px solid var(--line)}
+.pk-doc-side.is-facts{min-width:256px} /* a day and its time beside their label, never cut to a letter */
+.pk-foot{flex:none;display:flex;justify-content:flex-end;align-items:center;gap:var(--s-2);padding:var(--s-3) var(--s-3) var(--s-3) var(--page-x);box-shadow:inset 0 1px 0 var(--line)}
+.pk-sk-read{display:grid;gap:var(--s-3)}
+.pk-sk-gap{height:var(--s-2)}
+
+/* ---------- dashboard: figures, one wide chart, sections two to a row ---------- */
+.pk-chart{padding:0 calc(var(--page-x) - var(--s-3)) var(--s-4) var(--page-x)}
+.pk-sk-chart{height:160px;margin:0 calc(var(--page-x) - var(--s-3)) var(--s-4) var(--page-x);padding:0;border-radius:var(--r-card);background:var(--well)}
+.pk-widgets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-6);align-items:start}
+
+/* ---------- settings (pages/8-settings/settings.css): the section list, the open section ---------- */
+.split{flex:1;min-height:0;display:grid;grid-template-columns:160px minmax(0,1fr);box-shadow:inset 0 1px 0 var(--line)}
+.split>*{min-height:0;overflow:auto;scrollbar-width:none}
+.set-nav{padding:calc(var(--s-2) + var(--s-0)) var(--s-2) calc(var(--s-6) + var(--s-1)) var(--s-3);border-right:1px solid var(--line)}
+.set-link{height:30px;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-2);padding:0 var(--s-2);color:var(--ink-2)}
+.set-link[aria-current="page"]{color:var(--ink);font-weight:var(--w-strong)}
+.set-body{padding:calc(var(--s-1) + var(--s-0)) var(--s-2) calc(var(--s-6) + var(--s-1))}
+.pk-set-foot{margin-top:var(--s-6);padding-top:var(--s-4);box-shadow:inset 0 1px 0 var(--line)}
+
+/* ---------- calendar: the grid fills the body; an agenda waits for the phone ---------- */
+.pk-cal{display:flex;flex-direction:column}
+.pk-cal-grid{flex:1;min-height:0;display:flex;flex-direction:column}
+.pk-cal-agenda{display:none}
+.pk-sk-cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--s-2);padding:var(--s-4) 0 0 var(--s-8)}
+.pk-sk-day{display:grid;gap:var(--s-2);align-content:start}
+.pk-sk-event{height:var(--s-10);border-radius:var(--r-chip)}
+
+/* ---------- centered card (pages/15-start/start.css) ---------- */
+.q{height:100dvh;padding:var(--gap-pane);display:flex;flex-direction:column}
+.q-sheet{--surface:var(--sheet-mid);flex:1;box-shadow:var(--lift-1);align-items:center}
+.q-col{width:344px;max-width:calc(100% - 48px);margin-top:calc(clamp(var(--s-18) + var(--s-6),23.5vh,212px));display:flex;flex-direction:column;align-items:center;text-align:center}
+.q-col.is-wide{width:620px}
+.q-dot{height:112px;margin-bottom:calc(var(--s-8) + var(--s-0))}
+.q-col h1{white-space:normal;text-wrap:balance;line-height:var(--lh-title)}
+/* Inline with the title's first line, so a wrapped title keeps its icon beside it rather than off to the left. */
+.q-col h1.is-fault .ico{display:inline-block;vertical-align:-0.1em;margin-right:calc(var(--s-2) + var(--s-0));width:22px;height:22px;stroke-width:2}
+.q-sub{margin-top:var(--s-2);color:var(--muted);line-height:var(--lh-read);text-wrap:pretty}
+.q-sub b{color:var(--ink);font-weight:var(--w-strong)}
+.q-row{width:100%;margin-top:calc(var(--s-5) + var(--s-0));display:flex;justify-content:center;gap:var(--s-2)}
+.q-row .btn{height:var(--ctl-lg);padding:0 var(--s-4)}
+.q-foot{position:absolute;left:0;right:0;bottom:20px;text-align:center;font-size:var(--t-sm);color:var(--muted)}
+.q-foot a:hover{color:var(--ink)}
+
+/* ---------- the dev gallery's grey blocks ---------- */
+.pk-gallery{display:grid;gap:var(--s-6);padding:var(--s-6);background:var(--desk, var(--surface))}
+.pk-gallery h2{font-size:var(--t-md);font-weight:var(--w-strong)}
+.pk-gallery-frame{height:520px;display:flex;position:relative}
+.pk-gallery-frame>.pane,.pk-gallery-frame>.q{flex:1;height:auto}
+.pk-ph{display:block;height:var(--h, var(--row));margin:var(--s-1) var(--s-3) var(--s-1) var(--s-8);border-radius:var(--r-row);background:var(--well)}
+
+/* ---------- phone: each kind collapses to the back card (page-types.html, per type) ---------- */
+/* Edges (phone/phone.css; parts.css and finance.css at 760): the head 16 in, the notch above it; the body 8 in and a
+   row's own 8, so words stand 16 from both edges. Inside the body --page-x is what is left of the 16, so a section name,
+   a figure or a table's first column set on --page-x lands on the same 16. Body rules keep a class's weight, so a
+   page's own body class (.dt, .lr-sec) still wins. The notch: every kind's head pads by --page-top, set here only. */
+html[data-layout="cards"]{--page-top:env(safe-area-inset-top,0px)}
+html[data-layout="cards"] .pk{--page-x:var(--s-4)}
+html[data-layout="cards"] .pk-head,
+html[data-layout="cards"] .pk-split .conv>.conv-head{height:calc(var(--head-h) + var(--page-top));padding-top:var(--page-top)}
+html[data-layout="cards"] .pk-head{padding-right:var(--page-x);padding-left:var(--page-x)}
+/* a filled button at the end keeps the gutter; an icon button there lets its own padding hang into it, so its glyph
+   lines up with the page's words. Last but for what its open menu puts beside it (hidden focus stops), or the whole head
+   would shift as the menu opens */
+:where(html[data-layout="cards"]) :is(.pk-head,.pk-head>.pk-acts:last-child)>.ib:not(:has(~:not([aria-hidden],[aria-owns]))){margin-right:calc(var(--s-1) - var(--page-x))}
+:where(html[data-layout="cards"]) .pk-body{--page-x:var(--s-2);padding-right:var(--s-2);padding-left:var(--s-2)}
+:where(html[data-layout="cards"] .pk-body) .stage-head{padding-left:var(--page-x)}
+:where(html[data-layout="cards"]) :is(.pk-body>.table,.pk-sec .table:not(.md-table *)) :is(th,td):first-child:not(.t-mark){padding-left:var(--page-x)}
+:where(html[data-layout="cards"]) :is(.pk-body>.table,.pk-sec .table:not(.md-table *)) :is(th,td):last-child{padding-right:var(--page-x)}
+html[data-layout="cards"] .pk .read-body{padding-right:var(--s-4);padding-left:var(--s-4)}
+:where(html[data-layout="cards"]) .filter-row{padding:0 var(--s-2) var(--s-2) var(--page-x)}
+html[data-layout="cards"] .pk .pk-back{display:inline-grid;margin:0 calc(var(--s-0) * -1) 0 calc(var(--s-3) * -1)}
+html[data-layout="cards"] .pk .pk-close{display:none}
+html[data-layout="cards"] .pk-acts>:not([data-phone]):not(.btn-fill){display:none}
+/* the head's search, on its own line under the head (Page draws it here only on a phone); edges as the body's rows */
+html[data-layout="cards"] .pk-find{flex:none;padding:var(--s-1h) var(--s-2) 0}
+html[data-layout="cards"] .pk-find .search{width:100%}
+html[data-layout="cards"] .pk .page-tabs{margin-top:0;padding:0 0 0 var(--s-4)}
+html[data-layout="cards"] .pk .page-tabs .docs{margin-right:0;padding-right:calc(var(--s-6) + var(--s-1));
+  /* stylelint-disable-next-line color-no-hex -- mask */
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent);
+  /* stylelint-disable-next-line color-no-hex -- mask */
+  mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent)}
+/* scrolled, the left edge fades too (company.css, phone) */
+html[data-layout="cards"] .pk .page-tabs .docs.is-scrolled{
+  /* stylelint-disable-next-line color-no-hex -- mask */
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 calc(var(--s-6) + var(--s-1)),#000 calc(100% - 32px),transparent);
+  /* stylelint-disable-next-line color-no-hex -- mask */
+  mask-image:linear-gradient(90deg,transparent,#000 calc(var(--s-6) + var(--s-1)),#000 calc(100% - 32px),transparent)}
+html[data-layout="cards"] .pk .page-tabs .doc-tab{min-width:44px;justify-content:center}
+html[data-layout="cards"] .pk-list .filter-row{display:none}
+html[data-layout="cards"] .pk-panel{left:0;width:auto;z-index:var(--z-overlay)}
+html[data-layout="cards"] .pk-panel>.side{display:flex}
+/* the foot's fade would cut a panel drawn inside the body (a computer's) to the body, its head with it */
+html[data-layout="cards"] .set-body:has(.pk-panel){-webkit-mask-image:none;mask-image:none}
+/* a side panel on a phone is a page pushed over the page (layout.md 8): SidePanel's back arrow stands for the x; the
+   head clears the status bar, rows are a finger tall, and the end (the foot, or the body when there is none) keeps a
+   little room */
+:where(html[data-layout="cards"]){
+  .pnl>.side-head{height:calc(var(--head-h) + var(--page-top));padding-top:var(--page-top);padding-left:var(--page-x)}
+  /* a panel with its own way back (a sub-panel back to its parent) keeps that one */
+  .pnl .rail-sec>:is(a,button){min-height:var(--row);align-content:center}
+  .pnl>.pnl-foot{padding-bottom:var(--s-3)}
+  .pnl>.rail-body:last-child{padding-bottom:var(--s-5)}
+}
+html[data-layout="cards"] .pk .widgets{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:var(--s-4);padding:0 var(--s-2) var(--s-4) var(--page-x)}
+html[data-layout="cards"] .widget{padding:0 var(--s-3)}
+html[data-layout="cards"] .widget:nth-child(odd){padding-left:0;border-left:0}
+html[data-layout="cards"] .widget:nth-child(even){padding-right:0}
+html[data-layout="cards"] .widget .spark{width:52px}
+/* board: one stage per swipe, the next one showing */
+html[data-layout="cards"] .board{margin:0;padding:0 var(--s-10) calc(var(--s-18) + var(--s-6)) var(--s-4);scroll-padding-left:var(--s-4);scroll-snap-type:x mandatory}
+html[data-layout="cards"] .board-in{gap:calc(var(--s-2) + var(--s-0))}
+html[data-layout="cards"] .col{width:296px;gap:var(--s-2)}
+html[data-layout="cards"] .col.is-fold{width:40px}
+html[data-layout="cards"] .card{padding:var(--s-3)}
+/* list and item: the list until a row opens, then the item alone */
+html[data-layout="cards"] .pk-split.is-list .tl{display:flex;flex:1;width:auto;border-right:0}
+html[data-layout="cards"] .pk-split.is-list .conv{display:none}
+/* record: one column, side facts fold in under the facts */
+html[data-layout="cards"] .pk-rec.has-side{grid-template-columns:minmax(0,1fr);grid-template-areas:"facts" "side" "figs" "secs"}
+html[data-layout="cards"] .pk-rec-side{padding:0 var(--page-x) var(--s-4)}
+html[data-layout="cards"] .pk-body .pk-rec-facts{padding-right:var(--page-x)}
+/* document: one column; the outline becomes the head's jump menu, facts follow the body in its scroll (a framed
+   body's preview keeps the room above them) */
+html[data-layout="cards"] .pk-doc-side{display:none}
+html[data-layout="cards"] .pk-body>.pk-doc-side{display:block;width:auto;min-height:auto;overflow:visible;padding:0 0 var(--s-4);border-left:0}
+html[data-layout="cards"] .pk .pk-doc-body.is-framed:has(>.pk-doc-side){flex-direction:column}
+html[data-layout="cards"] .pk-doc-body.is-framed>.pk-doc-side{flex:none;max-height:45%;overflow:auto}
+html[data-layout="cards"] .pk-foot{padding:var(--s-2) var(--s-3) var(--s-3) var(--page-x)}
+/* dashboard: widgets stack; the chart keeps the 16 on its right too (phone.css .chart) */
+html[data-layout="cards"] .pk-widgets{grid-template-columns:minmax(0,1fr)}
+html[data-layout="cards"] .pk-chart{padding-right:var(--page-x)}
+html[data-layout="cards"] .pk-sk-chart{margin-right:var(--page-x)}
+/* settings: the section list, then a section alone */
+html[data-layout="cards"] .split{grid-template-columns:minmax(0,1fr);box-shadow:none}
+html[data-layout="cards"] .set-nav{padding-left:var(--s-2);border-right:0}
+html[data-layout="cards"] .set-link{height:44px}
+/* the list alone: no section is open yet */
+html[data-layout="cards"] .pk-settings.is-list .set-nav .set-link[aria-current="page"]{background:none;color:var(--ink-2);font-weight:inherit}
+html[data-layout="cards"] .pk-settings.is-open .set-body{padding-top:var(--s-3)}
+html[data-layout="cards"] .pk-settings.is-list .set-body,
+html[data-layout="cards"] .pk-settings.is-open .set-nav{display:none}
+/* calendar: Week and Month swap to the agenda */
+html[data-layout="cards"] .pk-cal.has-agenda .pk-cal-grid{display:none}
+html[data-layout="cards"] .pk-cal.has-agenda .pk-cal-agenda{display:block}

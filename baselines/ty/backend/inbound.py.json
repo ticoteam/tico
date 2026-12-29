@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/inbound.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 56,
+        "endColumn": 73,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 19,
+        "endColumn": 75,
+        "lineCount": 1
+      }
+    ]
+  }
+}

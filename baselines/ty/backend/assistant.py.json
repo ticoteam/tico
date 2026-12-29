@@ -1,0 +1,31 @@
+{
+  "version": 0,
+  "files": {
+    "backend/assistant.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 30,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 39,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 36,
+        "endColumn": 94,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 43,
+        "endColumn": 80,
+        "lineCount": 1
+      }
+    ]
+  }
+}

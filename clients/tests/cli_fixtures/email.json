@@ -1,0 +1,1303 @@
+[
+ {
+  "argv": [
+   "email",
+   "policy"
+  ],
+  "tools": [
+   [
+    "tico_email_policy",
+    {
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "email/sending-policy",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "policy",
+   "--mailbox",
+   "ops@acme.test",
+   "--bot",
+   "ana",
+   "--settings",
+   "{\"mode\": \"ask_first\"}"
+  ],
+  "tools": [
+   [
+    "tico_email_policy",
+    {
+     "bot": "ana",
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "settings": {
+      "mode": "ask_first"
+     }
+    }
+   ]
+  ],
+  "http": [
+   [
+    "PUT",
+    "bots/ana/email-sending-policy",
+    {
+     "mode": "ask_first"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "sends",
+   "--mailbox",
+   "ops@acme.test"
+  ],
+  "tools": [
+   [
+    "tico_email_sends",
+    {
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "pending": false
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "email/sends?mailbox=ops%40acme.test&pending=False",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "sends",
+   "--mailbox",
+   "ops@acme.test",
+   "--pending",
+   "--cursor",
+   "cursor-1",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_sends",
+    {
+     "cursor": "cursor-1",
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "pending": true
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "email/sends?mailbox=ops%40acme.test&pending=True&cursor=cursor-1&limit=5",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "cancel",
+   "id-1"
+  ],
+  "tools": [
+   [
+    "tico_email_cancel",
+    {
+     "id": "id-1",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "email/sends/id-1/cancel",
+    {}
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "mailboxes"
+  ],
+  "tools": [
+   [
+    "tico_email_mailboxes",
+    {
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/mailboxes",
+    null
+   ]
+  ],
+  "stdout": "# Email mailboxes\n\n- ops@acme.test: may nothing; connection none\n- billing@acme.test: may nothing; connection none\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "inbox",
+   "ops@acme.test"
+  ],
+  "tools": [
+   [
+    "tico_email_inbox",
+    {
+     "limit": 50,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "q": ""
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/messages?mailbox=ops%40acme.test&label=INBOX&q=&limit=50",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\n## Statement\nMailbox: ops@acme.test\nMessage: m1 · Thread: t1\nFrom: Bank <bank@example.com>\nTo: ops@acme.test\nDate: 2026-11-01\nLabels: INBOX\n\nYour statement\n\nNext cursor: c2\n\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "inbox",
+   "ops@acme.test",
+   "--limit",
+   "5",
+   "--cursor",
+   "cursor-1",
+   "--q",
+   "from:bank"
+  ],
+  "tools": [
+   [
+    "tico_email_inbox",
+    {
+     "cursor": "cursor-1",
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "q": "from:bank"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/messages?mailbox=ops%40acme.test&label=INBOX&q=from%3Abank&limit=5&cursor=cursor-1",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\n## Statement\nMailbox: ops@acme.test\nMessage: m1 · Thread: t1\nFrom: Bank <bank@example.com>\nTo: ops@acme.test\nDate: 2026-11-01\nLabels: INBOX\n\nYour statement\n\nNext cursor: c2\n\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "search",
+   "ops@acme.test",
+   "from:bank"
+  ],
+  "tools": [
+   [
+    "tico_email_search",
+    {
+     "limit": 50,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "q": "from:bank"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/messages?mailbox=ops%40acme.test&q=from%3Abank&limit=50",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\n## Statement\nMailbox: ops@acme.test\nMessage: m1 · Thread: t1\nFrom: Bank <bank@example.com>\nTo: ops@acme.test\nDate: 2026-11-01\nLabels: INBOX\n\nYour statement\n\nNext cursor: c2\n\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "search",
+   "ops@acme.test",
+   "--limit",
+   "5",
+   "--cursor",
+   "cursor-1",
+   "from:bank"
+  ],
+  "tools": [
+   [
+    "tico_email_search",
+    {
+     "cursor": "cursor-1",
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "q": "from:bank"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/messages?mailbox=ops%40acme.test&q=from%3Abank&limit=5&cursor=cursor-1",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\n## Statement\nMailbox: ops@acme.test\nMessage: m1 · Thread: t1\nFrom: Bank <bank@example.com>\nTo: ops@acme.test\nDate: 2026-11-01\nLabels: INBOX\n\nYour statement\n\nNext cursor: c2\n\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "thread",
+   "ops@acme.test",
+   "id-1"
+  ],
+  "tools": [
+   [
+    "tico_email_thread",
+    {
+     "id": "id-1",
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/threads/id-1?mailbox=ops%40acme.test",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\n## Statement\nMailbox: ops@acme.test\nMessage: m1 · Thread: t1\nFrom: Bank <bank@example.com>\nTo: ops@acme.test\nDate: 2026-11-01\nLabels: INBOX\n\nYour statement is ready.\n\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "message",
+   "ops@acme.test",
+   "id-1"
+  ],
+  "tools": [
+   [
+    "tico_email_message",
+    {
+     "id": "id-1",
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/messages/id-1?mailbox=ops%40acme.test",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\n## Statement\nMailbox: ops@acme.test\nMessage: m1 · Thread: t1\nFrom: Bank <bank@example.com>\nTo: ops@acme.test\nDate: 2026-11-01\nLabels: INBOX\n\nYour statement is ready.\n\nAttachment: statement.pdf (application/pdf, 2048 bytes)\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "message",
+   "ops@acme.test",
+   "id-1",
+   "--json"
+  ],
+  "tools": [
+   [
+    "tico_email_message",
+    {
+     "id": "id-1",
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/messages/id-1?mailbox=ops%40acme.test",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"mailbox\": \"ops@acme.test\",\n  \"msg_id\": \"m1\",\n  \"thread_id\": \"t1\",\n  \"subject\": \"Statement\",\n  \"from_header\": \"Bank <bank@example.com>\",\n  \"to\": [\n    \"ops@acme.test\"\n  ],\n  \"date\": \"2026-11-01\",\n  \"labels\": [\n    \"INBOX\"\n  ],\n  \"snippet\": \"Your statement\",\n  \"body\": \"Your statement is ready.\",\n  \"attachments\": [\n    {\n      \"name\": \"statement.pdf\",\n      \"type\": \"application/pdf\",\n      \"size\": 2048\n    }\n  ]\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "archive",
+   "ops@acme.test"
+  ],
+  "tools": [
+   [
+    "tico_email_archive",
+    {
+     "ids": [],
+     "limit": 100,
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "limit": 100,
+     "action": "archive"
+    }
+   ]
+  ],
+  "stdout": "Archived 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "archive",
+   "ops@acme.test",
+   "ids-1",
+   "ids-1b",
+   "--query",
+   "older_than:30d",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_archive",
+    {
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "older_than:30d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "older_than:30d",
+     "limit": 5,
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "action": "archive"
+    }
+   ]
+  ],
+  "stdout": "Archived 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "unarchive",
+   "ops@acme.test",
+   "ids-1",
+   "ids-1b",
+   "--query",
+   "older_than:30d",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_unarchive",
+    {
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "older_than:30d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "older_than:30d",
+     "limit": 5,
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "action": "unarchive"
+    }
+   ]
+  ],
+  "stdout": "Unarchived 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "mark-read",
+   "ops@acme.test",
+   "ids-1",
+   "ids-1b",
+   "--query",
+   "older_than:30d",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_mark_read",
+    {
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "older_than:30d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "older_than:30d",
+     "limit": 5,
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "action": "mark_read"
+    }
+   ]
+  ],
+  "stdout": "Marked read 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "mark-unread",
+   "ops@acme.test",
+   "ids-1",
+   "ids-1b",
+   "--query",
+   "older_than:30d",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_mark_unread",
+    {
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "older_than:30d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "older_than:30d",
+     "limit": 5,
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "action": "mark_unread"
+    }
+   ]
+  ],
+  "stdout": "Marked unread 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "label",
+   "ops@acme.test",
+   "Receipts",
+   "ids-1",
+   "ids-1b",
+   "--query",
+   "older_than:30d",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_label",
+    {
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "label": "Receipts",
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "older_than:30d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "older_than:30d",
+     "limit": 5,
+     "label": "Receipts",
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "action": "label"
+    }
+   ]
+  ],
+  "stdout": "Labeled 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "unlabel",
+   "ops@acme.test",
+   "Receipts",
+   "ids-1",
+   "ids-1b",
+   "--query",
+   "older_than:30d",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_email_unlabel",
+    {
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "label": "Receipts",
+     "limit": 5,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "older_than:30d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "older_than:30d",
+     "limit": 5,
+     "label": "Receipts",
+     "ids": [
+      "ids-1",
+      "ids-1b"
+     ],
+     "action": "unlabel"
+    }
+   ]
+  ],
+  "stdout": "Unlabeled 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "drafts",
+   "ops@acme.test",
+   "--q",
+   "to:ana@vendor.example",
+   "--json"
+  ],
+  "tools": [
+   [
+    "tico_email_drafts",
+    {
+     "limit": 50,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "q": "to:ana@vendor.example"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/drafts?mailbox=ops%40acme.test&q=to%3Aana%40vendor.example&limit=50",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "drafts",
+   "ops@acme.test",
+   "--thread",
+   "18c2f0a1b2c3d4e5",
+   "--json"
+  ],
+  "tools": [
+   [
+    "tico_email_drafts",
+    {
+     "limit": 50,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "thread": "18c2f0a1b2c3d4e5"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/drafts?mailbox=ops%40acme.test&thread=18c2f0a1b2c3d4e5&limit=50",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "draft-show",
+   "ops@acme.test",
+   "r-123",
+   "--json"
+  ],
+  "tools": [
+   [
+    "tico_email_draft_show",
+    {
+     "draft": "r-123",
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/drafts/r-123?mailbox=ops%40acme.test",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "draft-update",
+   "ops@acme.test",
+   "r-123",
+   "--subject",
+   "Records",
+   "--body",
+   "Updated text.",
+   "--to",
+   "ana@vendor.example"
+  ],
+  "tools": [],
+  "http": [
+   [
+    "PATCH",
+    "mail/drafts/r-123",
+    {
+     "mailbox": "ops@acme.test",
+     "to": [
+      "ana@vendor.example"
+     ],
+     "subject": "Records",
+     "body": "Updated text."
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "send",
+   "ops@acme.test",
+   "--draft",
+   "r-123",
+   "--task",
+   "1a2b3c4d",
+   "--approval-id",
+   "msg-1"
+  ],
+  "tools": [
+   [
+    "tico_email_send",
+    {
+     "approval_id": "msg-1",
+     "draft": "r-123",
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "task": "1a2b3c4d"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "email/sends",
+    {
+     "mailbox": "ops@acme.test",
+     "draft_id": "r-123",
+     "approval_id": "msg-1",
+     "task_id": "1a2b3c4d"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"send\": {\n    \"id\": \"snd_1\",\n    \"state\": \"waiting_approval\",\n    \"decision\": {\n      \"outcome\": \"ask\"\n    }\n  }\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "discard",
+   "ops@acme.test",
+   "18c2f0a1b2c3d4e5"
+  ],
+  "tools": [
+   [
+    "tico_email_discard",
+    {
+     "draft": "18c2f0a1b2c3d4e5",
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "DELETE",
+    "mail/drafts/18c2f0a1b2c3d4e5?mailbox=ops%40acme.test",
+    {}
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "drafts",
+   "ops@acme.test"
+  ],
+  "tools": [
+   [
+    "tico_email_drafts",
+    {
+     "limit": 50,
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/drafts?mailbox=ops%40acme.test&limit=50",
+    null
+   ]
+  ],
+  "stdout": "# Email\n\nNo drafts.\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "trash",
+   "ops@acme.test",
+   "--thread",
+   "18c2f0a1b2c3d4e5",
+   "--json"
+  ],
+  "tools": [
+   [
+    "tico_email_trash",
+    {
+     "ids": [],
+     "limit": 100,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "threads": [
+      "18c2f0a1b2c3d4e5"
+     ]
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "limit": 100,
+     "threads": [
+      "18c2f0a1b2c3d4e5"
+     ],
+     "action": "trash"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"count\": 2,\n  \"mailbox\": \"ops@acme.test\",\n  \"ids\": [\n    \"m1\",\n    \"m2\"\n  ],\n  \"undo\": {\n    \"action\": \"unlabel\",\n    \"label\": \"Receipts\",\n    \"ids\": [\n      \"m1\",\n      \"m2\"\n    ]\n  }\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "star",
+   "ops@acme.test",
+   "18c2f0a1b2c3d4e5"
+  ],
+  "tools": [
+   [
+    "tico_email_star",
+    {
+     "ids": [
+      "18c2f0a1b2c3d4e5"
+     ],
+     "limit": 100,
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "limit": 100,
+     "ids": [
+      "18c2f0a1b2c3d4e5"
+     ],
+     "action": "star"
+    }
+   ]
+  ],
+  "stdout": "Starred 2 messages in ops@acme.test. Undo: tico email unlabel ops@acme.test Receipts m1 m2\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "not-spam",
+   "ops@acme.test",
+   "--query",
+   "in:spam from:bank.example",
+   "--json"
+  ],
+  "tools": [
+   [
+    "tico_email_not_spam",
+    {
+     "ids": [],
+     "limit": 100,
+     "mailbox": "ops@acme.test",
+     "operation_id": null,
+     "query": "in:spam from:bank.example"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/messages/organize",
+    {
+     "mailbox": "ops@acme.test",
+     "query": "in:spam from:bank.example",
+     "limit": 100,
+     "action": "not_spam"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"count\": 2,\n  \"mailbox\": \"ops@acme.test\",\n  \"ids\": [\n    \"m1\",\n    \"m2\"\n  ],\n  \"undo\": {\n    \"action\": \"unlabel\",\n    \"label\": \"Receipts\",\n    \"ids\": [\n      \"m1\",\n      \"m2\"\n    ]\n  }\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "labels",
+   "ops@acme.test"
+  ],
+  "tools": [
+   [
+    "tico_email_labels",
+    {
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "mail/labels?mailbox=ops%40acme.test",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "label-create",
+   "ops@acme.test",
+   "Clients/Acme"
+  ],
+  "tools": [
+   [
+    "tico_email_label_create",
+    {
+     "mailbox": "ops@acme.test",
+     "name": "Clients/Acme",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "mail/labels",
+    {
+     "mailbox": "ops@acme.test",
+     "name": "Clients/Acme"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "label-rename",
+   "ops@acme.test",
+   "Clients/Acme",
+   "Clients/Acme-Co"
+  ],
+  "tools": [
+   [
+    "tico_email_label_rename",
+    {
+     "label": "Clients/Acme",
+     "mailbox": "ops@acme.test",
+     "name": "Clients/Acme-Co",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "PATCH",
+    "mail/labels/Clients%2FAcme",
+    {
+     "mailbox": "ops@acme.test",
+     "name": "Clients/Acme-Co"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "label-delete",
+   "ops@acme.test",
+   "Clients/Acme"
+  ],
+  "tools": [
+   [
+    "tico_email_label_delete",
+    {
+     "label": "Clients/Acme",
+     "mailbox": "ops@acme.test",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "DELETE",
+    "mail/labels/Clients%2FAcme?mailbox=ops%40acme.test",
+    {}
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "original",
+   "ops@acme.test",
+   "18c2f0a1b2c3d4e5"
+  ],
+  "tools": [],
+  "http": [
+   [
+    "GET",
+    "mail/messages/18c2f0a1b2c3d4e5/original?mailbox=ops%40acme.test",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "original",
+   "ops@acme.test",
+   "18c2f0a1b2c3d4e5",
+   "--raw"
+  ],
+  "tools": [],
+  "http": [
+   [
+    "GET",
+    "mail/messages/18c2f0a1b2c3d4e5/original?mailbox=ops%40acme.test&raw=true",
+    null
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "forward",
+   "ops@acme.test",
+   "18c2f0a1b2c3d4e5",
+   "--to",
+   "books@acme.test",
+   "--body",
+   "For the books."
+  ],
+  "tools": [],
+  "http": [
+   [
+    "POST",
+    "mail/drafts",
+    {
+     "mailbox": "ops@acme.test",
+     "to": [
+      "books@acme.test"
+     ],
+     "forward": "18c2f0a1b2c3d4e5",
+     "body": "For the books."
+    }
+   ],
+   [
+    "POST",
+    "email/sends",
+    {
+     "mailbox": "ops@acme.test",
+     "draft_id": "r-123",
+     "draft_message": "dm-1"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"draft\": {\n    \"mailbox\": \"ops@acme.test\",\n    \"draft\": \"r-123\",\n    \"message\": \"dm-1\",\n    \"thread\": \"t-1\"\n  },\n  \"send\": {\n    \"id\": \"snd_1\",\n    \"state\": \"waiting_approval\",\n    \"decision\": {\n      \"outcome\": \"ask\"\n    }\n  }\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "reply",
+   "ops@acme.test",
+   "--thread",
+   "18c2f0a1b2c3d4e5",
+   "--all",
+   "--body",
+   "Thanks, all."
+  ],
+  "tools": [],
+  "http": [
+   [
+    "POST",
+    "mail/drafts",
+    {
+     "mailbox": "ops@acme.test",
+     "reply_all": true,
+     "reply_to": "18c2f0a1b2c3d4e5",
+     "body": "Thanks, all."
+    }
+   ],
+   [
+    "POST",
+    "email/sends",
+    {
+     "mailbox": "ops@acme.test",
+     "draft_id": "r-123",
+     "draft_message": "dm-1"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"draft\": {\n    \"mailbox\": \"ops@acme.test\",\n    \"draft\": \"r-123\",\n    \"message\": \"dm-1\",\n    \"thread\": \"t-1\"\n  },\n  \"send\": {\n    \"id\": \"snd_1\",\n    \"state\": \"waiting_approval\",\n    \"decision\": {\n      \"outcome\": \"ask\"\n    }\n  }\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "email",
+   "draft",
+   "ops@acme.test",
+   "--forward",
+   "18c2f0a1b2c3d4e5",
+   "--to",
+   "books@acme.test"
+  ],
+  "tools": [],
+  "http": [
+   [
+    "POST",
+    "mail/drafts",
+    {
+     "mailbox": "ops@acme.test",
+     "to": [
+      "books@acme.test"
+     ],
+     "forward": "18c2f0a1b2c3d4e5",
+     "body": ""
+    }
+   ]
+  ],
+  "stdout": "{\n  \"mailbox\": \"ops@acme.test\",\n  \"draft\": \"r-123\",\n  \"message\": \"dm-1\",\n  \"thread\": \"t-1\"\n}\n",
+  "stderr": "",
+  "exit": 0
+ }
+]

@@ -1,0 +1,1318 @@
+"""The runner's contract: the Rust `tico-runner run` (runner-rs/), run as a real process against a real listening API,
+with fake `claude`, `codex`, `agy` and `pi` executables first on PATH
+(runner_support/tests/conformance/). Each scenario checks the result through the server: the claim, the streamed events,
+the completion and its Idempotency-Keys, granted credentials and their redaction, session resume, and recovery after the
+runner is killed mid-turn. Only the chat turn's stream-and-resume contract runs on every harness; a scenario the runner
+handles the same way whatever the harness runs on Claude, and one with harness-specific behavior names those harnesses.
+
+Slow: it builds the release binary once per session (cargo) and starts runner processes."""
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from backend.store import H, encode
+from backend.tests.helpers.api import assign, get, headers, post, runner, settled  # noqa: F401
+from backend.tests.live import live  # noqa: F401
+from runner_support import engine
+from backend import bot_settings as BS
+from runner_support.tests.helpers.conformance import (
+    Computer,
+    GRANTED_KEYS,
+    MODELS,
+    ROOT,
+    computer,
+    harness,
+    reply_to,
+    rust_binary,
+    setup,
+    terminal_result,
+    until,
+)
+
+pytestmark = pytest.mark.slow
+
+SECRET = "acme-synthetic-fixture-4821"
+
+
+def add_bot(api, computer, tmp_path, slug, bot=None):
+    """Another bot on this computer, on the same harness and the computer's own logins (call before start)."""
+    assign(api, computer.registration, slug)
+    config = {
+        "name": slug,
+        "runtime": computer.runtime,
+        "harness": computer.harness,
+        "model": MODELS[computer.harness],
+        "status": "active",
+        **(bot or {}),
+    }
+    with api.app.state.store.transaction() as c:
+        BS.write(c, slug, config)
+    repo = tmp_path / "projects" / f"bot-{slug}"
+    repo.mkdir(parents=True)
+    (repo / "AGENTS.md").write_text(f"# {slug.title()}\n\nAnswer the Acme team.\n")
+    (repo / "bot.yaml").write_text(f"name: {slug}\nruntime: {config['runtime']}\nmodel: {config['model']}\n")
+
+
+def session_named(call):
+    """The Claude session a call went on in: the one its process resumed or began. A kept Claude takes its thread's
+    later turns, with the command line it started with."""
+    argv = call["argv"]
+    option = "--resume" if "--resume" in argv else "--session-id"
+    return argv[argv.index(option) + 1]
+
+
+def slow_until(computer, tmp_path):
+    """The file whose arrival lets the fake Codex answer its SLOW turns (call before start)."""
+    release = tmp_path / "slow-release"
+    computer.env["FAKE_SLOW_UNTIL"] = str(release)
+    return release
+
+
+def both_started(computer, release):
+    """Both SLOW turns started while neither may answer, so they overlap by construction and not by a long enough
+    wait; then they are let go. Turns that run one after the other never get here: the first waits for the file."""
+    try:
+        until(
+            lambda: len([c for c in computer.calls() if c.get("method") == "turn/start"]) == 2,
+            "both turns started",
+            timeout=60,
+        )
+    finally:
+        release.touch()
+
+
+def codex_turns(computer):
+    """Each Codex turn's (start, end) from the fake's log, earliest start first."""
+    calls = computer.calls()
+    ends = {c["turn"]: c["at"] for c in calls if c.get("method") == "turn/completed"}
+    return sorted((c["at"], ends.get(c["turn"])) for c in calls if c.get("method") == "turn/start")
+
+
+def bot_attempts(api, computer, bot):
+    with api.app.state.store.read() as c:
+        rows = c.execute(
+            "SELECT id, result FROM attempts WHERE runner_id=? AND bot_id=? ORDER BY created_at",
+            (computer.registration["runner_id"], bot),
+        ).fetchall()
+    return [{"id": r[0], "result": terminal_result(r[1])} for r in rows]
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_task_model_fallback_runs_in_a_side_session_from_the_checkpoint_and_keeps_the_primary_thread(api, computer):
+    from backend.tests.helpers.check_models import company
+    from backend.tests.helpers.task_models import set_task_model
+
+    company(api, "anthropic", "google")
+    computer.start()
+    task = post(api, "tasks", {"owner": "ops", "title": "Follow the Acme release", "body": "Keep the release ready."})
+
+    def completed(count):
+        turns = until(
+            lambda: a if len(a := [t for t in computer.attempts() if t["state"] == "completed"]) >= count else None,
+            f"task turn {count}",
+        )
+        assert all(t["result"]["outcome"] == "completed" for t in turns), turns
+        return get(api, f"tasks/{task['id']}")["runs"][0]
+
+    completed(1)
+    old = next(c for c in computer.prompts() if c["harness"] == "claude")
+    old_thread = old["argv"][old["argv"].index("--session-id") + 1]
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
+    post(api, "chat/ops", {"text": "Continue on the task model.", "refs": {"task": task["id"]}})
+    agy = completed(2)
+    assert agy["ran_on"]["task_model"]["source"] == "task"
+    assert "gemini-4-neon" in agy["ran_on"]["task_model"]["note"]
+    assert computer.prompts()[-1]["harness"] == "antigravity"
+    # Only synthetic fixture state: represent the checkpoint left by the task-model turn, then make it unavailable.
+    checkpoint = "The Antigravity turn verified Acme build 42; continue with its release checklist."
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE tasks SET checkpoint=?,checkpoint_at=?,checkpoint_blocked=0 WHERE id=?",
+            (checkpoint, H.now(), task["id"]),
+        )
+    company(api, "anthropic")
+    post(api, "chat/ops", {"text": "Continue after the task model became unavailable.", "refs": {"task": task["id"]}})
+    fallback = completed(3)
+    assert fallback["ran_on"]["task_model"]["source"] == "fallback"
+    assert fallback["ran_on"]["segments"][0]["runtime"] == "claude"
+    call = [c for c in computer.prompts() if c["harness"] == "claude"][-1]
+    assert "--resume" not in call["argv"], "fallback resumed the pre-task-model thread"
+    assert call["argv"][call["argv"].index("--session-id") + 1] != old_thread
+    assert checkpoint in call["prompt"] and "Where this task stood" in call["prompt"]
+    # A fallback runs in a side session of its own, from the checkpoint; the next fallback on the same model resumes
+    # that side session (its prompt cache), again given the checkpoint. The bot's own thread is neither resumed by
+    # either nor forgotten.
+    with api.app.state.store.read() as c:
+        latest = c.execute("SELECT checkpoint,checkpoint_at FROM tasks WHERE id=?", (task["id"],)).fetchone()
+    assert latest["checkpoint"] and latest["checkpoint"] != checkpoint, "the fallback wrote a newer checkpoint"
+    post(api, "chat/ops", {"text": "Continue while the task model is still unavailable.", "refs": {"task": task["id"]}})
+    completed(4)
+    last = [c for c in computer.prompts() if c["harness"] == "claude"][-1]
+    side = call["argv"][call["argv"].index("--session-id") + 1]
+    assert session_named(last) == side, "the next fallback did not resume its side session"
+    assert side != old_thread
+    assert (
+        f"Where this task stood after its last turn ({latest['checkpoint_at']}):\n{latest['checkpoint']}"
+        in last["prompt"]
+    )
+    assert "This side session is resumed for another fallback turn" in last["prompt"]
+    # Back on the bot's own model, the next turn resumes the thread it had before any of that, and is told a side
+    # session ran in between.
+    set_task_model(api, None)
+    post(api, "chat/ops", {"text": "Continue on the bot's own model.", "refs": {"task": task["id"]}})
+    completed(5)
+    primary = [c for c in computer.prompts() if c["harness"] == "claude"][-1]
+    assert session_named(primary) == old_thread, "the primary thread was not kept"
+    assert "side session" in primary["prompt"]
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_returning_task_model_receives_the_completed_fallback_checkpoint(api, computer):
+    from backend.tests.helpers.check_models import company
+    from backend.tests.helpers.task_models import set_task_model
+
+    company(api, "anthropic", "google")
+    computer.start()
+    task = post(api, "tasks", {"owner": "ops", "title": "Continue the Acme release", "body": "Keep the release ready."})
+
+    def completed(count):
+        turns = until(
+            lambda: a if len(a := [t for t in computer.attempts() if t["state"] == "completed"]) >= count else None,
+            f"task turn {count}",
+        )
+        assert all(t["result"]["outcome"] == "completed" for t in turns), turns
+        return get(api, f"tasks/{task['id']}")["runs"][0]
+
+    completed(1)
+    set_task_model(api, {"harness": "antigravity", "model": "gemini-4-neon"})
+    post(api, "chat/ops", {"text": "Continue on the task model.", "refs": {"task": task["id"]}})
+    assert completed(2)["ran_on"]["task_model"]["source"] == "task"
+    agy = computer.prompts()[-1]
+    assert agy["harness"] == "antigravity"
+    older = "Antigravity verified Acme build 42; the release checklist is still pending."
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET checkpoint=?,checkpoint_at=? WHERE id=?", (older, H.now(), task["id"]))
+
+    company(api, "anthropic")
+    work = "Acme_fallback_verified_build_43_and_completed_the_release_checklist"
+    post(api, "chat/ops", {"text": f"RECALL code word is {work}", "refs": {"task": task["id"]}})
+    assert completed(3)["ran_on"]["task_model"]["source"] == "fallback"
+    with api.app.state.store.read() as c:
+        latest = c.execute("SELECT checkpoint,checkpoint_at FROM tasks WHERE id=?", (task["id"],)).fetchone()
+    assert work in latest["checkpoint"] and older not in latest["checkpoint"]
+
+    company(api, "anthropic", "google")
+    post(api, "chat/ops", {"text": "Resume on the recovered task model.", "refs": {"task": task["id"]}})
+    recovered = completed(4)["ran_on"]
+    assert recovered["task_model"]["source"] == "task"
+    final = computer.prompts()[-1]
+    assert final["harness"] == "antigravity"
+    assert final["conversation"] == agy["conversation"], "normal same-runtime resume should be preserved"
+    assert (
+        f"Where this task stood after its last turn ({latest['checkpoint_at']}):\n{latest['checkpoint']}"
+        in final["prompt"]
+    )
+    assert work in final["prompt"] and older not in final["prompt"]
+
+
+def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, computer):
+    computer.start()
+    first = post(api, "chat/ops", {"text": "Please answer locally"})
+    answer = until(lambda: reply_to(api, first["conversation_id"]), "the bot's reply")
+    assert answer["body"] == "Acme reply."
+    attempt = computer.attempts()[-1]
+    assert attempt["state"] == "completed" and attempt["result"]["outcome"] == "completed"
+    kinds = [e["kind"] for e in computer.events(attempt["id"])]
+    assert "message" in kinds and "delta" in kinds
+    assert {f"started:{attempt['id']}", f"complete:{attempt['id']}"} <= computer.keys()
+    usage = attempt["result"].get("usage") or {}
+    assert usage.get("output_tokens") == 2 and usage.get("runtime") == computer.runtime
+
+    # The same thread's next turn resumes its session, told only what is new; another person's private thread has its own.
+    same = post(api, "chat/ops", {"text": "And one more thing"})
+    assert same["conversation_id"] == first["conversation_id"]
+    until(lambda: len([a for a in computer.attempts() if a["result"]]) == 2, "the follow-up's reply")
+    other = post(api, "chat/ops", {"text": "A separate question from Ben"}, token="ben-test")
+    assert other["conversation_id"] != first["conversation_id"]
+    until(lambda: reply_to(api, other["conversation_id"], "ben-test"), "the other thread's reply")
+    # Only this harness's own calls: the runner's background Codex usage read logs to the same file at any moment.
+    calls = (
+        computer.prompts()
+        if computer.harness in ("claude", "pi")
+        else [c for c in computer.calls() if c["harness"] == computer.harness]
+    )
+    if computer.harness == "claude":
+        # The follow-up goes on in the Claude kept for the thread, on its session; another thread begins its own.
+        session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
+        assert calls[1]["pid"] == calls[0]["pid"], computer.warm_report()
+        assert session_named(calls[1]) == session
+        assert calls[-1]["pid"] != calls[0]["pid"]
+        assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
+    elif computer.harness == "antigravity":
+        # The follow-up goes on in the agy kept for the thread, in its conversation; another thread begins its own.
+        assert calls[0]["resumed"] is None and calls[1]["pid"] == calls[0]["pid"]
+        assert calls[1]["conversation"] == calls[0]["conversation"]
+        assert calls[-1]["pid"] != calls[0]["pid"] and calls[-1]["resumed"] is None
+        assert (calls[-1]["model"], calls[-1]["level"]) == ("gemini-4-neon", "high")
+    elif computer.harness == "pi":
+        # Pi's session id is the thread: its turns name the first one, another thread its own.
+        named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]
+        assert len(calls) == 3 and named[0] == named[1] != named[2]
+        assert calls[0]["env"]["OPENROUTER_API_KEY"] == GRANTED_KEYS["pi"][2]
+        assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "moonshotai/kimi-k3"
+    else:
+        # The follow-up is the next turn in the app-server kept for the thread (no resume); another thread starts its own.
+        starts = [c["method"] for c in calls if c.get("method") in ("thread/start", "thread/resume")]
+        turns = [c for c in calls if c.get("method") == "turn/start"]
+        assert starts == ["thread/start", "thread/start"]
+        assert turns[1]["thread"] == turns[0]["thread"] != turns[2]["thread"]
+        assert turns[1]["pid"] == turns[0]["pid"] != turns[2]["pid"]
+    assert "Please answer locally" not in computer.prompts()[1]["prompt"]
+    assert "Please answer locally" not in computer.prompts()[-1]["prompt"]
+
+
+def started_threads(api, computer):
+    """The provider thread each of this computer's turns reported when it started, oldest first."""
+    with api.app.state.store.read() as c:
+        return [
+            r[0]
+            for r in c.execute(
+                "SELECT thread_id FROM attempts WHERE runner_id=? ORDER BY created_at",
+                (computer.registration["runner_id"],),
+            )
+        ]
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_public_session_hears_a_report_on_an_open_task_and_not_one_on_a_private_task(api, computer):
+    settled_count = lambda: len([a for a in computer.attempts() if a["result"]])
+    computer.start()
+    public = post(api, "threads", {"title": "Launch", "audience": "company", "body": "Launch week"})
+    post(api, f"threads/{public['id']}/messages", {"text": "@ops what is next?"})
+    until(lambda: settled_count() == 1, "the first public turn")
+    tasks = [
+        post(api, "tasks", {"title": title, "body": "Look into it", "owner": "bot:ops", "private": private})
+        for title, private in (("Book the venue", False), ("Acme acquisition", True))
+    ]
+    until(lambda: settled_count() == 3, "the task turns")
+    with api.app.state.store.transaction() as c:
+        # The quiet "Started task" line a task filed from the public thread leaves there (hubdb._task_started).
+        lines = [H._task_started(c, H.task(c, task["id"]), H.conversation(c, public["id"])) for task in tasks]
+    # Both are written (the thread's members may read both tasks); the turn's filter keeps the private one out.
+    assert all(lines), [task["title"] for task, line in zip(tasks, lines) if not line]
+
+    post(api, f"threads/{public['id']}/messages", {"text": "@ops and now?"})
+    until(lambda: settled_count() == 4, "the public turn after the reports")
+    prompt = computer.prompts()[-1]["prompt"]
+    assert "and now?" in prompt
+    assert "Started task: Book the venue" in prompt, "the filter must not hide a line about an open task"
+    assert "Acme acquisition" not in prompt
+    # The flag is on the turn's page only: no reader's page says a message is narrower than its thread.
+    page = computer.api.get(f"/api/v2/threads/{public['id']}/timeline", headers=headers())
+    assert page.status_code == 200 and "and now?" in page.text and "audience_limited" not in page.text, page.text
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_person_clearing_the_chat_starts_a_new_provider_thread_and_without_one_it_resumes(api, computer):
+    computer.start()
+    conversation = None
+    for n, text in enumerate(["Remember the Acme code word", "What was it?"], start=1):
+        conversation = post(api, "chat/ops", {"text": text})["conversation_id"]
+        until(lambda: len([a for a in computer.attempts() if a["result"]]) == n, f"reply {n}")
+    cleared = computer.api.post("/api/employees/ops/session/clear", json={}, headers=headers())
+    assert cleared.status_code == 200 and cleared.json()["conversation_id"] == conversation, cleared.text
+    post(api, "chat/ops", {"text": "Start over: a new question"})
+    until(lambda: len([a for a in computer.attempts() if a["result"]]) == 3, "the reply after the clear")
+    assert [a["result"]["outcome"] for a in computer.attempts()] == ["completed"] * 3
+    first, second, third = started_threads(api, computer)
+    # No clear: the same thread, warm. After the clear: a new one, not a resume of the old.
+    assert first and second == first, (first, second)
+    assert third and third != first, (first, third)
+    calls = computer.prompts()
+    assert "Remember the Acme code word" not in calls[-1]["prompt"], "the cleared history stays out of the new thread"
+    if computer.harness == "claude":
+        argv = calls[-1]["argv"]
+        assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == third
+    else:
+        starts = [
+            c
+            for c in computer.calls()
+            if c.get("harness") == "codex" and c.get("method") in ("thread/start", "thread/resume")
+        ]
+        # The second turn goes on in the thread's kept app-server; the new epoch's is a new thread.
+        assert [c["method"] for c in starts] == ["thread/start", "thread/start"]
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_one_persons_clear_starts_their_chat_anew_and_leaves_another_persons_chat_on_its_own_thread(api, computer):
+    computer.start()
+    done = lambda n: len([a for a in computer.attempts() if a["result"]]) == n  # noqa: E731
+    ana = post(api, "chat/ops", {"text": "Remember the Acme code word"})["conversation_id"]
+    until(lambda: done(1), "Ana's reply")
+    ben = post(api, "chat/ops", {"text": "Ben's question"}, token="ben-test")["conversation_id"]
+    until(lambda: done(2), "Ben's reply")
+    assert computer.api.post("/api/employees/ops/session/clear", json={}, headers=headers()).status_code == 200
+    post(api, "chat/ops", {"text": "Ben again"}, token="ben-test")
+    until(lambda: done(3), "Ben's reply after Ana's clear")
+    post(api, "chat/ops", {"text": "Ana starts over"})
+    until(lambda: done(4), "Ana's reply after her clear")
+    assert [a["result"]["outcome"] for a in computer.attempts()] == ["completed"] * 4
+    first, second, third, fourth = started_threads(api, computer)
+    # Each person's DM is its own session (contract section 8): Ana's Clear reaches only hers.
+    assert first and second != first and third == second and fourth not in (first, second), (
+        first,
+        second,
+        third,
+        fourth,
+    )
+    assert ana != ben
+
+
+# Redaction is the runner's own, whatever the harness: test_credential_delivery.py covers Claude and Codex delivery.
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_granted_credential_reaches_the_turn_and_never_the_transcript(api, computer):
+    from backend.tests.helpers.credentials import create, setup
+
+    setup(api)
+    secret = create(api, name="Acme API", env="ACME_API_KEY", secret=SECRET)
+    post(api, f"credentials/{secret['id']}/grants", {"subject": "bot:ops"})
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Use the Acme key"})
+    answer = until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
+    assert computer.prompts()[-1]["env"]["ACME_API_KEY"] == SECRET
+    assert SECRET not in json.dumps(get(api, f"conversations/{msg['conversation_id']}/messages"))
+    assert "••••" in answer["body"]
+    aid = computer.attempts()[-1]["id"]
+    assert SECRET not in json.dumps(computer.events(aid))
+
+
+# Recovery after a SIGKILL is the runner's own: the restarted runner files the turn without calling the harness.
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_runner_killed_mid_turn_files_the_turn_as_interrupted_when_it_restarts(api, computer):
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please HANG for a while"})
+    # The first text reaches the server while the turn is still running.
+    attempt = until(lambda: running_with_text(computer), "the streamed first text")
+    computer.kill()
+    computer.start()
+    done = until(
+        lambda: next((a for a in computer.attempts() if a["id"] == attempt["id"] and a["result"]), None),
+        "the recovered result",
+    )
+    assert done["result"]["outcome"] == "interrupted"
+    assert done["result"]["text"] == "Runner restarted during execution"
+    assert msg["conversation_id"]
+
+
+def running_with_text(computer):
+    # A delta, or a whole message.
+    return next(
+        (
+            a
+            for a in computer.attempts()
+            if a["state"] == "running" and any(e["kind"] in ("delta", "message") for e in computer.events(a["id"]))
+        ),
+        None,
+    )
+
+
+def living(pids):
+    """The names of `pids` ({name: pid}) still running. A zombie has ended: only its parent has not read that yet."""
+    listed = subprocess.run(
+        ["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids.values()))], capture_output=True, text=True
+    )
+    # ps exits 1 both when none of them runs and when it fails; only a failure says why.
+    assert listed.returncode in (0, 1) and not listed.stderr, f"ps exited {listed.returncode}: {listed.stderr}"
+    running = {int(pid) for pid, stat in map(str.split, listed.stdout.splitlines()) if not stat.startswith("Z")}
+    return [name for name, pid in pids.items() if pid in running]
+
+
+def left_by_a_stopped_turn(api, computer, conversation):
+    """The run whose command outlived it, and the pids left. agy never says the command ended, so its turn waits on it:
+    a first Stop ends that turn and leaves the command running, and the app then lists the run with a Stop."""
+    until(lambda: running_with_text(computer), "the turn that waits on its command")
+    pids = until(
+        lambda: next((c["left_running"] for c in computer.calls() if "left_running" in c), None), "the command"
+    )
+    stopped = post(api, "bots/ops/stop", {})
+    [turn] = until(lambda: (lambda rows: rows if rows[0]["result"] else None)(computer.attempts()), "the turn's end")
+    assert stopped == {"run_id": turn["id"], "stopping": True}
+    assert turn["result"]["outcome"] == "interrupted", "the Stop ended the turn, not a completion of its own"
+    listed = until(lambda: get(api, f"threads/{conversation}/bot-status")["left_running"], "the run left running")
+    assert [(row["run_id"], row["stopping"]) for row in listed] == [(turn["id"], False)]
+    assert living(pids) == ["agy", "command", "child"], "the first Stop ends the turn only"
+    return turn["id"], pids
+
+
+@pytest.mark.parametrize("harness", ["antigravity"])
+def test_a_stop_on_a_finished_run_ends_the_command_it_left_running(api, computer):
+    computer.start()
+    conversation = post(api, "chat/ops", {"text": "LEAVE the dev server running"})["conversation_id"]
+    run, pids = left_by_a_stopped_turn(api, computer, conversation)
+    assert post(api, "bots/ops/stop", {"run_id": run}) == {"run_id": run, "stopping": True}
+    until(lambda: not living(pids), "agy, its command and that command's child ended")
+    until(lambda: not get(api, f"threads/{conversation}/bot-status")["left_running"], "the run off the list")
+
+
+@pytest.mark.parametrize("harness", ["antigravity"])
+def test_closing_a_task_ends_the_command_its_finished_run_left_running(api, computer):
+    computer.start()
+    task = post(api, "tasks", {"owner": "ops", "title": "LEAVE a dev server", "body": "Keep it running."})
+    _, pids = left_by_a_stopped_turn(api, computer, task["conversation_id"])
+    post(api, f"tasks/{task['id']}/move", {"to": "closed", "why": "Not needed any more"})
+    until(lambda: not living(pids), "agy, its command and that command's child ended")
+
+
+@pytest.mark.parametrize("harness", ["codex"])
+def test_a_native_goal_is_set_runs_its_turn_and_a_persons_clear_reaches_codex(api, computer):
+    computer.start()
+    until(lambda: computer.readiness()["ops"].get("goals") is True, "native goals in readiness")
+    conversation = post(api, "conversations", {"participants": ["bot:ops"]})["id"]
+    post(api, f"conversations/{conversation}/goal", {"action": "set", "objective": "Keep the Acme summary current"})
+    until(lambda: any(c.get("method") == "turn/completed" for c in computer.calls()), "the goal's first turn")
+    post(api, f"conversations/{conversation}/goal", {"action": "clear"})
+    until(lambda: any(c.get("method") == "thread/goal/clear" for c in computer.calls()), "the native clear")
+    calls = computer.calls()
+    goal_set = next(c for c in calls if c.get("method") == "thread/goal/set")
+    assert goal_set["goal"]["status"] == "active" and goal_set["goal"]["objective"].startswith(
+        "Keep the Acme summary current"
+    )
+    assert next(c for c in calls if c.get("method") == "thread/goal/clear")["thread"] == goal_set["thread"]
+    assert get(api, f"conversations/{conversation}/goal")["goal"]["status"] == "cleared"
+    done = until(
+        lambda: (lambda rows: rows if len(rows) == 2 and all(a["result"] for a in rows) else None)(computer.attempts()),
+        "both attempts settled",
+    )
+    assert [a["result"]["outcome"] for a in done] == ["completed", "completed"]
+    assert sum(c.get("method") == "turn/start" for c in calls) == 1  # the clear is a control, not a turn
+
+
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize("setup", [{"bot": {"fallback": {"harness": "claude", "model": "claude-sonnet-5"}}}])
+def test_a_usage_limit_hops_the_turn_to_the_fallback_harness(api, computer):
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please LIMIT yourself"})
+    answer = until(lambda: reply_to(api, msg["conversation_id"]), "the fallback's reply")
+    assert answer["body"] == "Acme reply."
+    result = until(lambda: computer.attempts()[-1]["result"], "the completion")
+    assert result["outcome"] == "completed" and result["fallback"] == "claude" and not result.get("limited")
+    assert [p["harness"] for p in computer.prompts()] == ["codex", "claude"]
+    # A segment per harness that used tokens: the refused Codex turn used none.
+    assert [part["runtime"] for part in result["usage"]["segments"]][-1:] == ["claude"]
+    diagnostics = [
+        e["payload"].get("text", "")
+        for e in computer.events(computer.attempts()[-1]["id"])
+        if e["kind"] == "diagnostic"
+    ]
+    assert "codex hit its usage limit; running this turn on claude" in diagnostics
+    assert not result.get("primary_limited")  # the bot's own fallback: an older server never sees the field
+    # The fallback turn is told which model is doing the work, so its own records do not name the configured one.
+    note = "This turn runs on the fallback claude with model claude-sonnet-5 because codex hit its usage limit"
+    assert [note in str(p["prompt"]) for p in computer.prompts()] == [False, True]
+    made = next(r["ran_on"] for r in get(api, "bots/ops/turns") if r["id"] == computer.attempts()[-1]["id"])
+    assert made["fallback"] == "claude" and [s["runtime"] for s in made["segments"]][-1:] == ["claude"]
+
+
+# The fallback's fresh thread is given the conversation so far, so it can answer what only the earlier turns said.
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize("setup", [{"bot": {"fallback": {"harness": "claude", "model": "claude-sonnet-5"}}}])
+def test_a_fallback_turn_answers_from_the_earlier_conversation(api, computer):
+    computer.start()
+    first = post(api, "chat/ops", {"text": "Note this: the Acme code word is PELICAN."})
+    until(lambda: reply_to(api, first["conversation_id"]), "the first reply")
+    post(api, "chat/ops", {"text": "Please LIMIT yourself and RECALL the code word."})
+    answer = until(
+        lambda: (lambda r: r if r and "code word" in r["body"] else None)(reply_to(api, first["conversation_id"])),
+        "the fallback's reply",
+    )
+    assert answer["body"] == "The code word is PELICAN."
+    assert computer.attempts()[-1]["result"]["fallback"] == "claude"
+    fallback = computer.prompts()[-1]
+    assert fallback["harness"] == "claude" and "[Historical message " in fallback["prompt"]
+    assert "from bot:ops (you)" in fallback["prompt"]  # its own earlier reply, which the new thread lacks
+
+
+# A bot out of quota that names no fallback runs the turn once on another provider signed in here (#504).
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize("auto", [True, False])
+def test_a_usage_limit_with_no_fallback_set_runs_on_another_signed_in_provider(api, computer, auto):
+    from backend.store import H
+
+    view = get(api, "providers")
+    saved = api.put(
+        "/api/v2/providers",
+        json={
+            "enabled": ["openai", "anthropic"],
+            "model": view["default"]["model"] or "",
+            "expected_revision": view["revision"],
+            "auto_fallback": auto,
+        },
+        headers={"Authorization": "Bearer ana-test", "Idempotency-Key": H.new_id()},
+    )
+    assert saved.status_code == 200, saved.text
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please LIMIT yourself"})
+    result = until(lambda: (computer.attempts() or [{}])[-1].get("result"), "the completion")
+    diagnostics = [
+        e["payload"].get("text", "")
+        for e in computer.events(computer.attempts()[-1]["id"])
+        if e["kind"] == "diagnostic"
+    ]
+    if not auto:  # the owner turned it off: limited, as before
+        assert result.get("limited") and not result.get("fallback")
+        assert [p["harness"] for p in computer.prompts()] == ["codex"]
+        return
+    assert until(lambda: reply_to(api, msg["conversation_id"]), "finance's Codex reply")["body"] == "Acme reply."
+    assert result["outcome"] == "completed" and result["fallback"] == "claude" and result["primary_limited"] is True
+    assert not result.get("limited")
+    assert [p["harness"] for p in computer.prompts()] == ["codex", "claude"]
+    assert any(
+        d.startswith(
+            "codex hit its usage limit; running this turn on claude (no fallback set; another provider signed in here)"
+        )
+        for d in diagnostics
+    ), diagnostics
+
+
+# The bot's own fallback names the limited login: it is skipped, for another provider when one is signed in, else the
+# turn is limited. With no fallback set, test_a_usage_limit_with_no_fallback_set_runs_on_another_signed_in_provider.
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize("setup", [{"bot": {"fallback": {"harness": "codex", "model": "gpt-5.5"}}}])
+@pytest.mark.parametrize("alternate", [False, True])
+def test_a_limited_primary_never_retries_its_login_as_a_fallback(api, computer, alternate):
+    from backend.store import H
+
+    view = get(api, "providers")
+    api.put(
+        "/api/v2/providers",
+        json={
+            "enabled": ["openai", "anthropic"] if alternate else ["openai"],
+            "model": "gpt-6-luna",
+            "expected_revision": view["revision"],
+            "auto_fallback": True,
+        },
+        headers={**headers(), "Idempotency-Key": H.new_id()},
+    ).raise_for_status()
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please LIMIT yourself"})
+    first = until(lambda: (computer.attempts() or [None])[0], "the primary's attempt")
+    aid = first["id"]
+    result = until(lambda: next((a["result"] for a in computer.attempts() if a["id"] == aid), None), "the completion")
+    assert [p["harness"] for p in computer.prompts()] == (["codex", "claude"] if alternate else ["codex"])
+    if alternate:
+        assert result["outcome"] == "completed" and result["fallback"] == "claude"
+        assert until(lambda: reply_to(api, msg["conversation_id"]), "the fallback reply")["body"] == "Acme reply."
+    else:
+        assert result["limited"] and not result.get("fallback")
+        status = until(lambda: get(api, "bots/ops")["status"], "the held status")
+        assert status["state"] == "limited" and "codex" in status["focus"].lower()
+        assert "retrying after" in status["focus"]  # this fake gives no reset, so the normal backoff holds it
+
+
+# TK-EKWAFWPD: the first of the company's providers is out of quota on this computer too. The hop that hits its limit
+# moves the turn on to the next provider in the same turn, and the next turn skips that login altogether.
+@pytest.mark.parametrize("harness", ["claude"])
+@pytest.mark.parametrize("setup", [{"env": {"FAKE_CLAUDE_LIMIT": "1"}}])
+def test_a_fallback_out_of_quota_too_moves_the_turn_on_and_is_skipped_next_time(api, computer):
+    from backend.store import H
+
+    view = get(api, "providers")
+    saved = api.put(
+        "/api/v2/providers",
+        json={
+            "enabled": ["anthropic", "openai", "google"],
+            "model": view["default"]["model"] or "",
+            "expected_revision": view["revision"],
+            "auto_fallback": True,
+        },
+        headers={"Authorization": "Bearer ana-test", "Idempotency-Key": H.new_id()},
+    )
+    assert saved.status_code == 200, saved.text
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please LIMIT yourself"})  # Codex fails this on its usage limit
+    assert until(lambda: reply_to(api, msg["conversation_id"]), "the second fallback's reply")["body"] == "Acme reply."
+    first = until(lambda: (computer.attempts() or [{}])[-1].get("result"), "the completion")
+    assert first["outcome"] == "completed" and first["fallback"] == "antigravity" and first["primary_limited"] is True
+    assert not first.get("limited")
+    assert [p["harness"] for p in computer.prompts()] == ["claude", "codex", "antigravity"]
+    diagnostics = [
+        e["payload"].get("text", "")
+        for e in computer.events(computer.attempts()[-1]["id"])
+        if e["kind"] == "diagnostic"
+    ]
+    assert any(d.startswith("claude hit its usage limit; running this turn on codex") for d in diagnostics), diagnostics
+    assert any(d.startswith("codex hit its usage limit; running this turn on antigravity") for d in diagnostics), (
+        diagnostics
+    )
+    # The next turn: Claude is still out of quota, and so is this computer's Codex login, so Antigravity takes it at once.
+    # Both logins are held (backend/login_holds.py, Dev 241): the turn never prompts either of them again.
+    post(api, "chat/ops", {"text": "Please LIMIT yourself again"})
+    second = until(
+        lambda: (lambda rows: rows[-1]["result"] if len(rows) == 2 and rows[-1]["result"] else None)(
+            computer.attempts()
+        ),
+        "the second completion",
+    )
+    assert second["outcome"] == "completed" and second["fallback"] == "antigravity"
+    assert [p["harness"] for p in computer.prompts()] == ["claude", "codex", "antigravity", "antigravity"]
+    diagnostics = [
+        e["payload"].get("text", "")
+        for e in computer.events(computer.attempts()[-1]["id"])
+        if e["kind"] == "diagnostic"
+    ]
+    assert any(
+        d.startswith("claude login held (usage limit)") and d.endswith("; running this turn on antigravity")
+        for d in diagnostics
+    ), diagnostics
+
+
+# A completion reports at most two usage segments (backend/models.py RunUsage): once the primary and one fallback have
+# both spent tokens, a further hop would make a third, so the turn ends limited there. Spent-nothing hops do not count.
+@pytest.mark.parametrize("harness", ["claude"])
+@pytest.mark.parametrize(
+    "setup", [{"env": {"FAKE_CLAUDE_LIMIT": "1", "FAKE_LIMIT_SPENDS": spends}} for spends in ("claude", "claude,codex")]
+)
+def test_a_fallback_chain_stops_before_a_third_usage_segment(api, computer):
+    from backend.store import H
+
+    spends = computer.env["FAKE_LIMIT_SPENDS"]
+    view = get(api, "providers")
+    saved = api.put(
+        "/api/v2/providers",
+        json={
+            "enabled": ["anthropic", "openai", "google"],
+            "model": view["default"]["model"] or "",
+            "expected_revision": view["revision"],
+            "auto_fallback": True,
+        },
+        headers={"Authorization": "Bearer ana-test", "Idempotency-Key": H.new_id()},
+    )
+    assert saved.status_code == 200, saved.text
+    computer.start()
+    post(api, "chat/ops", {"text": "Please LIMIT yourself"})
+    # A limited attempt can be retried immediately on another ready provider. Keep this attempt's identity.
+    attempt = until(lambda: (computer.attempts() or [None])[0], "the first attempt")
+    aid = attempt["id"]
+    result = until(lambda: next((a["result"] for a in computer.attempts() if a["id"] == aid), None), "the completion")
+    hops = [
+        e["payload"]["fallback"]
+        for e in computer.events(aid)
+        if e["kind"] == "diagnostic" and e["payload"].get("fallback")
+    ]
+    segments = [s["runtime"] for s in result["usage"]["segments"]]
+    if spends == "claude":  # Codex refused with nothing spent: Antigravity still takes the turn
+        assert result["outcome"] == "completed" and result["fallback"] == "antigravity" and not result.get("limited")
+        assert hops == ["codex", "antigravity"]
+        assert segments == ["claude", "antigravity"]
+    else:  # No third hop in this attempt; the server takes its two segments.
+        assert result.get("limited") and result["fallback"] == "codex"
+        assert hops == ["codex"]
+        assert segments == ["claude", "codex"]
+    made = next(r["ran_on"] for r in get(api, "bots/ops/turns") if r["id"] == aid)
+    assert [s["runtime"] for s in made["segments"]] == segments
+
+
+# Steering is a Claude Code, Codex and pi feature (steer in drive); subscription profiles are Claude Code and Codex
+# ones (runner-rs/src/profiles.rs).
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("setup", [{"env": {"FAKE_SLOW": "8"}}])
+def test_a_message_sent_mid_turn_is_steered_into_it_once(api, computer):
+    computer.start()
+    first = post(api, "chat/ops", {"text": "Please go SLOW"})
+    attempt = until(lambda: running_with_text(computer), "the streamed first text")
+    post(api, "chat/ops", {"text": "Also count the Acme invoices"})
+    until(lambda: (computer.attempts()[-1]["result"] or {}).get("outcome"), "the steered turn's completion", timeout=40)
+    delivered = [c for c in computer.calls() if "Acme invoices" in (c.get("steer") or c.get("prompt") or "")]
+    assert len(delivered) == 1
+    assert [a["id"] for a in computer.attempts()] == [attempt["id"]]  # no turn of its own
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute(
+                "SELECT count(*) FROM attempt_inputs WHERE attempt_id=? AND acked_at IS NOT NULL", (attempt["id"],)
+            ).fetchone()[0]
+            == 1
+        )
+    assert reply_to(api, first["conversation_id"])
+
+
+@pytest.fixture
+def profiled(tmp_path):
+    directory = tmp_path / "profiles" / "acme"
+    for runtime in ("claude", "codex"):
+        (directory / runtime).mkdir(parents=True)
+    return directory
+
+
+# A computer whose one login is a profile (`default_profile`) runs every bot there; a bot's own `bot_profiles` entry,
+# from before one login per computer (#1259), is ignored.
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_computer_whose_login_is_a_profile_runs_its_bots_in_that_home(
+    api, live, tmp_path, harness, profiled, rust_binary
+):
+    other = tmp_path / "profiles" / "other"
+    machine = Computer(
+        api,
+        live,
+        tmp_path,
+        harness,
+        rust_binary,
+        registration={
+            "profiles": {"acme": {"dir": str(profiled)}, "other": {"dir": str(other)}},
+            "default_profile": "acme",
+            "bot_profiles": {"ops": "other"},
+        },
+    )
+    try:
+        machine.start()
+        assert machine.readiness()["ops"]["profile"] == "acme"
+        msg = post(api, "chat/ops", {"text": "Please answer on the Acme subscription"})
+        until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
+        env = machine.prompts()[-1]["env"]
+        assert env["HOME" if harness == "claude" else "CODEX_HOME"] == str(profiled / harness)
+        result = until(lambda: machine.attempts()[-1]["result"], "the completion")
+        assert result["profile_used"] == "acme"
+    finally:
+        machine.stop()
+
+
+# The signed-in account a computer reports per tool (#610): allow-listed fields only, Codex's without a token refresh.
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_the_signed_in_account_reaches_readiness_without_anything_token_like(api, computer):
+    computer.start()
+
+    def account():
+        with api.app.state.store.read() as c:
+            row = c.execute(
+                "SELECT readiness FROM runners_with_state WHERE id=?", (computer.registration["runner_id"],)
+            ).fetchone()
+        return json.loads(row[0] or "{}").get("runtimes", {}).get(computer.runtime, {}).get("account")
+
+    got = until(account, "the account in readiness", timeout=40)
+    got.pop("checked_at")
+    if computer.runtime == "codex":
+        # The fake answers account/read only when asked without a token refresh.
+        assert got == {"email": "dev@acme.example", "plan": "pro", "kind": "subscription"}
+    else:
+        assert got == {"email": "ops@acme.example", "plan": "max", "org": "Acme Ltd"}
+    with api.app.state.store.read() as c:
+        stored = json.dumps([list(r) for r in c.execute("SELECT readiness FROM runners_with_state")])
+    assert "sk-ant-oat01" not in stored and "acme-org-0001" not in stored
+
+
+def runtime_row(api, computer):
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT readiness FROM runners_with_state WHERE id=?", (computer.registration["runner_id"],)
+        ).fetchone()
+    return json.loads(row[0] or "{}").get("runtimes", {}).get(computer.runtime, {})
+
+
+def last_heartbeat(api, computer):
+    """When the computer last reported in: each heartbeat moves it."""
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT last_seen_at FROM runners_with_state WHERE id=?", (computer.registration["runner_id"],)
+        ).fetchone()
+    return row[0] if row else None
+
+
+# The computer's own login's usage windows reach the heartbeat with their percentages: Claude's from its turns'
+# rate_limit_event (`unifiedWindows`), Codex's from the idle app-server read, with no turn spent to read them.
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_the_own_logins_usage_windows_reach_the_heartbeat_with_percentages(api, computer):
+    computer.start()
+
+    def windows():
+        row = runtime_row(api, computer)
+        got = tuple((row.get(w) or {}).get("used_percent") for w in ("five_hour", "weekly"))
+        return got if None not in got else None
+
+    if computer.runtime == "claude":
+        assert windows() is None, "Claude reads its usage only from a turn"
+        first = post(api, "chat/ops", {"text": "Please answer locally"})
+        until(lambda: reply_to(api, first["conversation_id"]), "the bot's reply")
+        assert until(windows, "Claude's windows in readiness", timeout=40) == (53, 17)
+        assert runtime_row(api, computer)["five_hour"]["status"] == "allowed"
+    else:
+        assert until(windows, "Codex's windows in readiness", timeout=40) == (40, 12)
+        assert not computer.prompts() and not any(c.get("method") == "turn/start" for c in computer.calls())
+        assert any(c.get("method") == "account/rateLimits/read" for c in computer.calls())
+    row = runtime_row(api, computer)
+    assert {"resets_at", "reported_at"} <= set(row["weekly"]) and row["account"]["plan"] in ("max", "pro")
+
+
+# An API-key Codex login has no plan usage: the server refuses to read it, so it is never asked.
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize("setup", [{"env": {"FAKE_CODEX_LOGIN": "apikey"}}])
+def test_an_api_key_codex_login_is_never_asked_for_plan_usage(api, computer):
+    computer.start()
+    until(
+        lambda: (runtime_row(api, computer).get("account") or {}).get("kind") == "api_key",
+        "the API-key account",
+        timeout=40,
+    )
+    beat = last_heartbeat(api, computer)
+    until(
+        lambda: last_heartbeat(api, computer) not in (None, beat), "a heartbeat after the API-key account", timeout=40
+    )
+    row = runtime_row(api, computer)
+    assert "weekly" not in row and "five_hour" not in row
+    assert not any(c.get("method") == "account/rateLimits/read" for c in computer.calls())
+
+
+# Task lanes run at once on a ChatGPT login, the one that once serialized them. They use the original login home.
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize(
+    "setup",
+    [
+        {
+            "bot": {"session": "task"},
+            "git": True,
+            "registration": {"capacity": 4},
+            "env": {"FAKE_CODEX_LOGIN": "chatgpt"},
+        }
+    ],
+)
+def test_two_tasks_of_one_bot_run_side_by_side_in_their_own_lanes(api, computer, tmp_path):
+    release = slow_until(computer, tmp_path)
+    computer.start()
+    for title in ("SLOW first", "SLOW second"):
+        post(api, "tasks", {"owner": "ops", "title": title, "body": "Please do " + title + "."})
+    both_started(computer, release)
+    until(
+        lambda: len([c for c in computer.calls() if c.get("method") == "turn/completed"]) == 2,
+        "both task turns",
+        timeout=60,
+    )
+    turns = codex_turns(computer)
+    waits = [
+        e
+        for a in computer.attempts()
+        for e in computer.events(a["id"])
+        if e["kind"] == "status" and e["payload"].get("waiting")
+    ]
+    assert len(turns) == 2 and turns[1][0] < turns[0][1] and not waits, (turns, waits)
+    done = until(
+        lambda: (lambda rows: rows if len(rows) == 2 and all(a["result"] for a in rows) else None)(computer.attempts()),
+        "both results",
+    )
+    assert [a["result"]["outcome"] for a in done] == ["completed", "completed"]
+
+
+# Two Codex bots use the same original ChatGPT login and overlap their turns, with no waiting event or label.
+@pytest.mark.parametrize("harness", ["codex"])
+@pytest.mark.parametrize("setup", [{"registration": {"capacity": 4}}])
+def test_two_bots_on_one_chatgpt_login_run_at_once_without_waiting(api, computer, tmp_path):
+    add_bot(api, computer, tmp_path, "finance")
+    release = slow_until(computer, tmp_path)
+    computer.start()
+    until(lambda: computer.readiness().get("finance", {}).get("ready"), "the second bot's readiness")
+    chats = {bot: post(api, f"chat/{bot}", {"text": "Please be SLOW"})["conversation_id"] for bot in ("ops", "finance")}
+    both_started(computer, release)
+    # Both app-servers start a turn before either finishes; both chats show running, with no login wait.
+    for b, cid in chats.items():
+        until(lambda b=b, cid=cid: reply_to(api, cid, bot=b), f"{b}'s reply", timeout=40)
+    turns = codex_turns(computer)
+    assert len(turns) == 2 and turns[1][0] < turns[0][1], turns
+    homes = {p["env"]["CODEX_HOME"] for p in computer.prompts() if p.get("harness") == "codex"}
+    assert homes == {computer.env["CODEX_HOME"]}, homes
+    for b in chats:
+        attempt = until(
+            lambda b=b: (lambda rows: rows[-1] if rows and rows[-1]["result"] else None)(
+                bot_attempts(api, computer, b)
+            ),
+            f"{b}'s completion",
+        )
+        assert attempt["result"]["outcome"] == "completed" and not attempt["result"].get("fallback")
+        assert waits_of(computer, attempt["id"]) == []
+
+
+def waits_of(computer, aid):
+    return [
+        e["payload"]["waiting"] for e in computer.events(aid) if e["kind"] == "status" and "waiting" in e["payload"]
+    ]
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+@pytest.mark.parametrize("setup", [{"bot": {"template": "agent-ops"}, "git": True}])
+def test_a_built_in_bots_product_files_follow_the_release_before_its_turn(api, computer, tmp_path):
+    computer.start()
+    first = post(api, "chat/ops", {"text": "Please answer locally"})
+    until(lambda: reply_to(api, first["conversation_id"]), "the bot's reply")
+    repo = tmp_path / "projects" / "bot-ops"
+    stamp = json.loads((repo / ".tico-template.json").read_text())
+    assert stamp["template"] == "agent-ops" and "AGENTS.md" in stamp["files"]
+    agent = (repo / "AGENTS.md").read_text()
+    assert agent != "# Ops\n\nAnswer the Acme team.\n" and "{{" not in agent.splitlines()[0]
+    # Committed in the checkout (the turn's own push carries it; this fixture's file remote takes no push).
+    log = subprocess.run(
+        ["git", "-C", str(repo), "log", "--format=%s", "main"], capture_output=True, text=True, check=True
+    ).stdout
+    # The refresh comes first; the runner then adds Tico's standing section to AGENTS.md in its own commit.
+    newest, refresh = log.splitlines()[:2]
+    assert newest.startswith("Instructions: AGENTS.md") and "<!-- tico:standing" in agent, log
+    assert refresh.startswith("Refresh ") and "from the agent-ops template" in refresh, log
+
+
+def git(cwd, *args):
+    done = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "init.defaultBranch=main",
+            *args,
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+            "HOME": str(cwd),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_task_turn_works_in_its_own_worktree_with_the_tasks_repo_and_pushes_its_run(api, computer, tmp_path):
+    projects = tmp_path / "projects"
+    # The bot's repository tracks a local remote; the task's product checkout is a worktree of a base clone.
+    bot_remote = tmp_path / "remotes" / "bot-ops.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(bot_remote))
+    repo = projects / "bot-ops"
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Ops starts")
+    git(repo, "remote", "add", "origin", str(bot_remote))
+    git(repo, "push", "-q", "-u", "origin", "main")
+    product_remote = tmp_path / "remotes" / "product.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(product_remote))
+    seed = tmp_path / "product-seed"
+    git(tmp_path, "clone", "-q", str(product_remote), str(seed))
+    (seed / "AGENTS.md").write_text("Run the product tests before every commit.\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", "Product rules")
+    git(seed, "push", "-q", "origin", "main")
+    base = projects / "repos" / "org__product"
+    git(tmp_path, "clone", "-q", str(product_remote), str(base))
+    git(base, "remote", "set-url", "origin", "https://github.com/org/product.git")
+    git(base, "worktree", "add", "-q", "-b", "tico/feature", str(projects / "work" / "product"))
+    with api.app.state.store.transaction() as c:
+        BS.write(
+            c,
+            'ops',
+            {
+                'name': 'ops',
+                'runtime': computer.harness,
+                'model': MODELS[computer.harness],
+                'status': 'active',
+                'session': 'task',
+            },
+        )
+    computer.start()
+
+    task = post(api, "tasks", {"owner": "ops", "title": "Build product", "body": "Please build the product."})
+    until(lambda: any(a["state"] == "completed" for a in computer.attempts()), "the task's first turn")
+    link = post(
+        api,
+        f"tasks/{task['id']}/worktrees/attach",
+        {"path": "work/product", "repo": "org/product", "branch": "tico/feature"},
+    )
+
+    def certified():
+        # Each config change is a full readiness pass, which inspects the computer's worktrees. Checks half a second
+        # apart give each pass time to finish before the next change starts another, and none starts once it is ready.
+        with api.app.state.store.transaction() as c:
+            row = c.execute("SELECT state, detail FROM task_links WHERE id=?", (link["link_id"],)).fetchone()
+            ready = row["state"] == "present" and json.loads(row["detail"])["checkout_state"] == "ready"
+            if not ready:
+                BS.update(c, 'ops', {'touched': time.monotonic()})
+        return ready
+
+    until(certified, "the attached worktree reported ready", timeout=60, every=0.5)
+
+    post(api, "chat/ops", {"text": "REMEMBER what the build taught you", "refs": {"task": task["id"]}})
+    second = until(
+        lambda: next((a for a in computer.attempts()[1:] if a["state"] == "completed"), None),
+        "the turn with the worktree",
+    )
+    call = computer.prompts()[-1]
+    session = projects / "sessions" / "bot-ops" / task["id"]
+    assert Path(call["cwd"]).resolve() == session.resolve()
+    assert "Repo rules for org/product: how to write code there" in call["prompt"]
+    assert "Run the product tests before every commit." in call["prompt"]
+    assert call["argv"][call["argv"].index("--add-dir") + 1] == str(projects / "work" / "product")
+    # The lesson the turn left is committed with its run and lands on the bot's remote.
+    trailer = f"Tico-Run: {second['id']}"
+    until(
+        lambda: trailer in git(tmp_path, "--git-dir", str(bot_remote), "log", "--format=%B", "main"),
+        "the turn's memory pushed",
+    )
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_claude_turn_gets_only_tico_declared_and_project_mcp_servers(api, computer):
+    # --strict-mcp-config on every turn keeps out the operator's own servers; the repo's .mcp.json still counts.
+    repo = Path(computer.config).parent.parent / "projects" / "bot-ops"
+    # An agent Tico runs is listed no hub tools, so no `tico` server starts for it, and a project's own `tico` (the
+    # hub's reserved name) never does.
+    (repo / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"acme-docs": {"command": "acme-docs"}, "tico": {"command": "not-the-hub"}}})
+    )
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please answer locally"})
+    until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
+    argv = computer.prompts()[-1]["argv"]
+    assert "--strict-mcp-config" in argv
+    servers = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
+    assert "acme-docs" in servers
+    assert "tico" not in servers
+    assert "hub" not in servers
+
+
+@pytest.mark.parametrize("harness", ["claude"])  # a watcher runs without a model: one harness is the whole path
+def test_a_declared_watcher_runs_without_a_model_and_its_event_opens_a_task(api, computer):
+    repo = Path(computer.config).parent.parent / "projects" / "bot-ops"
+    (repo / "software").mkdir()
+    (repo / "software" / "watch.py").write_text(
+        "import os\n"
+        "print('tico-event {\"op\": \"task\", \"key\": \"acme:1\", \"title\": \"Acme ticket\", \"body\": \"From HQ\"}')\n"
+        "print('HUB_TOKEN set: ' + ('yes' if os.environ.get('HUB_TOKEN') else 'no'))\n"
+    )
+    with (repo / "bot.yaml").open("a") as manifest:
+        manifest.write("watchers:\n  - name: acme-hq\n    run: software/watch.py\n    every: 1m\n")
+    computer.start()
+
+    def ran():
+        with api.app.state.store.read() as c:
+            return c.execute(
+                "SELECT exit_code, events, output FROM watcher_runs WHERE bot='ops' AND name='acme-hq'"
+            ).fetchone()
+
+    exit_code, events, output = until(ran, "the watcher's report", timeout=60)
+    assert (exit_code, events, output) == (0, 1, "HUB_TOKEN set: no")
+    with api.app.state.store.read() as c:
+        task = c.execute(
+            "SELECT t.title FROM watcher_items w JOIN tasks t ON t.id=w.task_id WHERE w.bot='ops' AND w.key='acme:1'"
+        ).fetchone()
+    assert task[0] == "Acme ticket"
+
+
+@pytest.mark.parametrize("harness", ["claude"])  # the runner publishes from the turn's folder, whatever the harness
+def test_a_completed_turn_publishes_the_bots_report_as_a_tico_file(api, computer):
+    computer.start()
+    msg = post(api, "chat/ops", {"text": "Please PUBLISH the report"})
+    until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")
+
+    def published():
+        with api.app.state.store.read() as c:
+            return [tuple(r) for r in c.execute("SELECT title, kind FROM bot_files WHERE bot_id='ops'")]
+
+    assert until(published, "the published file") == [("acme.md", "document")]
+
+
+def test_python_m_runner_support_run_is_the_rust_runner_and_says_so_in_readiness(api, live, tmp_path, rust_binary):
+    """What launchd, systemd and the image start: `python -m runner_support run` with
+    no engine setting execs the Rust runner, which reports its engine and build, and follows the server's release (it
+    reports one)."""
+    machine = Computer(api, live, tmp_path, "claude", rust_binary, shim=True, env={"TICO_RUNNER_BIN": str(rust_binary)})
+    try:
+        machine.start()
+        with api.app.state.store.read() as c:
+            row = c.execute(
+                "SELECT readiness FROM runners_with_state WHERE id=?", (machine.registration["runner_id"],)
+            ).fetchone()
+        from runner_support.engine import source_id
+
+        reported = json.loads(row[0])["engine"]
+        assert (reported["name"], reported["build"]) == ("rust", source_id(ROOT))
+        assert re.search(r"Tico runner \S+ \(rust\) started", machine.output.read_text())
+    finally:
+        machine.stop()
+
+
+@pytest.mark.parametrize("harness", ["claude"])
+def test_a_runner_whose_github_fetch_hangs_still_sends_its_first_heartbeat(api, computer, tmp_path):
+    """On a server that names no release (this one) the runner checks its checkout against GitHub's main. GitHub was slow,
+    the heartbeat waited for that `git fetch` and came 30 s late, past start's wait (#4704). Here the fetch waits until the
+    test lets it go, and the first heartbeat must arrive while it still waits."""
+    held, release = tmp_path / "fetch-held", tmp_path / "fetch-release"
+    # First on the runner's PATH (Computer's bin folder): only the fetch of main waits, at most a minute; the rest is git.
+    (tmp_path / "bin" / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" fetch --quiet origin main "*)\n'
+        f"  echo $$ > '{held}'; i=0\n"
+        f"  while [ ! -e '{release}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done; exit 0;;\n"
+        "esac\n"
+        f"exec '{shutil.which('git')}' \"$@\"\n"
+    )
+    (tmp_path / "bin" / "git").chmod(0o755)
+    try:
+        computer.start()
+        # The heartbeat came while the fetch was still waiting: it never waits on GitHub.
+        pid = int(until(lambda: held.exists() and held.read_text().strip(), "the runner's fetch of main"))
+        os.kill(pid, 0)  # raises ProcessLookupError once the fetch has ended
+        assert not release.exists()
+    finally:
+        release.touch()
+
+
+# What Cloudflare's bot protection refuses before a request reaches Tico: no user agent, or a library's default one.
+# Matched on every product token, since a default can lead with another (aiohttp's is `Python/3.12 aiohttp/3.10.11`).
+DEFAULT_AGENTS = (
+    "python-requests/",
+    "python-urllib/",
+    "python-httpx/",
+    "aiohttp/",
+    "go-http-client/",
+    "curl/",
+    "wget/",
+    "okhttp/",
+    "java/",
+    "node",
+    "undici",
+    "axios/",
+    "libwww-perl/",
+)
+
+
+def refused_agent(agent):
+    return not agent or any(token.lower().startswith(DEFAULT_AGENTS) for token in agent.split())
+
+
+def status_of(response):
+    parts = response.split(b"\r\n", 1)[0].split(b" ")
+    return int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+
+
+class RefusingProxy:
+    """A proxy in front of the test API that answers 403 to a default user agent, as a real install behind Cloudflare
+    does; CI talks to Tico directly and never sees it. One request per connection (it forwards `Connection: close`),
+    so every request is judged: `refused` keeps (method, path, user agent) and `passed` adds the server's status."""
+
+    def __init__(self, upstream):
+        host, port = upstream.removeprefix("http://").rsplit(":", 1)
+        self.upstream = (host, int(port))
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.settimeout(0.1)  # accept wakes to see `stopping`: closing the socket does not interrupt it
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        self.refused, self.passed, self.workers = [], [], []
+        self.stopping = threading.Event()
+        self.acceptor = threading.Thread(target=self.accept, daemon=True)
+        self.acceptor.start()
+
+    def close(self):
+        self.stopping.set()
+        for thread in [self.acceptor, *self.workers]:
+            thread.join(timeout=10)
+        self.listener.close()
+        assert not any(t.is_alive() for t in [self.acceptor, *self.workers]), "the proxy's threads did not stop"
+
+    def accept(self):
+        while not self.stopping.is_set():
+            try:
+                client, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            client.settimeout(None)
+            worker = threading.Thread(target=self.serve, args=(client,), daemon=True)
+            self.workers.append(worker)
+            worker.start()
+
+    def serve(self, client):
+        with client:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = client.recv(65536)
+                if not chunk:
+                    return
+                head += chunk
+            head, rest = head.split(b"\r\n\r\n", 1)
+            start, *fields = head.decode("latin-1").split("\r\n")
+            method, target = start.split(" ")[:2]
+            fields = [f for f in fields if f.split(":", 1)[0].strip().lower() not in ("connection", "keep-alive")]
+            agent = next((f.split(":", 1)[1].strip() for f in fields if f.lower().startswith("user-agent:")), "")
+            path = target.split("?", 1)[0]
+            if refused_agent(agent):
+                self.refused.append((method, path, agent))
+                client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+            with socket.create_connection(self.upstream) as upstream:
+                forwarded = "\r\n".join([start, *fields, "Connection: close"]).encode("latin-1")
+                upstream.sendall(forwarded + b"\r\n\r\n" + rest)
+                # The rest of a request body, and the client hanging up.
+                threading.Thread(target=self.pump, args=(client, upstream), daemon=True).start()
+                try:
+                    response = b""
+                    while b"\r\n" not in response:  # the whole status line, however the reads split it
+                        chunk = upstream.recv(65536)
+                        if not chunk:
+                            break
+                        response += chunk
+                    self.passed.append((method, path, agent, status_of(response)))
+                    while response:
+                        client.sendall(response)
+                        response = upstream.recv(65536)
+                    # A shutdown, not just a close: the pump blocked reading the client would hold the connection open.
+                    client.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def pump(client, upstream):
+        try:
+            while chunk := client.recv(65536):
+                upstream.sendall(chunk)
+        except OSError:
+            pass
+        try:
+            upstream.shutdown(socket.SHUT_RDWR)  # the client hung up: so does the server's side of a held stream
+        except OSError:
+            pass
+
+
+def test_behind_a_proxy_that_refuses_default_user_agents_the_runner_and_hub_get_through(
+    api, live, tmp_path, rust_binary
+):
+    """A real install sits behind Cloudflare, which refuses a library's default user agent: v0.3.28's runners silently
+    stopped receiving events when the stream request went out without Tico's own. Here the runner and the `tico` CLI
+    reach the server only through such a proxy: the event stream opens, a turn runs, and no request is refused."""
+    proxy = RefusingProxy(live)
+    machine = Computer(api, live, tmp_path, "claude", rust_binary, registration={"url": proxy.url})
+    try:
+        machine.start()
+        msg = post(api, "chat/ops", {"text": "Please answer locally"})
+        assert until(lambda: reply_to(api, msg["conversation_id"]), "the bot's reply")["body"] == "Acme reply."
+        until(lambda: machine.attempts() and machine.attempts()[-1]["state"] == "completed", "the completed attempt")
+        events = "/api/v2/runners/me/events"
+        until(lambda: any(r[1] == events for r in proxy.passed + proxy.refused), "the event stream request")
+        hub = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "hub"), "whoami"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**machine.env, "HUB_API_URL": proxy.url, "HUB_TOKEN": "ana-test"},
+        )
+        assert proxy.refused == [], f"refused for its user agent: {proxy.refused}"
+        assert [r[3] for r in proxy.passed if r[1] == events][:1] == [200], proxy.passed
+        assert hub.returncode == 0, hub.stderr[-2000:]
+    finally:
+        machine.stop()
+        proxy.close()

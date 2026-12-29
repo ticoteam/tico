@@ -1,0 +1,49 @@
+{
+  "name": "tico-desktop",
+  "productName": "Tico",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tico on your desk: a thin frame around each company's own web app.",
+  "author": "Tico",
+  "homepage": "https://github.com/ticoteam/tico",
+  "license": "Apache-2.0",
+  "main": "dist/main/main.js",
+  "engines": {
+    "node": ">=24.15"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs && node scripts/copy-local.mjs",
+    "dev": "npm run build && electron .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "smoke": "npm run build && node scripts/smoke.mjs",
+    "pack:mac": "npm run build && electron-builder --mac --dir"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1",
+    "electron-updater": "6.8.12",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2"
+  },
+  "overrides": {
+    "@electron/rebuild": {
+      "node-gyp": "13.2.0"
+    },
+    "app-builder-lib": {
+      "minimatch@^9.0.3": "11.0.21",
+      "minimatch@^10.2.5": "11.0.21",
+      "tar": "8.0.5",
+      "semver@~7.7.3": "7.8.6"
+    },
+    "electron-updater": {
+      "semver@~7.7.3": "7.8.6"
+    }
+  }
+}

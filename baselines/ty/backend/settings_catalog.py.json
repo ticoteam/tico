@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/settings_catalog.py": [
+      {
+        "rule": "not-callable",
+        "startColumn": 67,
+        "endColumn": 13,
+        "lineCount": 3
+      }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "clients/environments.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 63,
+        "endColumn": 98,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 76,
+        "endColumn": 111,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 70,
+        "endColumn": 105,
+        "lineCount": 1
+      }
+    ]
+  }
+}

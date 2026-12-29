@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/item_sources/jira.py": [
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 72,
+        "endColumn": 110,
+        "lineCount": 1
+      }
+    ]
+  }
+}

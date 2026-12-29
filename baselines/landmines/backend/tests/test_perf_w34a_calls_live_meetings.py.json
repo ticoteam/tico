@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w34a_calls_live_meetings.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

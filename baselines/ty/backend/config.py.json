@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/config.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 12,
+        "endColumn": 64,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 12,
+        "endColumn": 92,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 12,
+        "endColumn": 64,
+        "lineCount": 1
+      }
+    ]
+  }
+}

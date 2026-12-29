@@ -1,0 +1,5 @@
+{
+  "backend/migrations/20261204220000_acl_epoch_and_personal_taint.py": {
+    "no-new-db-trigger": 1
+  }
+}

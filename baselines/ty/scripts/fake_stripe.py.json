@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/fake_stripe.py": [
+      {
+        "rule": "lost-keyword-for-regular-parameter",
+        "startColumn": 8,
+        "endColumn": 58,
+        "lineCount": 1
+      }
+    ]
+  }
+}

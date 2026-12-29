@@ -1,0 +1,35 @@
+/* A day's group and a hold the person can lift, among a chat's messages (FeedLines.tsx). The group's head is a .did
+   line that is a button: it opens its rows in place, under the line. */
+.feed-head{width:100%;padding:0;border:0;background:none;font:inherit;text-align:left;cursor:pointer;border-radius:var(--r-row)}
+.feed-head:hover{color:var(--ink-2)}
+.feed-head:focus-visible{outline-offset:var(--focus-gap-in)}
+.feed-group.is-done .did-ico{color:var(--st-done)}
+.feed-chev{display:flex;flex:none;transition:transform .15s}
+.feed-chev .ico{width:12px;height:12px}
+.feed-head[aria-expanded="true"] .feed-chev{transform:rotate(90deg)}
+:root[data-motion="off"] .feed-chev{transition:none}
+/* a run of finished tasks: its count in ink, and under it the ✓ lines as they were */
+.feed-group.is-run .feed-head b{font-weight:var(--w-strong);color:var(--ink-2)}
+.feed-run{display:flex;flex-direction:column}
+.feed-rows{margin:0 0 var(--s-2) var(--s-6);padding:0 0 0 var(--s-2h);list-style:none;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:var(--s-1);font-size:var(--t-sm);color:var(--ink-2)}
+.feed-rows a{color:inherit}
+.feed-more{color:var(--muted)}
+.feed-blocker{display:flex;align-items:center;gap:var(--s-2h);margin:var(--s-2) 0;padding:var(--s-2) var(--s-2h);border-radius:var(--r-row);background:color-mix(in srgb,var(--st-ask) 9%,transparent);font-size:var(--t-sm);color:var(--ink)}
+.feed-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
+.feed-line{flex:1 1 auto;min-width:0}
+.feed-fix{flex:none;text-decoration:none}
+/* Tico's routine report: the line in ink, the rest after its ": " quiet (quiet.ts). Its words wrap: none is cut */
+.did.is-report{align-items:flex-start;color:var(--ink-2)}
+.did.is-report>span:last-child{padding:var(--s-0) 0;white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.did.is-report .did-detail{margin-left:var(--s-2);color:var(--muted);white-space:normal}
+/* who and when over the first report of a run, as over a message: Tico's face, its name, the time quiet */
+.report-who{display:flex;align-items:center;gap:var(--s-1h);margin:var(--s-3) 0 var(--s-0)}
+.report-who b{font-weight:var(--w-strong)}
+.report-who time{font-size:var(--t-xs);color:var(--muted)}
+.chat-body .vl-item:has(>.report-who)>.report-who+.did.is-report{margin-top:var(--s-0)}
+/* a past day of updates alone, folded: the chevron, the day, its count; it opens in place */
+.quiet-day{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;margin:0;padding:0;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-sm);text-align:left;cursor:pointer}
+.quiet-day:hover{color:var(--ink-2)}
+.quiet-day:focus-visible{outline-offset:var(--focus-gap-in)}
+.quiet-day .feed-chev{color:var(--faint)}
+.quiet-day[aria-expanded="true"] .feed-chev{transform:rotate(90deg)}

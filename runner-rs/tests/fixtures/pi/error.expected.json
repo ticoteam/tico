@@ -1,0 +1,18 @@
+[
+ {
+  "kind": "status",
+  "state": "active"
+ },
+ {
+  "kind": "thread_confirmed"
+ },
+ {
+  "kind": "turn_failed",
+  "error": "429 Rate limit exceeded: free-models-per-day",
+  "limit": true
+ },
+ {
+  "kind": "status",
+  "state": "idle"
+ }
+]

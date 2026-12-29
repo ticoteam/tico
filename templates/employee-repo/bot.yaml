@@ -1,0 +1,24 @@
+name: CHANGE-ME              # slug, matches bot-<name> and owner:<name>
+display_name: "Change Me"
+labels: [owner:CHANGE-ME]
+reads: []                    # other bot-* repos to clone read-only
+slack_channel: "#agents"
+# Runtime and model come from the team's provider choice (Settings > Computers).
+# Override here only if this bot needs something different:
+# runtime: <runtime>
+# model: <model id>
+# reasoning_effort: high
+# max_run_minutes: 120  # default 1440 (24 hours); lower it only for a short routine
+# Routines are automations in Tico, not lines here: `tico automation create --file -` from a run,
+# or the Automations page on the site (docs/routines.md).
+# What this bot may touch. Shown in the Tico app. See Tico policies/access.md.
+# tools:
+#   - service: gmail
+#     identity: "owner@example.com"
+#     can: [read, draft]          # send only with send access; Tico's sending policy decides
+#     env: GMAIL_CREDENTIALS      # store a Credential and grant it to this bot
+# Files: what the runner lists on this bot's page after a completed run (docs/files.md). Default is
+# reports/ and artifacts/; `publish: []` turns it off.
+# files:
+#   publish: [reports/, artifacts/]
+tools: []

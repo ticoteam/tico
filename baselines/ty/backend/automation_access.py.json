@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/automation_access.py": [
+      {
+        "rule": "not-iterable",
+        "startColumn": 22,
+        "endColumn": 62,
+        "lineCount": 1
+      }
+    ]
+  }
+}

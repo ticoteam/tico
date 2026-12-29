@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_list_read_costs.py": {
+    "no-time-machine-with-api": 1
+  }
+}

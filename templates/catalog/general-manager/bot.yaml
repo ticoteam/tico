@@ -1,0 +1,8 @@
+name: general-manager               # the slug: it matches the repository bot-general-manager and the label owner:general-manager
+display_name: "General Manager"
+labels: [owner:general-manager]
+reads: []                        # other bot repositories this one may clone read-only
+
+# No routines and no watchers: it never thinks on a schedule. Tico hands it a General task only when one needs its manager
+# (backend/never_stuck.py).
+tools: []

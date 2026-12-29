@@ -1,0 +1,5 @@
+{
+  "web/src/features/team/Screen.tsx": {
+    "no-volatile-use-actor": 1
+  }
+}

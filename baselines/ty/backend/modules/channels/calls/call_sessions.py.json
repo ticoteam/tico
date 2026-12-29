@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/calls/call_sessions.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 12,
+        "endColumn": 60,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 62,
+        "endColumn": 94,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 103,
+        "lineCount": 1
+      }
+    ]
+  }
+}

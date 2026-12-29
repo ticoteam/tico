@@ -1,0 +1,5 @@
+{
+  "backend/waiting_on.py": {
+    "no-wide-select-star": 1
+  }
+}

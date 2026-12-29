@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w8c_bots_needs_sse.py": {
+    "no-unscoped-trace-callback": 3
+  }
+}

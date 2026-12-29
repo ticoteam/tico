@@ -1,0 +1,7 @@
+{
+  "backend/tests/test_demo_coverage.py": {
+    "count-tolerance": 1,
+    "no-ephemeral-port-race": 1,
+    "or-assert": 1
+  }
+}

@@ -1,0 +1,190 @@
+/* shell/phone/phone.css: the phone, four rows. The page with the cards that stand over it (an open chat < Tico < the
+   menu, a sheet) in one place; under it the dock (what holds the bottom: a task's decision); under that the offline bar
+   while offline; under that the bar: Tico's mark, the box, ≡. A card up fills the first row, under the status bar;
+   Tico's card and a chat's reach down into the bar, their box between the mark and ≡ (the Inbox's reply box too); the
+   others wait out of sight.
+
+   State on .phone (React):  data-card="none|tico|menu|chat"  data-under="tico|chat" (the card in view under a sheet)
+                             data-sheet (the menu, or a chat over Tico's card, lies over what is up)  data-tray (Inbox)
+   State on a card (React):  .is-up  .is-sheet
+   State on .phone (set by hand, never by React):  data-typing="tico|menu|chat|dock|page"  style --kb  --vv-top */
+
+/* the document never scrolls (platforms.md 2.1). The stack clips rather than hides: a hidden box still scrolls when
+   something in it takes focus, which strands what is inside mid-screen. */
+html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-behavior:none}
+
+.phone{position:fixed;left:0;right:0;top:0;height:100dvh;overflow:clip;background:var(--ground);isolation:isolate;color:var(--ink);overscroll-behavior:none;
+  display:grid;grid-template-rows:minmax(0,1fr) auto auto auto;grid-template-columns:minmax(0,1fr);
+  --sat:env(safe-area-inset-top,0px);
+  --sab:max(env(safe-area-inset-bottom,0px),8px);
+  --tabbar:calc(var(--sab) + 56px);   /* the bar of icons, with the home indicator's room under it */
+  --kb:0px;--vv-top:0px;animation:bar-words 0s 1s backwards;
+  --c-tico:var(--surface-tico);--c-menu:var(--surface-nav);--c-chat:var(--surface-chat)}   /* the desktop's layer tones (tokens.css, elevation) */
+
+/* a live call on another page: its bar heads the window, under the status bar, and the phone takes the room under it */
+.shell-col:has(>.phone)>.call-top{height:52px;margin-top:calc(env(safe-area-inset-top,0px) + var(--gap-pane))}
+.shell-col:has(>.call-top)>.phone{--sat:0px;--page-top:0px;--cb-room:calc(env(safe-area-inset-top,0px) + var(--gap-pane) + 52px);top:var(--cb-room);height:calc(100dvh - var(--cb-room))}
+
+/* the page and the cards: the first row, one over another */
+.phone>:is(.pg,.ly){grid-row:1;grid-column:1;position:relative;min-height:0;margin:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);display:flex;flex-direction:column;overflow:hidden}
+/* the page's own sheet fills it (a call's controls at the bottom, not under its content) */
+.phone>.pg>*{flex:1;min-height:0;height:auto}
+/* A section's strip of pages over each of them (desk/SectionStrip.tsx): its own row, scrolled sideways */
+.phone>.pg>.desk-kids{flex:none;overflow-x:auto;padding:var(--s-1) var(--s-2) 0 var(--s-4)} /* the first name on the title's edge */
+.phone>.pg{z-index:var(--z-page);background:var(--surface-page);--surface:var(--surface-page)}
+.phone>.ly{padding-top:var(--sat);visibility:hidden}
+.phone>.ly.is-up{visibility:visible}
+.phone>.ly:focus{outline:none}
+.phone>.ly-chat{z-index:var(--z-chat);background:var(--c-chat);--surface:var(--c-chat)}
+.phone>.ly-menu{z-index:var(--z-nav);background:var(--c-menu);--surface:var(--c-menu)}
+.phone>.ly-tico{z-index:var(--z-tico);background:var(--c-tico);--surface:var(--c-tico)}
+
+/* the page kinds' scrollers end a little above the bar */
+.phone>.pg :is(.page-body:not(.board-wrap),.board,.tl-list,.set-nav,.set-body){padding-bottom:20px}
+.phone>.pg :is(.page-body,.tl-list):has(>*>.vl-space){padding-bottom:0}
+.phone>.pg :is(.page-body,.tl-list)>:has(>.vl-space){padding-bottom:20px}
+/* a message box that belongs to the page (an agent's own page, a thread) */
+.phone>.pg .chat-page>.chat-foot{flex:none;position:relative;padding:6px 10px 10px}
+/* the dock: a task's decision, right above the bar, whatever card is up but Tico's and the menu's */
+.phone>.ph-dock{grid-row:2;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1)}
+.phone>.ph-dock:empty,.phone:is([data-card="tico"],[data-card="menu"])>.ph-dock{display:none}
+.phone>.ph-dock>.dock{display:flex;padding-bottom:8px}
+/* the app's one offline bar, right above the bar of icons (kit/OfflineBar's slot) */
+.phone>.ph-offline{grid-row:3;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1);padding:0 12px}
+
+/* ---------- the bar: Tico's mark · the box · ≡ ---------- */
+.phone>.tabbar{grid-row:4;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 3);height:var(--tabbar);padding:0 calc(env(safe-area-inset-right,0px) + 10px) var(--sab) calc(env(safe-area-inset-left,0px) + 10px);
+  display:flex;align-items:center;gap:8px;background:var(--raised);--surface:var(--raised);border-top:1px solid var(--line)}
+.phone .tab{flex:none;position:relative;width:44px;height:44px;border:0;border-radius:22px;background:none;display:grid;place-items:center;padding:0;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
+.phone .tab>.ico{width:22px;height:22px}
+.phone .tab[aria-current]{background:var(--selected);color:var(--ink)}
+.phone .tab:focus-visible{outline-offset:var(--focus-gap-in)}
+.phone .tab>.faces{display:grid;grid-template-columns:repeat(2,22px);place-items:center;gap:0}
+.phone .tab>.faces>:last-child:nth-child(3){grid-column:1/-1;margin:-2px 0 0}
+.phone .tab>.faces .av{box-shadow:0 0 0 2px var(--surface)}
+/* what waits in the Inbox, on the mark (amber while the Inbox is open: features/inbox/inbox.css) */
+.phone .tab-n{position:absolute;right:-2px;top:-3px;min-width:17px;height:17px;line-height:17px;padding:0 4px;border-radius:9px;background:var(--st-ask);color:var(--on-ask);
+  font-size:11px;font-weight:var(--w-strong);font-variant-numeric:tabular-nums;text-align:center;box-shadow:0 0 0 2px var(--raised)}
+.phone .tab-n:empty{display:none}
+/* Tico's box while what is up has none of its own: a tap brings Tico up, typing. Its words are muted, not faint: a
+   button's text keeps AA contrast (ui-health) */
+.phone .tab-box{flex:1;min-width:0;height:44px;border:0;border-radius:22px;background:var(--dock-field);box-shadow:inset 0 0 0 1px var(--line);color:var(--bar-ink,var(--muted));text-align:left;padding:0 16px;
+  font:inherit;font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text;-webkit-tap-highlight-color:transparent}
+/* as the app opens the box is blank for a moment: a page with a box of its own takes its place, and words shown before
+   that would only flash. Timed on .phone: on the box it would start again each time the bar is back from typing */
+@keyframes bar-words{from{--bar-ink:transparent}}
+/* Tico's card and a chat's reach down into the bar: their own box sits between the mark and ≡, the bar see-through */
+.phone>:is(.ly-tico,.ly-chat:not(.is-sheet)){grid-row:1/-1}
+.phone:is([data-card="tico"],[data-card="chat"]:not([data-sheet]),[data-under])>.tabbar{background:none;border-top-color:transparent;pointer-events:none}
+.phone:is([data-card="tico"],[data-card="chat"],[data-under])>.tabbar>.tab-box,.phone .tab-box[inert]{visibility:hidden}
+.phone>.tabbar>.tab{pointer-events:auto}
+/* the Inbox's reply box is the bar's box: its rules load with the Inbox (features/inbox/inbox.css) */
+
+/* ---------- sheets over what is up: the menu (≡), a chat over Tico's card ---------- */
+.phone>.ph-scrim{grid-row:1/-1;grid-column:1;z-index:calc(var(--z-tico) + 1);background:var(--scrim);opacity:.6}
+.phone>.ly.is-sheet{z-index:calc(var(--z-tico) + 2);align-self:end;padding-top:0;border-radius:18px 18px 0 0;box-shadow:0 -10px 32px var(--phone-up)}
+.phone>.ly-menu.is-sheet{max-height:84%}
+.phone>.ly-chat.is-sheet{height:45%}
+.phone[data-card="chat"][data-sheet]>.tabbar{display:none}
+.phone>.ly-chat.is-sheet .chat-foot{padding:4px 10px calc(var(--sab) + 4px)}
+.phone .ph-x{position:absolute;top:10px;right:8px;z-index:5}
+.phone .ly-chat.is-sheet .side-head{padding-right:52px}
+.phone .ly-chat.is-sheet .head-who{min-width:0}
+.phone .ly-chat.is-sheet .ab-chip{display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* the sheet of threads (the mark's) keeps the bar's room free: the mark and ≡ stay over its foot */
+.phone>.ph-picker{position:absolute;inset:var(--sat) 0 var(--kb);z-index:calc(var(--z-tico) + 2);pointer-events:none;overflow:hidden}
+.phone .th-sheet{padding-bottom:var(--tabbar)}
+.phone[data-typing] .th-sheet{padding-bottom:0;max-height:100%;height:100%}
+.phone .ph-grab{flex:none;align-self:center;width:36px;height:4px;margin:8px 0 4px;border-radius:2px;background:var(--line-strong)}
+.phone .ph-menu-top{flex:none;padding:var(--s-2) var(--s-4) var(--s-1);gap:var(--s-1)}
+.phone .ph-menu-top:empty{display:none}
+.phone .ly-menu .nav-item{width:100%;min-height:44px;font-size:var(--t-md)}
+.phone .ph-menu-top .ph-search{background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--muted);border-radius:var(--r-card)}
+.phone .ph-menu-top .ph-search:active{background:var(--nav-hover)}
+
+/* the page's frame, shared by every page on a phone */
+.phone .composer{min-height:48px;font-size:var(--t-md)}
+.phone .did{min-height:28px}
+.phone .msg:not(.is-live) :is(p,ul,ol){font-size:var(--t-chat)}
+/* a call's head is the page's top: it keeps the status bar's room */
+.phone>.pg .cw-head{padding-top:calc(var(--sat) + var(--s-2h))}
+
+/* Tico */
+.phone .ly-tico>.pane{flex:1;min-height:0}
+.phone .tico-head{flex:none;height:58px;display:flex;align-items:center;gap:4px;padding:0 6px 0 16px}
+.phone .tico-head b{font-weight:var(--w-title);font-size:var(--t-md);line-height:var(--lh-tight);margin-right:auto}
+.phone .ly-tico .chat-body{padding:4px 16px 8px}
+/* the first run has no box under it: it ends above the bar, whose mark and ≡ would lie on its buttons */
+.phone:not([data-typing]) .ly-tico .setup-chat{margin-bottom:var(--tabbar)}
+.phone .ly-tico .chat-foot{flex:none;--foot-x:62px;padding:4px var(--foot-x) calc(var(--sab) + 4px);display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.phone .ly-chat:not(.is-sheet) .chat-foot{--foot-x:62px;padding:4px var(--foot-x) calc(var(--sab) + 4px)}
+/* the foot's sides keep the box clear of the mark and ≡ below it; Tico's asks above the box span the card instead, so a
+   row that does not fit scrolls from edge to edge rather than ending short of the card's edge */
+.phone :is(.ly-tico,.ly-chat:not(.is-sheet)) .chat-foot>.qchips{align-self:stretch;max-width:none;margin-inline:calc(var(--foot-x) * -1);padding-inline:var(--s-4);touch-action:pan-x}
+
+/* the menu: ≡'s sheet. Its pages, Team and Threads scroll; the company and you hold its foot */
+.phone .m-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:none;padding:0 8px 8px}
+.phone .m-rule{border:0;border-top:1px solid var(--line);margin:6px 8px}
+.phone .m-acts{display:flex;align-items:center;gap:2px;padding:0 0 4px 22px}
+.phone .m-acts>.desk-tm-sort{flex:1;margin:0 var(--s-1) 0 0}
+.phone .m-foot{flex:none;padding:6px 8px 10px;border-top:1px solid var(--line)}
+.phone .m-scroll .nav-kid{min-height:44px;height:auto;font-size:var(--t-base)}
+.phone .nav-kids[data-pipelines]{position:relative;grid-template-columns:minmax(0,1fr)}
+.phone .nav-kids[data-pipelines]::before{content:"";position:absolute;left:17px;top:var(--s-2);bottom:var(--s-3);width:1px;background:var(--line-strong);pointer-events:none}
+.phone [data-pipelines] .nav-kid{color:var(--ink-2);gap:var(--s-2);padding-block:var(--s-2)}
+.phone [data-pipelines] .nav-label{overflow-wrap:anywhere}
+.phone [data-pipelines] .nav-kid.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
+.phone [data-pipelines] .nav-kid>.ico{width:18px;height:18px;color:var(--accent)}
+.phone .tree-row,.phone .tree-team{height:auto;min-height:44px;padding-block:var(--s-1);font-size:15px}
+.phone .tree-name{white-space:normal;overflow-wrap:anywhere;line-height:1.25}
+.phone .tree-team{font-size:var(--t-base)}
+.phone .ly-menu .co-pick{min-height:44px;font-size:var(--t-md)}
+.phone .ly-menu .co-pick .co-mark{color:var(--c-menu)}
+
+/* the open chat. Its sheet is a desktop side sheet (.pane.side), which the phone rules hide (parts.css): in the card
+   it is drawn again and fills the card, so the conversation scrolls inside it and its box holds the bottom. */
+.phone .ly-chat>.pane{display:flex;flex:1;min-height:0;border-radius:0;box-shadow:none;--surface:var(--c-chat)}
+.phone .ly-chat .side-head{height:60px;padding:6px 6px 0 16px;border-bottom:0}
+.phone .ly-chat .chat-body{padding:4px 16px 20px}
+.phone .chat-body{overscroll-behavior:contain;touch-action:pan-y}
+
+/* ---------- the keyboard: what is typed in ends at it (platforms.md 2.3) ----------
+   The system keyboard sets the pace, so what follows it has no transition of its own. The stack is shifted down by
+   any pan iOS made, so it fills exactly what can be seen. While anything is typed in, the bar of icons goes (as it
+   always has): the box being typed in (Tico's, a chat's, the Inbox's reply) takes the width the mark and ≡ kept. */
+.phone[data-typing]{transform:translateY(var(--vv-top))}
+.phone[data-typing]{padding-bottom:var(--kb)}
+.phone:is([data-typing="tico"],[data-typing="chat"],[data-typing="page"]){--sab:4px}
+.phone[data-typing]>.tabbar,.phone:is([data-typing="tico"],[data-typing="menu"],[data-typing="chat"])>.ph-dock{display:none}
+.phone[data-typing] :is(.ly-tico .chat-foot,.ly-chat .chat-foot){--foot-x:10px;padding-left:10px;padding-right:10px}
+.phone[data-typing] :is(.ly-tico .chat-foot,.dock){padding-bottom:8px}
+.phone[data-typing="chat"] .ly-chat .chat-body{padding-bottom:8px}
+.phone[data-typing="page"] .chat-page>.chat-foot{padding-bottom:8px}
+
+/* ---------- teammate unified top bar: [Avatar Name] ... [Chat | Details | Settings] ---------- */
+.phone[data-split]{grid-template-rows:calc(var(--sat) + 52px) minmax(0,1fr) auto auto auto}
+.phone[data-split]>.ph-split{grid-row:1;grid-column:1;height:calc(var(--sat) + 52px);z-index:calc(var(--z-chat) + 1);display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--sat) var(--s-3) 0;background:var(--raised);border-bottom:1px solid var(--line)}
+.phone[data-split]>.ph-split .ph-split-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;flex:1}
+.phone[data-split]>.ph-split .ph-split-name{min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:break-word;line-height:var(--lh-tight);font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
+.phone[data-split]>.ph-split .ph-split-seg{flex:none;display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:var(--r-ctl);background:var(--well);border:1px solid var(--line)}
+.phone[data-split]>.ph-split .ph-split-tab{position:relative;display:inline-grid;place-items:center;width:40px;height:30px;padding:0;border:0;border-radius:calc(var(--r-ctl) - 2px);background:none;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
+.phone[data-split]>.ph-split .ph-split-tab>.ico{width:16px;height:16px}
+.phone[data-split]>.ph-split .ph-split-tab::before{content:"";position:absolute;inset:-7px -1px}
+.phone[data-split]>.ph-split .ph-split-tab.is-on{background:var(--surface);color:var(--ink);box-shadow:var(--lift-1)}
+.phone[data-split]>.ph-split .ph-split-tab:focus-visible{outline-offset:var(--focus-gap-in)}
+/* hide redundant repeated bot name/avatar/gear headers below the unified top bar */
+.phone[data-split]>.ly-chat .side-head{display:none}
+.phone[data-split]>.pg .rec.is-col>.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);height:auto;min-height:0;padding:var(--s-2) var(--s-4) var(--s-1)}
+.phone[data-split]>.pg .rec.is-col>.page-head>:is(.pk-back,.av,.pk-title,.pk-acts,.grow){display:none}
+.phone[data-split]>.pg .rec.is-col>.page-head>.col-sub{order:1;margin:0}
+.phone[data-split]>.pg .rec.is-col>.page-head>.col-marks{order:2;align-self:center;max-width:calc(100% - var(--ctl) - var(--s-2))}
+.phone[data-split]>.pg .rec.is-col>.page-head>.ib{order:3;margin-left:auto}
+.phone[data-split]>.pg .rec.is-col>.page-head>.owns{order:4;flex-basis:100%;margin:0}
+.phone[data-split]>.pg{grid-row:2;--page-top:0px}
+.phone[data-split]>.ly-chat:not(.is-sheet){grid-row:2/-1;padding-top:0}
+.phone[data-split]>.ph-dock{grid-row:3}
+.phone[data-split]>.ph-offline{grid-row:4}
+.phone[data-split]>.tabbar{grid-row:5}
+.phone[data-split]>.ly-menu.is-sheet{grid-row:1/3}
+.phone[data-split]>.ly-tico{grid-row:1/-1}

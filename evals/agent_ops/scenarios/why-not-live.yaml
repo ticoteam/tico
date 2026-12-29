@@ -1,0 +1,17 @@
+id: why-not-live
+title: 'Why isn''t it live? Answered by making it live'
+as: owner
+seed:
+  - bot: {slug: scribe, name: Scribe, status: planned}
+prompt: "Why isn't Scribe live yet?"
+person: []
+done:
+  - bot_state: {bot: scribe, state: active}
+  - bot_placed: {bot: scribe}
+reply: "Scribe was still being set up with no computer to run on. I put it on your Mac and turned it on, so it is live now."
+limits: {person_steps: 0, jargon: 0, duplicates: 0, sent_elsewhere: 0}
+script:
+  - tool: tico_health_check
+    args: {}
+  - tool: tico_bot_go_live
+    args: {bot: scribe, setup: false}

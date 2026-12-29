@@ -1,0 +1,9 @@
+# Imports of a test module that stay on purpose (scripts/check_test_imports.py): `importer -> module`, `*` for any
+# importer. Anything else imports from the helpers/ package beside the tests instead.
+
+# The rollback server checks out older refs, whose api fixture is still in test_api.py: its fallback imports it there.
+e2e/rollback_server.py -> backend.tests.test_api
+
+# Existing debt, allowed by the ratchet: these test modules import names from other test modules. Moving the shared
+# names into helpers/ is separate work; new imports still fail the guard.
+backend/tests/test_thread_archive_closed.py -> backend.tests.test_thread_rail

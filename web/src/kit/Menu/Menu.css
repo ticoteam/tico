@@ -1,0 +1,35 @@
+/* The row under the keyboard looks like the row under the pointer (parts.css draws only :hover). */
+.menu a[data-highlighted]{background:var(--raised-hover)}
+.menu a{cursor:pointer}
+/* A quiet note at a row's right, as the model menu draws it (pages/8-settings/settings.css .mdrop). */
+.menu a em{font-style:normal;font-weight:var(--w-text);margin-left:auto;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+.menu a em+.ico{margin-left:0}
+/* a row of two lines: the label over a quiet second line (your name over your email) */
+.menu a.is-two{height:auto;min-height:var(--ctl);padding-block:var(--s-1h)}
+.menu-two{display:grid;gap:var(--s-0);line-height:var(--lh-tight)}
+.menu-two>*{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.menu-two b{font-weight:var(--w-strong)}
+.menu-two small{font-size:var(--t-sm);color:var(--muted)}
+.menu-group-label{padding:var(--s-1) var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+/* a row that opens a second level (pages/1-tasks/list.css) */
+.menu a>.ico.is-next{width:14px;height:14px;color:var(--muted);stroke-width:1.8}
+/* A long press opens the context menu; on touch (and on the phone's cards) it must not also start a text selection or
+   the system's callout. */
+:where(html[data-layout="cards"]) [data-long-press]{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+@media (hover:none){
+  [data-long-press]{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+}
+
+/* A submenu can open near either edge. Keep its search visible and scroll only the options. */
+.menu.kit-pop{max-height:min(70dvh,var(--available-height,70dvh))}
+.menu.has-search{display:flex;flex-direction:column;overflow:hidden}
+.menu .menu-search{width:100%;flex:none;margin-bottom:var(--s-1h)}
+.menu-options{min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
+.menu-empty{padding:var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+.menu-empty:empty{display:none}
+/* Only a nonempty query holds the full list's box. A phone sheet always follows the viewport width. */
+.has-search:has(input:not(:placeholder-shown)){
+  height:var(--menu-height);
+  &.kit-pop{width:var(--menu-width)}
+  hr{display:none}
+}

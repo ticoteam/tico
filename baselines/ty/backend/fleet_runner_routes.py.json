@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/fleet_runner_routes.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 12,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 21,
+        "endColumn": 26,
+        "lineCount": 1
+      },
+      {
+        "rule": "possibly-unresolved-reference",
+        "startColumn": 36,
+        "endColumn": 41,
+        "lineCount": 1
+      }
+    ]
+  }
+}

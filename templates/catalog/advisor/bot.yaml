@@ -1,0 +1,9 @@
+name: advisor
+display_name: "Advisor"
+labels: [owner:advisor]
+reads: []
+
+# Leave runtime and model unset here so each council seat (for example opus-architect,
+# sol-critic, gemini-auditor) picks its own model family in Settings -> Bots.
+routines: []
+tools: []

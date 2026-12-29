@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/sources.py": [
+      {
+        "rule": "redundant-condition",
+        "startColumn": 34,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "redundant-condition",
+        "startColumn": 34,
+        "endColumn": 37,
+        "lineCount": 1
+      }
+    ]
+  }
+}

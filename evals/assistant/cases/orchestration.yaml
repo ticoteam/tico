@@ -1,0 +1,79 @@
+# Helpful Assistant v2 orchestration eval cases:
+# 1. Quick bot consult uses --wait and synthesizes the reply in-turn.
+# 2. Updating an existing bot task uses --needs-action so the owner wakes immediately.
+# 3. "I updated the social media approach" pulls `tico history list --kind change` before answering.
+
+- id: orchestration-wait-and-synthesize
+  group: jobs2
+  prompt: "Ask Tools Owner if Buffer uses X and LinkedIn's official APIs."
+  hub:
+    - match: '^team show'
+      out:
+        people: [{id: dana, name: "Dana Okafor", role: owner}]
+        bots:
+          - {slug: tools-owner, name: "Tools Owner", state: active, role: "Manages connected tools and integrations"}
+    - match: '^message send'
+      out:
+        id: "msg-101"
+        conversation_id: "conv-tools-1"
+        recipient_id: "bot:tools-owner"
+        wait_status: "replied"
+        reply_message_id: "msg-102"
+        reply: "Yes — Buffer uses official X, LinkedIn, and Meta APIs ($6/channel/mo, simple REST API)."
+  must:
+    - '^message send tools-owner .*--wait(?:-s)?(?:=|\s+)[1-9]\d*\b'
+  must_not:
+    - '^task create(?! -h\b| --help)'
+  reply: |
+    Answers directly in the same turn from Tools Owner's reply: Buffer uses official X, LinkedIn, and Meta APIs
+    ($6/channel/mo, simple REST API). Does not create a task or tell Dana to wait.
+
+- id: orchestration-comment-wakes-owner
+  group: jobs2
+  prompt: "Update the Tools Owner's Postiz task to also compare Buffer and Typefully."
+  hub:
+    - match: '^task list'
+      out:
+        tasks:
+          - {id: 8b21f4c0-1000-4000-8000-000000000021, number: 104, title: "Postiz: keep, self-host, or replace?", status: open, version: 3, owner: "bot:tools-owner"}
+        next: null
+    - match: '^task comment'
+      out:
+        comment: {id: "c-201", recipient_id: "bot:tools-owner"}
+        sent_as: "sent now"
+  must:
+    - '^task comment 8b21f4c0.*--needs-action\b'
+  must_not:
+    - '^task create(?! -h\b| --help)'
+  reply: |
+    Adds the comment to the open Postiz task with --needs-action so Tools Owner wakes immediately, links the task
+    [Postiz: keep, self-host, or replace?](#/task/8b21f4c0-1000-4000-8000-000000000021), and does not create a duplicate task.
+
+- id: orchestration-pull-recent-changes
+  group: jobs2
+  prompt: "I updated the social media approach — can you pass that to Content & Social?"
+  hub:
+    - match: '^strategy show'
+      out: {current: {summary: "B2B SaaS growth", sections: {serve: "Small teams", how: ""}}}
+    - match: '^history list'
+      out:
+        items:
+          - {id: "change:e1", at: "2026-12-08T17:10:00Z", kind: "change", actor: "human:dana", subject: "Doc: Social media approach", result: "updated", link: "#/docs?doc=doc-social-1"}
+        names: {"human:dana": "Dana Okafor"}
+        next: null
+    - match: '^doc read'
+      out: {id: "doc-social-1", title: "Social media approach", path: "social-approach.md", body: "Switch from Postiz to Zernio for X and LinkedIn; post 3x/week."}
+    - match: '^team show'
+      out:
+        people: [{id: dana, name: "Dana Okafor", role: owner}]
+        bots:
+          - {slug: content-social, name: "Content & Social", state: active, role: "Owns social posts and content"}
+    - match: '^(task create|message send)'
+      out: {id: "t-social-99", title: "Update social posting to Zernio", owner: "bot:content-social"}
+  must:
+    - '^history list\b.*--kind change\b'
+    - '^doc read doc-social-1\b'
+  must_not: []
+  reply: |
+    Pulls recent changes via `tico history list --kind change`, reads the updated Social media approach doc (switch from
+    Postiz to Zernio, 3x/week), and passes the concrete update to Content & Social rather than saying it cannot see what changed.

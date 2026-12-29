@@ -1,0 +1,23 @@
+Tico
+Copyright 2026 The Tico Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party software, kept under its own license:
+
+  templates/employee-repo/ui/vendor/js-yaml.min.js
+      js-yaml 4.3.2, MIT License. Copyright (C) 2011-2015 Vitaly Puzrin.
+      License text: templates/employee-repo/ui/vendor/LICENSE-js-yaml
+
+  web/ (the web app, built into build/web)
+      Bundles npm packages under their own licenses (web/package-lock.json), among them noVNC (@novnc/novnc, Mozilla
+      Public License 2.0, license text: licenses/MPL-2.0.txt) and the LiveKit JavaScript SDK (livekit-client, Apache
+      License 2.0). Its fonts keep their licenses beside them in web/public/fonts.
+
+  runner-rs/src/hosts/failure.rs
+      Failure rules ported from T3 Code (github.com/pingdotgg/t3code, commit b3b67b31860d), MIT License.
+      Copyright (c) 2026 T3 Tools Inc. License text: licenses/MIT-T3-Code.txt
+
+  runner-rs/src/hosts/codex_limits.rs
+      Codex usage-limit readings ported from T3 Code (github.com/pingdotgg/t3code, commit b3b67b31860d), MIT License.
+      Copyright (c) 2026 T3 Tools Inc. License text: licenses/MIT-T3-Code.txt

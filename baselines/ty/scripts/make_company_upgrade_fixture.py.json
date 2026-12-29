@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "scripts/make_company_upgrade_fixture.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 13,
+        "endColumn": 49,
+        "lineCount": 1
+      }
+    ]
+  }
+}

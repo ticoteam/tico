@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/channels/calls/calls.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 14,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 14,
+        "endColumn": 37,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "available_commands_update", "availableCommands": []}}}
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Planning"}}}}
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "Acme "}}}}
+{"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {"sessionId": "@SID@", "toolCall": {"toolCallId": "t1", "title": "Run ls"}, "options": [{"optionId": "allow", "kind": "allow_once", "name": "Allow"}, {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]}}
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls", "kind": "execute", "status": "pending"}}}
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "another-session", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "not this turn's"}}}}
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "agent_message_chunk", "messageId": "m2", "content": {"type": "text", "text": ""}}}}
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "agent_message_chunk", "messageId": "m2", "content": {"type": "text", "text": "reply."}}}}
+{"jsonrpc": "2.0", "id": @ID@, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 120, "outputTokens": 8, "cachedReadTokens": 64, "totalTokens": 192}}}

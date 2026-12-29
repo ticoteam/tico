@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_formal_execution_trace.py": {
+    "or-assert": 1
+  }
+}

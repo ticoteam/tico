@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/task_requirements.py": [
+      {
+        "rule": "disjoint-cast",
+        "startColumn": 31,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "disjoint-cast",
+        "startColumn": 66,
+        "endColumn": 114,
+        "lineCount": 1
+      }
+    ]
+  }
+}

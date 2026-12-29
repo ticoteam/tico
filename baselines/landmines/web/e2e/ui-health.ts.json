@@ -1,0 +1,5 @@
+{
+  "web/e2e/ui-health.ts": {
+    "no-e2e-wait-or-animated-screenshot": 2
+  }
+}

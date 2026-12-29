@@ -1,0 +1,1557 @@
+{
+  "body": [
+    {
+      "data": {
+        "after": 0,
+        "seq": 137,
+        "topics": [
+          "tasks",
+          "messages",
+          "runs",
+          "bots",
+          "needs",
+          "threads",
+          "meeting_items",
+          "presence",
+          "letters",
+          "calendar",
+          "setup",
+          "screen"
+        ]
+      },
+      "event": "ready",
+      "id": null
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 1
+      },
+      "event": "setup",
+      "id": "1"
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 2
+      },
+      "event": "setup",
+      "id": "2"
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 3
+      },
+      "event": "setup",
+      "id": "3"
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 4
+      },
+      "event": "setup",
+      "id": "4"
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 5
+      },
+      "event": "setup",
+      "id": "5"
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 6
+      },
+      "event": "setup",
+      "id": "6"
+    },
+    {
+      "data": {
+        "actor": null,
+        "area": "org",
+        "at": "<time>",
+        "seq": 7
+      },
+      "event": "setup",
+      "id": "7"
+    },
+    {
+      "data": {
+        "actor": null,
+        "at": "<time>",
+        "kind": "created",
+        "root_id": "<id1>",
+        "seq": 8,
+        "thread": {
+          "archived_at": null,
+          "audience": "participants",
+          "audience_group_id": null,
+          "created_at": "<time>",
+          "dm_with": [],
+          "dm_with_count": 0,
+          "id": "<id1>",
+          "kind": "notice",
+          "last_message_at": "<time>",
+          "last_seq": 1,
+          "last_unread_seq": 1,
+          "live_call": null,
+          "me": {
+            "activity": true,
+            "can_manage": true,
+            "can_post": true,
+            "following": false,
+            "follows": false,
+            "last_read_seq": 0,
+            "member": true,
+            "notify": "live",
+            "pinned": false,
+            "unread": 1
+          },
+          "name": "Thread",
+          "owner_id": null,
+          "parent_id": null,
+          "parent_message_id": null,
+          "path": [
+            "<id1>"
+          ],
+          "personal_tainted": false,
+          "pinned_for_everyone": false,
+          "retention_days": null,
+          "root_id": "<id1>",
+          "task_id": null,
+          "title": "",
+          "visibility_label": "Visible to: participants, their managers, Admins & Owner"
+        },
+        "thread_id": "<id1>"
+      },
+      "event": "threads",
+      "id": "8"
+    },
+    {
+      "data": {
+        "actor": null,
+        "at": "<time>",
+        "conversation_id": "<id1>",
+        "id": "<id2>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n- assistant (assistant): Lead\n- doc-updater (doc-updater): Doer\n- finance (finance): Doer\n- inbox (inbox): Doer\n- ops (ops): Doer\nChange one in the agent's Settings, or with `tico bot profile <bot> <name>`.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<id1>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": "<time>",
+          "hidden_at": null,
+          "id": "<id2>",
+          "in_reply_to": null,
+          "kind": "notice",
+          "legacy_audience": null,
+          "origin_id": "<id3>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "human:ana",
+          "refs": {},
+          "restricted": 0,
+          "revision": 0,
+          "root_id": "<id1>",
+          "sender_id": "keeper",
+          "seq": 1,
+          "session_agent_id": null,
+          "source": {
+            "kind": "system",
+            "link": null,
+            "name": ""
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<id1>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 1,
+        "revision": 0,
+        "root_id": "<id1>",
+        "seq": 9,
+        "thread_id": "<id1>"
+      },
+      "event": "messages",
+      "id": "9"
+    },
+    {
+      "data": {
+        "actor": null,
+        "at": "<time>",
+        "counters": {
+          "last_seq": 1,
+          "last_unread_seq": 1
+        },
+        "kind": "activity",
+        "message_id": "<id2>",
+        "root_id": "<id1>",
+        "seq": 10,
+        "thread": {
+          "audience": "participants",
+          "dm_with": [],
+          "dm_with_count": 0,
+          "id": "<id1>",
+          "kind": "notice",
+          "last_message_at": "<time>",
+          "name": "Thread",
+          "parent_id": null,
+          "root_id": "<id1>",
+          "title": ""
+        },
+        "thread_id": "<id1>",
+        "unread": true,
+        "unread_count": 1
+      },
+      "event": "threads",
+      "id": "10"
+    },
+    {
+      "data": {
+        "actor": null,
+        "at": "<time>",
+        "kind": "attention",
+        "root_id": "<id1>",
+        "seq": 11,
+        "thread_id": "<id1>"
+      },
+      "event": "threads",
+      "id": "11"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "created",
+        "root_id": "<conversation>",
+        "seq": 18,
+        "thread": {
+          "archived_at": null,
+          "audience": "personal",
+          "audience_group_id": null,
+          "created_at": "<time>",
+          "dm_with": [
+            {
+              "actor": "bot:ops",
+              "name": "ops"
+            }
+          ],
+          "dm_with_count": 1,
+          "id": "<conversation>",
+          "kind": "chat",
+          "last_message_at": "<time>",
+          "last_seq": 10,
+          "last_unread_seq": 10,
+          "live_call": null,
+          "me": {
+            "activity": true,
+            "can_manage": true,
+            "can_post": true,
+            "following": true,
+            "follows": false,
+            "last_read_seq": 7,
+            "member": true,
+            "notify": "live",
+            "pinned": false,
+            "unread": 1
+          },
+          "name": "Chat with ops",
+          "owner_id": "human:ana",
+          "parent_id": null,
+          "parent_message_id": null,
+          "path": [
+            "<conversation>"
+          ],
+          "personal_tainted": false,
+          "pinned_for_everyone": false,
+          "retention_days": null,
+          "root_id": "<conversation>",
+          "task_id": null,
+          "title": "Chat with ops",
+          "visibility_label": "Visible to: participants, their managers, Admins & Owner"
+        },
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "18"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<chat_message>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Plan the launch.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": "<time>",
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<chat_message>",
+          "in_reply_to": null,
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id5>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "bot:ops",
+          "refs": {
+            "rule": "person_message"
+          },
+          "restricted": 0,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "human:ana",
+          "seq": 3,
+          "session_agent_id": null,
+          "source": {
+            "kind": "person",
+            "link": null,
+            "name": "Ana"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 3,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 19,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "19"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<chat_message>",
+        "message_id": "<chat_message>",
+        "run_id": "<id6>",
+        "seq": 22,
+        "state": "completed"
+      },
+      "event": "runs",
+      "id": "22"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<reply_message>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Add the budget.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<reply_message>",
+          "in_reply_to": null,
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id7>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "bot:ops",
+          "refs": {
+            "rule": "person_message"
+          },
+          "restricted": 0,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "human:ana",
+          "seq": 4,
+          "session_agent_id": null,
+          "source": {
+            "kind": "person",
+            "link": null,
+            "name": "Ana"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 4,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 23,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "23"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<reply_message>",
+        "message_id": "<reply_message>",
+        "run_id": null,
+        "seq": 26,
+        "state": "queued"
+      },
+      "event": "runs",
+      "id": "26"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<direct_message>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Third note.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<direct_message>",
+          "in_reply_to": null,
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id8>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "bot:ops",
+          "refs": {
+            "rule": "person_message"
+          },
+          "restricted": 0,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "human:ana",
+          "seq": 5,
+          "session_agent_id": null,
+          "source": {
+            "kind": "person",
+            "link": null,
+            "name": "Ana"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 5,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 27,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "27"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<direct_message>",
+        "message_id": "<direct_message>",
+        "run_id": null,
+        "seq": 30,
+        "state": "queued"
+      },
+      "event": "runs",
+      "id": "30"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "created",
+        "root_id": "<id9>",
+        "seq": 31,
+        "thread": {
+          "archived_at": null,
+          "audience": "task",
+          "audience_group_id": null,
+          "created_at": "<time>",
+          "id": "<id9>",
+          "kind": "task",
+          "last_message_at": "<time>",
+          "last_seq": 6,
+          "last_unread_seq": 6,
+          "live_call": null,
+          "me": {
+            "activity": false,
+            "can_manage": true,
+            "can_post": true,
+            "following": false,
+            "follows": false,
+            "last_read_seq": 6,
+            "member": true,
+            "notify": "live",
+            "pinned": false,
+            "unread": 0
+          },
+          "name": "Draft the launch plan",
+          "owner_id": null,
+          "parent_id": null,
+          "parent_message_id": null,
+          "path": [
+            "<id9>"
+          ],
+          "personal_tainted": false,
+          "pinned_for_everyone": false,
+          "retention_days": null,
+          "root_id": "<id9>",
+          "task_hidden": true,
+          "task_id": "<task>",
+          "title": "Draft the launch plan",
+          "visibility_label": null
+        },
+        "thread_id": "<id9>"
+      },
+      "event": "threads",
+      "id": "31"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<id9>",
+        "id": "<id10>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Please draft it.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<id9>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<id10>",
+          "in_reply_to": null,
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id11>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": null,
+          "refs": {
+            "comment": true,
+            "quiet": true,
+            "request": true,
+            "send_defer_for": "never",
+            "send_way": "defer",
+            "task": "<task>"
+          },
+          "restricted": 1,
+          "revision": 0,
+          "root_id": "<id9>",
+          "sender_id": "human:ana",
+          "seq": 6,
+          "session_agent_id": null,
+          "source": {
+            "kind": "person",
+            "link": null,
+            "name": "Ana"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<id9>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 6,
+        "revision": 0,
+        "root_id": "<id9>",
+        "seq": 36,
+        "thread_id": "<id9>"
+      },
+      "event": "messages",
+      "id": "36"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "read",
+        "read": {
+          "last_read_seq": 6
+        },
+        "root_id": "<id9>",
+        "seq": 46,
+        "thread_id": "<id9>"
+      },
+      "event": "threads",
+      "id": "46"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "counters": {
+          "last_seq": 6,
+          "last_unread_seq": 6
+        },
+        "kind": "activity",
+        "message_id": "<id10>",
+        "root_id": "<id9>",
+        "seq": 52,
+        "thread": {
+          "audience": "task",
+          "id": "<id9>",
+          "kind": "task",
+          "last_message_at": "<time>",
+          "name": "Draft the launch plan",
+          "parent_id": null,
+          "root_id": "<id9>",
+          "title": "Draft the launch plan"
+        },
+        "thread_id": "<id9>",
+        "unread": false,
+        "unread_count": 0
+      },
+      "event": "threads",
+      "id": "52"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "bot_status",
+        "root_id": "<id9>",
+        "seq": 59,
+        "thread_id": "<id9>"
+      },
+      "event": "threads",
+      "id": "59"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<id9>",
+        "job_id": "<id12>",
+        "message_id": "<id12>",
+        "run_id": null,
+        "seq": 60,
+        "state": "canceled"
+      },
+      "event": "runs",
+      "id": "60"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "id": "<task>",
+        "kind": "visit",
+        "kinds": [
+          "answer",
+          "insert",
+          "update",
+          "visit"
+        ],
+        "seq": 63,
+        "task": {
+          "acceptance_criteria": [],
+          "assignee_id": "bot:ops",
+          "attachments": [],
+          "came_from": null,
+          "checkpoint_at": null,
+          "checkpoint_blocked": 0,
+          "checkpoint_by_id": null,
+          "children_summary": {
+            "direct_done": 0,
+            "direct_total": 0,
+            "done": 0,
+            "open": 0,
+            "prs_merged": 0,
+            "prs_total": 0,
+            "total": 0
+          },
+          "closed_at": null,
+          "closed_by_id": null,
+          "conversation_id": "<id9>",
+          "cover": null,
+          "created_at": "<time>",
+          "done_at": "<time>",
+          "due_at": null,
+          "entity_id": "",
+          "external_requesters": 0,
+          "from_person": "human:ana",
+          "goal_id": null,
+          "id": "<task>",
+          "important_requesters": 0,
+          "internal_requesters": 0,
+          "labels": [],
+          "lane": "company",
+          "links": [],
+          "live_meeting_id": null,
+          "note": "",
+          "number": 1,
+          "on_person": false,
+          "organization": null,
+          "origin_actor": null,
+          "owner_id": "bot:ops",
+          "parent_id": null,
+          "parts": {
+            "done": 0,
+            "total": 0
+          },
+          "pipeline_id": "general",
+          "pr_state": null,
+          "private": false,
+          "public_summary": "",
+          "public_title": "",
+          "pushed_past": false,
+          "rank": 1.0,
+          "readers": [],
+          "relations": {},
+          "request_id": null,
+          "requester_count": 0,
+          "requester_id": "human:ana",
+          "roles": {},
+          "short_id": "<task-short>",
+          "size": null,
+          "snoozed": false,
+          "stage_id": "general-done",
+          "stage_since": "<time>",
+          "status": "done",
+          "status_line": null,
+          "tags": [],
+          "title": "Draft the launch plan",
+          "turn": null,
+          "updated_at": "<time>",
+          "version": 3,
+          "visibility": "private"
+        },
+        "was": {
+          "assignee": null,
+          "owner": "human:ana",
+          "pipeline": null,
+          "requester": "human:ana",
+          "status": "open"
+        }
+      },
+      "event": "tasks",
+      "id": "63"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "created",
+        "root_id": "<id13>",
+        "seq": 65,
+        "thread": {
+          "archived_at": null,
+          "audience": "task",
+          "audience_group_id": null,
+          "created_at": "<time>",
+          "id": "<id13>",
+          "kind": "task",
+          "last_message_at": "<time>",
+          "last_seq": 7,
+          "last_unread_seq": 7,
+          "live_call": null,
+          "me": {
+            "activity": false,
+            "can_manage": true,
+            "can_post": true,
+            "following": false,
+            "follows": false,
+            "last_read_seq": 7,
+            "member": true,
+            "notify": "live",
+            "pinned": false,
+            "unread": 0
+          },
+          "name": "Check the vendor list",
+          "owner_id": null,
+          "parent_id": null,
+          "parent_message_id": null,
+          "path": [
+            "<id13>"
+          ],
+          "personal_tainted": false,
+          "pinned_for_everyone": false,
+          "retention_days": null,
+          "root_id": "<id13>",
+          "task_id": "<open_task>",
+          "title": "Check the vendor list",
+          "visibility_label": null
+        },
+        "thread_id": "<id13>"
+      },
+      "event": "threads",
+      "id": "65"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<id13>",
+        "id": "<id14>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Compare the three.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<id13>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<id14>",
+          "in_reply_to": null,
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id15>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": null,
+          "refs": {
+            "comment": true,
+            "quiet": true,
+            "request": true,
+            "send_defer_for": "never",
+            "send_way": "defer",
+            "task": "<open_task>"
+          },
+          "restricted": 1,
+          "revision": 0,
+          "root_id": "<id13>",
+          "sender_id": "human:ana",
+          "seq": 7,
+          "session_agent_id": null,
+          "source": {
+            "kind": "person",
+            "link": null,
+            "name": "Ana"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<id13>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 7,
+        "revision": 0,
+        "root_id": "<id13>",
+        "seq": 70,
+        "thread_id": "<id13>"
+      },
+      "event": "messages",
+      "id": "70"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<id16>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Started task: Check the vendor list",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<id16>",
+          "in_reply_to": null,
+          "kind": "notice",
+          "legacy_audience": null,
+          "origin_id": "<id17>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "human:ana",
+          "refs": {
+            "quiet": true,
+            "task": "<open_task>",
+            "task_started": true
+          },
+          "restricted": 1,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "keeper",
+          "seq": 8,
+          "session_agent_id": null,
+          "source": {
+            "kind": "task_update",
+            "link": null,
+            "name": "Task update"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 8,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 84,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "84"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "read",
+        "read": {
+          "last_read_seq": 7
+        },
+        "root_id": "<conversation>",
+        "seq": 86,
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "86"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "kind": "read",
+        "read": {
+          "last_read_seq": 7
+        },
+        "root_id": "<id13>",
+        "seq": 87,
+        "thread_id": "<id13>"
+      },
+      "event": "threads",
+      "id": "87"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<id18>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Write the plan",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<id18>",
+          "in_reply_to": null,
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id19>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "bot:ops",
+          "refs": {
+            "rule": "person_message"
+          },
+          "restricted": 0,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "human:ana",
+          "seq": 9,
+          "session_agent_id": null,
+          "source": {
+            "kind": "person",
+            "link": null,
+            "name": "Ana"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 9,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 93,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "93"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<id18>",
+        "message_id": "<id18>",
+        "run_id": null,
+        "seq": 97,
+        "state": "queued"
+      },
+      "event": "runs",
+      "id": "97"
+    },
+    {
+      "data": {
+        "actor": "bot:ops",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<id13>",
+        "job_id": "<id20>",
+        "message_id": "<id20>",
+        "run_id": null,
+        "seq": 105,
+        "state": "canceled"
+      },
+      "event": "runs",
+      "id": "105"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "at": "<time>",
+        "counters": {
+          "last_seq": 7,
+          "last_unread_seq": 7
+        },
+        "kind": "activity",
+        "message_id": "<id14>",
+        "root_id": "<id13>",
+        "seq": 109,
+        "thread": {
+          "audience": "task",
+          "id": "<id13>",
+          "kind": "task",
+          "last_message_at": "<time>",
+          "name": "Check the vendor list",
+          "parent_id": null,
+          "root_id": "<id13>",
+          "title": "Check the vendor list"
+        },
+        "thread_id": "<id13>",
+        "unread": false,
+        "unread_count": 0
+      },
+      "event": "threads",
+      "id": "109"
+    },
+    {
+      "data": {
+        "actor": "bot:ops",
+        "at": "<time>",
+        "id": "<open_task>",
+        "kind": "ask",
+        "kinds": [
+          "answer",
+          "ask",
+          "insert",
+          "status",
+          "update",
+          "visit"
+        ],
+        "seq": 115,
+        "task": {
+          "acceptance_criteria": [],
+          "assignee_id": "bot:ops",
+          "attachments": [],
+          "came_from": null,
+          "checkpoint_at": null,
+          "checkpoint_blocked": 0,
+          "checkpoint_by_id": null,
+          "children_summary": {
+            "direct_done": 0,
+            "direct_total": 0,
+            "done": 0,
+            "open": 0,
+            "prs_merged": 0,
+            "prs_total": 0,
+            "total": 0
+          },
+          "closed_at": null,
+          "closed_by_id": null,
+          "conversation_id": "<id13>",
+          "cover": null,
+          "created_at": "<time>",
+          "done_at": null,
+          "due_at": null,
+          "entity_id": "",
+          "external_requesters": 0,
+          "from_person": "human:ana",
+          "goal_id": null,
+          "id": "<open_task>",
+          "important_requesters": 0,
+          "internal_requesters": 0,
+          "labels": [],
+          "lane": "company",
+          "links": [],
+          "live_meeting_id": null,
+          "note": "",
+          "number": 2,
+          "on_person": true,
+          "organization": null,
+          "origin_actor": null,
+          "owner_id": "bot:ops",
+          "parent_id": null,
+          "parts": {
+            "done": 0,
+            "total": 0
+          },
+          "pipeline_id": "general",
+          "pr_state": null,
+          "private": false,
+          "public_summary": "",
+          "public_title": "",
+          "pushed_past": false,
+          "rank": 1.0,
+          "readers": [],
+          "relations": {},
+          "request_id": null,
+          "requester_count": 0,
+          "requester_id": "human:ana",
+          "roles": {},
+          "short_id": "<open_task-short>",
+          "size": null,
+          "snoozed": false,
+          "stage_id": "general-todo",
+          "stage_since": "<time>",
+          "status": "open",
+          "status_line": "needs_you",
+          "tags": [],
+          "title": "Check the vendor list",
+          "turn": {
+            "ask": true,
+            "line": "Spend $9 on ads for a second test?",
+            "requirement_id": "<pending_ask>",
+            "since": "<time>",
+            "state": "person",
+            "until": null,
+            "who": "human:ana"
+          },
+          "updated_at": "<time>",
+          "version": 1,
+          "visibility": "private",
+          "visit_id": "<id21>"
+        },
+        "was": {
+          "assignee": null,
+          "owner": "bot:ops",
+          "pipeline": null,
+          "requester": "human:ana",
+          "status": "open"
+        }
+      },
+      "event": "tasks",
+      "id": "115"
+    },
+    {
+      "data": {
+        "actor": "bot:ops",
+        "at": "<time>",
+        "kind": "bot_status",
+        "root_id": "<id13>",
+        "seq": 117,
+        "thread_id": "<id13>"
+      },
+      "event": "threads",
+      "id": "117"
+    },
+    {
+      "data": {
+        "actor": "bot:ops",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<id13>",
+        "job_id": "<id22>",
+        "message_id": "<id22>",
+        "run_id": null,
+        "seq": 118,
+        "state": "canceled"
+      },
+      "event": "runs",
+      "id": "118"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<chat_message>",
+        "message_id": "<chat_message>",
+        "run_id": "<id6>",
+        "seq": 122,
+        "state": "completed"
+      },
+      "event": "runs",
+      "id": "122"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "bot": "ops",
+        "seq": 125,
+        "status": {
+          "bot": "ops",
+          "bot_state": "active",
+          "changed_at": "<time>",
+          "focus": "",
+          "last_result": null,
+          "last_stop": null,
+          "last_turn_at": "<time>",
+          "needs_human": 1,
+          "next_due_at": null,
+          "open_tasks": 1,
+          "state": "idle",
+          "task_id": "",
+          "updated_at": "<time>"
+        }
+      },
+      "event": "bots",
+      "id": "125"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "counters": {
+          "last_seq": 10,
+          "last_unread_seq": 10
+        },
+        "kind": "activity",
+        "message_id": "<id24>",
+        "root_id": "<conversation>",
+        "seq": 128,
+        "thread": {
+          "audience": "personal",
+          "dm_with": [
+            {
+              "actor": "bot:ops",
+              "name": "ops"
+            }
+          ],
+          "dm_with_count": 1,
+          "id": "<conversation>",
+          "kind": "chat",
+          "last_message_at": "<time>",
+          "name": "Chat with ops",
+          "parent_id": null,
+          "root_id": "<conversation>",
+          "title": "Chat with ops"
+        },
+        "thread_id": "<conversation>",
+        "unread": true,
+        "unread_count": 1
+      },
+      "event": "threads",
+      "id": "128"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "kind": "attention",
+        "root_id": "<conversation>",
+        "seq": 129,
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "129"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "count": 1,
+        "items": [
+          {
+            "ask": {
+              "answer": null,
+              "asked_by": "bot:ops",
+              "kind": "ok",
+              "line": "Spend $9 on ads for a second test?",
+              "may": [
+                "ok",
+                "no",
+                "give",
+                "withdraw"
+              ],
+              "met": false,
+              "requirement_id": "<pending_ask>",
+              "shows": [
+                "file:<file>@1"
+              ],
+              "source": [
+                "file:<file>@1"
+              ],
+              "standing": "Spend $9 on ads for a second test?",
+              "who": "human:ana"
+            },
+            "id": "<id21>:<pending_ask>",
+            "item_version": "<opaque>",
+            "kind": "ask",
+            "line": "Spend $9 on ads for a second test?",
+            "missing": [
+              "Spend $9 on ads for a second test?"
+            ],
+            "requirement_id": "<pending_ask>",
+            "since": "<time>",
+            "snoozable": true,
+            "task": {
+              "assignee_id": "bot:ops",
+              "due_at": null,
+              "id": "<open_task>",
+              "number": 2,
+              "owner_id": "bot:ops",
+              "pipeline_id": "general",
+              "pushed_past": false,
+              "requester_id": "human:ana",
+              "snoozed": false,
+              "stage_id": "general-todo",
+              "status": "open",
+              "title": "Check the vendor list",
+              "turn": {
+                "ask": true,
+                "line": "Spend $9 on ads for a second test?",
+                "requirement_id": "<pending_ask>",
+                "since": "<time>",
+                "state": "person",
+                "until": null,
+                "who": "human:ana"
+              },
+              "version": 1
+            },
+            "task_id": "<open_task>"
+          }
+        ],
+        "seq": 130
+      },
+      "event": "needs",
+      "id": "130"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<id24>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Drafted the launch plan.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<id24>",
+          "in_reply_to": "<chat_message>",
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id25>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "human:ana",
+          "refs": {
+            "answers": [
+              "<chat_message>"
+            ],
+            "run": {
+              "job_id": "<chat_message>",
+              "run_id": "<id6>"
+            },
+            "turn_id": "<id6>"
+          },
+          "restricted": 1,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "bot:ops",
+          "seq": 10,
+          "session_agent_id": null,
+          "source": {
+            "kind": "bot",
+            "link": null,
+            "name": "ops"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 10,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 131,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "131"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "kind": "bot_status",
+        "root_id": "<conversation>",
+        "seq": 132,
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "132"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<chat_message>",
+        "run_id": "<id6>",
+        "seq": 133,
+        "started_at": "<time>",
+        "state": "completed"
+      },
+      "event": "runs",
+      "id": "133"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "kind": "bot_status",
+        "root_id": "<conversation>",
+        "seq": 134,
+        "thread_id": "<conversation>"
+      },
+      "event": "threads",
+      "id": "134"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "bot_id": "ops",
+        "conversation_id": "<conversation>",
+        "job_id": "<chat_message>",
+        "message_id": "<chat_message>",
+        "run_id": "<id6>",
+        "seq": 135,
+        "state": "completed"
+      },
+      "event": "runs",
+      "id": "135"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
+        "bot": "ops",
+        "seq": 136,
+        "status": {
+          "bot": "ops",
+          "bot_state": "active",
+          "changed_at": "<time>",
+          "focus": "",
+          "last_result": null,
+          "last_stop": null,
+          "last_turn_at": "<time>",
+          "needs_human": 1,
+          "next_due_at": null,
+          "open_tasks": 1,
+          "state": "idle",
+          "task_id": "",
+          "updated_at": "<time>"
+        }
+      },
+      "event": "bots",
+      "id": "136"
+    },
+    {
+      "data": {
+        "actor": "human:ana",
+        "area": "goals",
+        "at": "<time>",
+        "seq": 137
+      },
+      "event": "setup",
+      "id": "137"
+    }
+  ],
+  "request": "GET /api/v2/events?after=0",
+  "status": 200
+}

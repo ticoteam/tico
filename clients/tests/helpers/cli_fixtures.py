@@ -1,0 +1,146 @@
+"""The fake API and the one-command-line runner behind the `tico` fixtures (clients/tests/test_cli_fixtures.py) and
+the spec tests that reuse them."""
+
+import contextlib
+import io
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+from clients import hubcli, hubtools
+from clients.tico import APIError, Client
+
+HERE = Path(__file__).resolve().parents[1] / "cli_fixtures"
+REPO = str(Path(__file__).resolve().parents[3])  # printed as <repo>: a path in an error is the checkout's own
+RECORD = os.environ.get("TICO_CLI_FIXTURES_RECORD") == "1"
+GROUP_HELP = "<the group's help>"
+
+# What the fake API answers, by "METHOD path" with the query left off; anything else answers {"ok": true}.
+_TRIGGER = {"id": "stripe", "name": "Stripe events", "event": "webhook.stripe", "preset": "stripe", "hourly": 60}
+_RELAY = {"trigger": "stripe", "address": "https://gateway.example/r/stripe"}
+_MAIL = {
+    "mailbox": "ops@acme.test",
+    "msg_id": "m1",
+    "thread_id": "t1",
+    "subject": "Statement",
+    "from_header": "Bank <bank@example.com>",
+    "to": ["ops@acme.test"],
+    "date": "2026-11-01",
+    "labels": ["INBOX"],
+    "snippet": "Your statement",
+}
+_FILE = {"name": "statement.pdf", "type": "application/pdf", "size": 2048}
+_GOAL = {"id": "g1", "title": "Launch", "status": "green", "owner": "bot:ana"}
+_GOAL_CALLS = (("GET", ""), ("POST", ""), ("POST", "/status"))
+_CHECKIN = {"id": "c1", "goal_id": "g1", "text": "On track", "author": "bot:ana"}
+ANSWERS = {
+    "GET triggers": {"triggers": [_TRIGGER]},
+    "POST triggers": {"trigger": _TRIGGER | {"url": "https://tico.example/hooks/stripe"}},
+    "GET triggers/stripe": {"trigger": _TRIGGER},
+    "POST triggers/stripe": {"trigger": _TRIGGER},
+    "POST triggers/stripe/rotate": {"trigger": _TRIGGER | {"url": "https://tico.example/hooks/stripe"}},
+    "POST triggers/stripe/signing": {"trigger": _TRIGGER | {"signed": True}},
+    "POST triggers/stripe/delete": {"trigger": {"id": "stripe", "deleted": True}},
+    "GET triggers/stripe/deliveries": {
+        "deliveries": [{"delivery": "d1", "type": "charge.paid", "outcome": "accepted"}]
+    },
+    "GET triggers/stripe/deliveries/d1": {"delivery": {"delivery": "d1", "part": 1, "parts": 2, "body": "{}"}},
+    "POST triggers/stripe/deliveries/d1/replay": {"replay": {"delivery": "d1:replay:1"}},
+    "POST triggers/stripe/recover": {"recover": {"found": 2, "recovered": 1, "duplicate": 1, "still_refused": 0}},
+    "POST triggers/stripe/relay": {"relay": _RELAY},
+    "POST triggers/stripe/relay/rotate": {"relay": _RELAY},
+    "POST triggers/stripe/relay/delete": {"relay": {"trigger": "stripe", "deleted": True}},
+    "POST triggers/stripe/relay/wake": {"relay": _RELAY | {"wake": True}},
+    "GET relay": {"relay": {"key": "connected", "relays": 1, "last_error": "", "pending": 0}},
+    "GET sleep": {"sleep": {"hosted": True, "hours": 4, "runners": True}},
+    "POST sleep": {"sleep": {"hosted": True, "hours": 2, "runners": False}},
+    "GET notices": {"notices": [{"kind": "info", "body": "Tico 0.6 is out", "source": "latest"}]},
+    "GET rules": {"rules": [{"id": "r1", "text": "Reply within a day", "version": 2}], "next_cursor": None},
+    "GET rules/missing": APIError("not_found", "No rule missing", 404),
+    "GET me": {"ok": True, "actor": "bot:ana"},
+    "GET mail/mailboxes": {"mailboxes": [{"address": "ops@acme.test"}, {"address": "billing@acme.test"}]},
+    "GET mail/messages": {"messages": [_MAIL], "next_cursor": "c2"},
+    "GET mail/threads/id-1": {"messages": [_MAIL | {"body": "Your statement is ready."}]},
+    "GET mail/messages/id-1": _MAIL | {"body": "Your statement is ready.", "attachments": [_FILE]},
+    "POST mail/messages/organize": {
+        "count": 2,
+        "mailbox": "ops@acme.test",
+        "ids": ["m1", "m2"],
+        "undo": {"action": "unlabel", "label": "Receipts", "ids": ["m1", "m2"]},
+    },
+    "POST mail/drafts": {"mailbox": "ops@acme.test", "draft": "r-123", "message": "dm-1", "thread": "t-1"},
+    "POST email/sends": {"send": {"id": "snd_1", "state": "waiting_approval", "decision": {"outcome": "ask"}}},
+    "GET goals": {"goals": [_GOAL]},
+    "POST goals": {"goal": _GOAL},
+    **{f"{verb} goals/{id}{tail}": {"goal": _GOAL} for id in ("id-1", "1") for verb, tail in _GOAL_CALLS},
+    **{f"POST goals/{id}/checkins": {"checkin": _CHECKIN} for id in ("id-1", "1")},
+    "PUT strategy/draft": {"draft": {"version": 3, "summary": "Win small offices first"}},
+}
+
+
+def portable(text):
+    """`text` without argparse's usage block (the `usage:` line and the lines indented under it), and its error line as
+    Python 3.12 words it on every version. A group's help (`tico email`, typed with no command) is only named: it lists
+    every command, which a slice's fixtures must not freeze."""
+    text = re.sub(r", maybe you meant '[^']*'\?", "", text)
+    text = re.sub(r"\(choose from ([^)]*)\)", lambda m: "(choose from " + m.group(1).replace("'", "") + ")", text)
+    kept, in_usage = [], False
+    for line in text.splitlines():
+        if line.startswith("usage: "):
+            in_usage = True
+            continue
+        if in_usage and line.startswith(" "):
+            continue
+        in_usage = False
+        kept.append(line)
+    text = "\n".join(kept)
+    return GROUP_HELP if text.lstrip().startswith("positional arguments:\n  <command>\n") else text
+
+
+def run_line(argv, monkeypatch):
+    """One command line against the fake API: what it did and printed."""
+    tools, http = [], []
+
+    def request(self, method, path, body=None, key=None, **_):
+        http.append([method, path.removeprefix("/api/v2/"), body])
+        answer = ANSWERS.get(f"{method} {path.removeprefix('/api/v2/').split('?')[0]}", {"ok": True})
+        if isinstance(answer, Exception):
+            raise answer
+        return json.loads(json.dumps(answer))
+
+    def recording(name, fn, properties):
+        def call(api, args):
+            # Only the arguments the tool's schema names: what else a command line passes (the hand parser's `json`)
+            # the tool never reads, and a read of one would show in `http`.
+            given = {k: v for k, v in args.items() if k in properties or k == "operation_id"}
+            tools.append([name, json.loads(json.dumps(given, default=str, sort_keys=True))])  # order is noise
+            return fn(api, args)
+
+        return call
+
+    monkeypatch.setattr(Client, "request", request)
+    for name, entry in hubtools.BY_NAME.items():
+        monkeypatch.setitem(entry, "fn", recording(name, entry["fn"], entry["inputSchema"]["properties"]))
+    for key in ("HUB_BOT", "HUB_EMPLOYEE", "HUB_OPERATION_ID", "HUB_WORKSPACE", "TICO_PROFILE", "HUB_HUMAN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HUB_API_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("HUB_TOKEN", "fixture-token")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Plain words, no hype.\n"))  # what `-` reads (`brand check -`)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = hubcli.main(list(argv))
+        except SystemExit as exc:  # a check in remotecli that ends the process, as `python -m clients.hubcli` would
+            code = exc.code if isinstance(exc.code, int) else 1
+            if isinstance(exc.code, str):
+                print(exc.code, file=sys.stderr)
+    return {
+        "argv": list(argv),
+        "tools": tools,
+        "http": http,
+        "stdout": out.getvalue().replace(REPO, "<repo>"),
+        "stderr": portable(err.getvalue()).replace(REPO, "<repo>"),
+        "exit": code,
+    }

@@ -1,0 +1,5 @@
+{
+  "backend/execution_inputs.py": {
+    "no-wide-select-star": 3
+  }
+}

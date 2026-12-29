@@ -1,0 +1,22 @@
+/* Changes (features/improve): one title row per change, where it applied and when on its right, and the change in
+   words under it once opened. Rows start at --page-x so their edges line up with the title on both layouts. */
+
+.imp .imp-list{display:flex;flex-direction:column;max-width:880px;padding:0 var(--s-2) var(--s-6) calc(var(--page-x) - 8px);container-type:inline-size}
+.imp .imp-row{height:auto;min-height:var(--row);padding-block:var(--s-1h);display:flex;gap:var(--s-3);width:100%;border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.imp .imp-row .row-title{flex:1;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+.imp .imp-item.is-undone .row-title{color:var(--muted)}
+.imp .imp-undone,.imp .imp-where{flex:none;max-width:40%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
+.imp .imp-row .row-age{flex:none}
+.imp .imp-open{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-2);padding:var(--s-1) var(--s-2) var(--s-3)}
+.imp .imp-change{display:flex;flex-direction:column;align-self:stretch;margin:0;padding:var(--s-1) var(--s-3);max-height:280px;overflow:auto;border-radius:var(--r-row);background:var(--well);font-size:var(--t-sm)}
+.imp .imp-kv{display:grid;grid-template-columns:minmax(0,10em) minmax(0,1fr);gap:var(--s-3);padding:var(--s-1h) 0;border-top:1px solid var(--line)}
+.imp .imp-kv:first-child{border-top:0}
+.imp .imp-kv dt{color:var(--muted)}
+.imp .imp-kv dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.imp .imp-was{color:var(--muted);text-decoration:line-through}
+.imp .imp-arrow{margin:0 var(--s-1h);color:var(--muted)}
+
+/* a narrow page or a phone: the change stacks */
+@container (max-width: 480px){
+  .imp .imp-kv{grid-template-columns:minmax(0,1fr);gap:var(--s-0)}
+}

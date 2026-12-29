@@ -1,0 +1,19 @@
+[
+  {"icon": "bug", "hue": 0, "words": ["bug", "broken", "crash", "error", "fix"]},
+  {"icon": "rocket", "hue": 180, "words": ["release", "deploy", "ship", "launch"]},
+  {"icon": "plane", "hue": 210, "words": ["flight", "fly", "airport", "travel", "offsite"]},
+  {"icon": "pin", "hue": 340, "words": ["trip", "hotel", "visit", "vacation"]},
+  {"icon": "people", "hue": 30, "words": ["hire", "hiring", "candidate", "interview", "recruit"]},
+  {"icon": "money", "hue": 45, "words": ["tax", "invoice", "bill", "payment", "price", "budget"]},
+  {"icon": "chart", "hue": 140, "words": ["number", "metric", "kpi", "growth", "report"]},
+  {"icon": "server", "hue": 200, "words": ["aws", "server", "database", "instance", "reservation"]},
+  {"icon": "gauge", "hue": 15, "words": ["monitor", "slow", "perf", "latency", "reads"]},
+  {"icon": "phone", "hue": 260, "words": ["iphone", "ios", "android", "app", "mobile", "keyboard"]},
+  {"icon": "mail", "hue": 190, "words": ["email", "mail", "inbox", "reply"]},
+  {"icon": "cal", "hue": 100, "words": ["meeting", "calendar", "schedule", "dentist", "appointment"]},
+  {"icon": "scale", "hue": 280, "words": ["contract", "legal", "lawyer"]},
+  {"icon": "home", "hue": 25, "words": ["property", "rental", "cleaner", "cleaning", "guest", "unit"]},
+  {"icon": "code", "hue": 230, "words": ["code", "pr", "repo", "merge", "api"]},
+  {"icon": "flask", "hue": 160, "words": ["research", "compare", "experiment"]},
+  {"icon": "doc", "hue": 300, "words": ["doc", "draft", "write", "update", "plan", "memo"]}
+]

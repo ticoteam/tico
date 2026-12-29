@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w35c_views_needs_batch.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

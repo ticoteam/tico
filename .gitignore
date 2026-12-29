@@ -1,0 +1,40 @@
+.env
+*.env
+.DS_Store
+runtime/
+__pycache__/
+
+node_modules/
+# The web app's build (npm run build, in web/).
+/build/
+.venv/
+.tmp-*
+.pytest_cache/
+!docker/versions.env
+
+relay-rs/target/
+
+# Assistant eval runs: transcripts and per-sample results, written by evals/assistant/run.py.
+evals/assistant/out/
+
+# Behaviour replay cases hold customer text; only the made-up example lives here.
+evals/replay/cases/*
+!evals/replay/cases/example.yaml
+
+# Disposable CI plans and test timing receipts.
+/ci-plan.json
+/ci-results/
+/durations.json
+/previous-timings/
+tools/release-command/target/
+.remote-runs/
+.ruff_cache/
+
+# Local type-check environment (scripts/check_types.sh).
+.venv-pyright/
+
+# Generated from baselines/ by scripts/lint_baseline.py and scripts/ty_baseline.py: the gate's ruff run and
+# ty read these single files, and git tracks the per-file pieces in baselines/ instead.
+/ruff-baseline.toml
+/.ty/baseline.json
+/.basedpyright/baseline.json

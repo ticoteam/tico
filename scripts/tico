@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# `tico`: the teamwork CLI (tasks, messages, bots, ...): `tico task list`, `tico --help`, `tico bot create ...`.
+# This computer's own commands are scripts/tico-computer (install, restart, status, update, ...: tico-computer help).
+# From a person's terminal, `tico [-e ENV] install|uninstall|restart|doctor|logs|open|env|enroll|profile|screen|server`
+# still reaches tico-computer, with a one-line note; inside a bot turn (HUB_BOT set by the runner) it is refused, so a
+# bot never restarts or updates its own runner. `restart` forwards without the note: a scripts/tico from before
+# tico-computer ends `update` with `scripts/tico [-e ENV] restart all`, and that lands here.
+# `scripts/hub` is the same teamwork CLI under its old name.
+set -euo pipefail
+
+SELF="$0"
+# ~/.local/bin/tico is a symlink here. Resolved only then, and the folder taken without a subprocess: every teamwork
+# command starts here, so each fork is paid on every call.
+[ -L "$SELF" ] && SELF="$(readlink -f "$SELF" 2>/dev/null || echo "$SELF")"
+case "$SELF" in */*) DIR="${SELF%/*}" ;; *) DIR=. ;; esac
+
+computer=0 word="${1:-}"
+case "$word" in
+  # An environment is only ever the computer's.
+  -e|--env) computer=1 word="${3:-}" ;;
+  -e=*|--env=*) computer=1 word="${2:-}" ;;
+  install|uninstall|restart|doctor|logs|open|env|enroll|profile|screen|server) computer=1 ;;
+esac
+if [ "$computer" = 1 ]; then
+  if [ -n "${HUB_BOT:-}${HUB_EMPLOYEE:-}" ]; then
+    echo "tico: \"$*\" is this computer's own command (tico-computer), for people at the computer; a bot turn does" \
+      "not run it. Ask a person, or see tico computer list." >&2
+    exit 2
+  fi
+  [ "$word" = restart ] || echo "tico: this computer's commands are tico-computer now: running tico-computer $*" >&2
+  exec "$DIR/tico-computer" "$@"
+fi
+exec "$DIR/hub" "$@"

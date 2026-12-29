@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/org_rule_check.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 8,
+        "endColumn": 16,
+        "lineCount": 1
+      }
+    ]
+  }
+}

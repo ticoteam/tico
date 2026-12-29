@@ -1,0 +1,132 @@
+/* The menu the head's pick opens (concept D, Nov 23): the companies under their label, this one's settings, then you
+   and Sign out. A kit menu; only its rows are its own. */
+:where(button).nav-item{border:0;background:none;font:inherit;text-align:left;cursor:pointer}
+.co-pick[data-popup-open]{background:var(--hover)}
+
+.menu:has(a>.co-mark){width:228px}
+.menu:has(.acct-me){width:288px}
+.menu a>.co-mark{width:22px;height:22px;font-size:var(--t-xs);border-radius:var(--r-chip);background:var(--well-2);color:var(--ink);flex:none}
+.menu a.is-on>.co-mark{background:var(--ink);color:var(--raised)}
+
+/* a team's menu opened from the row that heads it: the team's name over its rows */
+.menu-team{height:28px;display:flex;align-items:center;gap:var(--s-2h);padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+.menu-team .ico{width:16px;height:16px;flex:none}
+.menu-team span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* Open personal settings from the account row. */
+.acct-me{display:flex;align-items:center;gap:var(--s-1)}
+.acct-me>a{flex:1;min-width:0}
+.help-slot>.slot-n{left:18px;top:-6px;pointer-events:none}
+
+/* The conversation area (plan/threads-team.html .ca): two small underline tabs, Team | Threads, with Message and Call
+   at their right; under them the open tab's list, which scrolls on its own; Mail and Messaging stay at its foot. */
+.nav-scroll:has(>.ca){display:flex;flex-direction:column}
+.nav-scroll>.nav-items{flex:none}
+.ca{flex:1;min-height:0;display:flex;flex-direction:column;margin:var(--s-3h) var(--s-2) 0}
+.cat{height:var(--ctl);flex:none;display:flex;align-items:center;gap:var(--s-3h);padding:0 0 0 var(--s-2);margin-bottom:var(--s-1h);border-bottom:1px solid var(--line)}
+.cat-title{font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.cat .acts{margin:0 calc(var(--s-2) * -1) 0 auto;display:flex;gap:calc(var(--s-0) / 2)}
+.ca-list{flex:1;min-height:var(--s-18);overflow:auto;scrollbar-width:none;display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-0) / 2);align-content:start;padding-bottom:var(--s-2);margin:0;border-top:0}
+/* its loading rows stand as its own do: the face first, then the name, then the time */
+.ca-list .task.is-skeleton{grid-template-columns:var(--av-sm) minmax(0,1fr) 46px;grid-template-areas:"av title age";column-gap:var(--s-2)}
+.ca-list .task.is-skeleton>.sk{grid-area:title}
+.ca-list .task.is-skeleton>.sk-av{grid-area:av}
+.ca-list .task.is-skeleton>.sk-age{grid-area:age}
+.ca-list .task.is-skeleton>span:not(.sk){display:none}
+.ca .tree-team{font-size:inherit;font-weight:var(--w-text)}
+.ca .tree-row.is-new,.ca .tree-team.is-new{color:var(--ink);font-weight:var(--w-strong)}
+.ca .tree-row{color:var(--ink-2)}
+.ca .tree-ic{width:22px;display:grid;place-items:center;color:var(--muted);flex:none}
+.ca .tree-ic .ico{width:16px;height:16px}
+.ca-more{border:0;background:none;font:inherit;color:var(--muted);text-align:left;cursor:pointer}
+/* The Team tab (plan/teams-menu.html): one tree by reporting line. A row is a line: the name (a link to your DM), a
+   quiet team label, then ⋯ on hover and the fold (a person mark and the count while folded, then the chevron). The
+   reports under a row hang from it on a thin line, each on its elbow; the line stops at the last one's row. */
+.tree-org{gap:0}
+.tree-node{display:grid;gap:calc(var(--s-0) / 2)}
+.tree-line{position:relative;display:flex;align-items:center;min-width:0;border-radius:var(--r-row);transition:background var(--dur-fast) var(--ease)}
+.tree-line>:is(.tree-row,.tree-team){flex:1;min-width:0}
+.tree-line>.tree-row:hover,.tree-line>.tree-team:hover{background:none}
+@media (hover:hover){
+  .tree-line:hover{background:var(--nav-hover)}
+}
+.tree-line:has(>.tree-row.is-active){background:var(--selected)}
+.tree-line>.tree-row.is-active{background:none}
+.tree-line.is-hl{background:var(--well-2)}
+.tree-line:has(>.tree-fold) .tree-row{padding-right:var(--s-1)}
+.tree-team{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer;padding-right:var(--s-1)}
+.tree-line .tree-row>.tree-name:has(+.tree-label){flex:0 1 auto}
+/* short of room, the label gives way faster than the name */
+.tree-label{margin-left:auto;padding-left:var(--s-2);flex:0 3 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-xs)}
+.tree-n{display:inline-flex;align-items:center;gap:var(--s-0);flex:none;color:var(--muted);font-size:var(--t-xs);font-weight:var(--w-text);font-variant-numeric:tabular-nums}
+.tree-n .ico{width:12px;height:12px;color:var(--faint)}
+.tree-fold{height:30px;flex:none;display:flex;align-items:center;gap:var(--s-0);padding:0 var(--s-1) 0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;font:inherit;color:inherit;cursor:pointer}
+.tree-fold .tree-chev{width:16px}
+.tree-team .tree-chev{width:16px;margin-left:var(--s-0)}
+.tree-fold:hover .tree-chev,.tree-team:hover .tree-chev{color:var(--ink-2)}
+.tree-fold.is-open .tree-chev .ico{transform:rotate(90deg)}
+.tree-fold:focus-visible{outline-offset:var(--focus-gap-in)}
+.tree-line>.tree-more{display:none;flex:none}
+@media (hover:hover){
+  .tree-line:is(:hover,:focus-within)>.tree-more,.tree-line>.tree-more[data-popup-open]{display:inline-grid}
+}
+.org{position:relative;margin-left:var(--s-5);padding-left:var(--s-2);display:grid;gap:calc(var(--s-0) / 2)}
+.org>.tree-node{position:relative}
+.org>.tree-node::before{content:"";position:absolute;left:-8px;top:-2px;bottom:0;border-left:1px solid var(--line)}
+.org>.tree-node:first-child::before{top:0}
+.org>.tree-node:last-child::before{bottom:auto;height:15px}
+.org>.tree-node>.tree-line::before{content:"";position:absolute;left:-8px;top:15px;width:7px;border-top:1px solid var(--line)}
+/* a Threads row (pass 7): face, title, one quiet mark, then its age or the Dot; Archive on hover, or a swipe */
+/* clip, not hidden: a scroll container's least height is 0, so in the Threads list's grid, once it runs past its sheet,
+   every row was squeezed below its 30px; a clip still keeps a swiped row and its Archive inside the line */
+.cr{position:relative;overflow:clip;touch-action:pan-y}
+.cr>.tree-row{transition:transform var(--dur-fast) var(--ease)}
+.cr .cr-mark{width:13px;height:13px;color:var(--faint);flex:none}
+.cr .cr-age{font-size:var(--t-xs);color:var(--muted);font-weight:var(--w-text);flex:none}
+.cr .cr-arch{position:absolute;right:var(--s-1);top:50%;transform:translateY(-50%);display:none}
+@media (hover:hover){
+  .cr:hover .cr-arch,.cr:focus-within .cr-arch{display:inline-grid}
+  .cr:has(.cr-arch):hover .cr-age,.cr:has(.cr-arch):focus-within .cr-age{visibility:hidden}
+}
+.cr.is-swiped>.tree-row{transform:translateX(-84px)}
+.cr-swipe{position:absolute;right:0;top:0;bottom:0;width:80px;border:0;border-radius:var(--r-row);background:var(--well-2);color:var(--ink);font:inherit;font-size:var(--t-xs);display:grid;place-items:center;align-content:center;gap:calc(var(--s-0) / 2);cursor:pointer}
+.cr-swipe .ico{width:15px;height:15px}
+.ca-arch .faces{margin-left:auto}
+.ca-arch{width:100%;border:0;background:none;font:inherit;cursor:pointer;text-align:left;margin-top:var(--s-2)}
+.grp{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2);font-weight:var(--w-strong)}
+.grp:hover{background:var(--nav-hover)}
+.grp.is-active{background:var(--selected);color:var(--ink)}
+.grp>.ico{width:13px;height:13px;color:var(--faint)}
+
+/* a team's thread: the team's mark and faces in its head */
+
+/* Tico's chips, over its box: what to ask about the open page. */
+.qchips{display:flex;flex-wrap:wrap;gap:var(--s-2);transition:opacity var(--dur-enter) var(--ease),display var(--dur-enter) allow-discrete}
+@starting-style{.qchips{opacity:0}}
+/* they land with the messages, all at once */
+.chat-body:is([aria-busy],[aria-hidden])~.chat-foot .qchips{display:none;transition:none}
+.qchips.is-waiting{visibility:hidden}
+/* scrolled up in the chat (Conversation's data-up), the asks fade away; at the end they come back. Typing, or the person's
+   own press or Tab into the box (Composer's data-in), hides them at once; leaving the box empty brings them back. */
+.chat-foot[data-up] .qchips{display:none;opacity:0;transition:opacity var(--dur-leave) var(--ease-in),display var(--dur-leave) allow-discrete}
+.chat-foot:has(.composer:is(.is-typing,[data-in])) .qchips{display:none;transition:none}
+.qchip{align-self:start;display:inline-flex;align-items:center;gap:var(--s-1h);height:30px;padding:0 var(--s-3);border:0;border-radius:var(--r-pill);background:var(--well-2);color:var(--ink-2);font:inherit;font-size:var(--t-sm);cursor:pointer}
+.qchip .ico{width:14px;height:14px;color:var(--muted)}
+.qchip:hover{color:var(--ink)}
+.qchip:focus-visible{outline-offset:var(--focus-gap-in)}
+:root[data-layout="cards"] .qchip{height:var(--ctl-sm);padding:0 var(--s-4);font-size:var(--t-md)}
+.phone .phone .tree-fold{height:44px;min-width:44px;justify-content:flex-end;padding-right:var(--s-2)}
+.phone .tree-n{font-size:var(--t-sm)}
+.phone .tree-n .ico{width:14px;height:14px}
+.phone .tree-label{font-size:var(--t-sm)}
+.phone .org>.tree-node:last-child::before{height:22px}
+.phone .org>.tree-node>.tree-line::before{top:22px}
+/* on a phone the whole card scrolls: the list is not a scroller of its own */
+.m-scroll .ca{flex:none}
+.m-scroll .ca-list{overflow:visible;-webkit-mask-image:none;mask-image:none}
+/* what waits: the amber pill in the menu, on the desktop's rail and on the threads; `.is-quiet` is a plain count */
+.nav-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1);font-variant-numeric:tabular-nums}
+.nav-item>.ico.is-ask{color:var(--st-ask)}
+/* a phone's closed Team row: who is busy now, ringed, four at most */
+.m-busy{flex:none;display:flex;align-items:center;gap:var(--s-2h);margin-left:auto;padding-right:var(--s-1)}
+.m-busy:empty{display:none}
+.m-busy>:nth-child(n+5){display:none}

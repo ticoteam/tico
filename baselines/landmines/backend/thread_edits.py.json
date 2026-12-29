@@ -1,0 +1,5 @@
+{
+  "backend/thread_edits.py": {
+    "no-wide-select-star": 1
+  }
+}

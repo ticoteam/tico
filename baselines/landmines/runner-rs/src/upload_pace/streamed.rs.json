@@ -1,0 +1,5 @@
+{
+  "runner-rs/src/upload_pace/streamed.rs": {
+    "no-unreasoned-skip": 1
+  }
+}

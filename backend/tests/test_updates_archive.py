@@ -1,0 +1,115 @@
+"""Personal archive, logical-day supersession, and mixed-version schema coverage."""
+
+from datetime import date, timedelta
+
+from backend import openapi_v2, updates
+from backend.store import H
+from backend.tests.helpers.api import as_member, get, headers, post, restrict, setup_attempt  # noqa: F401
+
+
+def day_offset(offset):
+    return (date.fromisoformat(updates.today()) + timedelta(days=offset)).isoformat()
+
+
+def bot_id(c, slug):
+    """A bot's id by its slug: updates are written under the bot's id."""
+    return H.resolve_bot(c, slug)["id"]
+
+
+def allow_redo(api, bot, day):
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO update_queue(id,bot,kind,day,rank,state,redo) VALUES(?,?,?,?,0,'queued',1)",
+            (H.new_id(), bot_id(c, bot), updates.KIND, day),
+        )
+
+
+def publish(api, bot_token, day, key, *, body="- Finished the work"):
+    if day != updates.today():
+        allow_redo(api, "ops", day)
+    return api.post("/api/v2/updates", json={"day": day, "body": body}, headers=headers(bot_token, key))
+
+
+def ids(result):
+    return [item["id"] for item in result["updates"]]
+
+
+def test_an_archive_is_this_readers_own_and_a_restore_brings_it_back(api, monkeypatch):
+    from backend.tests.helpers.bot_contact import bot
+
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
+    bot(api, "boss", "Manager", reports_to="human:ana")
+    bot(api, "analyst", "Analyst", reports_to="boss")
+    with api.app.state.store.transaction() as c:
+        boss_id = bot_id(c, "boss")
+        mine = updates.post(c, boss_id, "- Planned the launch", day="2026-09-29")
+        updates.post(c, bot_id(c, "analyst"), "- Sized the market", day="2026-09-29")
+    post(api, "updates/archive", {"ids": [mine["id"]], "archived": True}, key="feed-archive")
+    assert mine["id"] not in ids(get(api, "updates")) and mine["id"] in ids(get(api, "updates?archive=true"))
+    assert mine["id"] in ids(get(api, "updates", token="ben-test")), "the archive is this reader's only"
+    post(api, "updates/archive", {"ids": [mine["id"]], "archived": False}, key="feed-restore")
+    assert mine["id"] in ids(get(api, "updates")), "restore brings it back"
+
+
+def test_archive_batches_are_human_only_permission_checked_and_atomic(api):
+    as_member(api, "ben@acme.example")
+    _, _, attempt = setup_attempt(api, "ops")
+    ops_update = publish(api, attempt["token"], updates.today(), "ops-visible").json()["update"]
+    with api.app.state.store.transaction() as c:
+        private_update = updates.post(c, bot_id(c, "inbox"), "- Ana's private update", day=updates.today())
+        restrict(c, "inbox", people=["ana"])
+
+    # Ben can read ops but cannot see Ana's private inbox bot update. A mixed request must reject
+    # before archiving the valid first ID or creating an audit event.
+    rejected = api.post(
+        "/api/v2/updates/archive",
+        json={"ids": [ops_update["id"], private_update["id"]], "archived": True},
+        headers=headers("ben-test", "mixed-archive"),
+    )
+    assert rejected.status_code == 404
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute(
+                "SELECT 1 FROM update_archive_overrides WHERE update_id=? AND actor='human:ben'", (ops_update["id"],)
+            ).fetchone()
+            is None
+        )
+        assert (
+            c.execute("SELECT 1 FROM events WHERE target=? AND action='update.archive'", (ops_update["id"],)).fetchone()
+            is None
+        )
+
+    bot_attempt = api.post(
+        "/api/v2/updates/archive",
+        json={"ids": [ops_update["id"]], "archived": True},
+        headers=headers(attempt["token"], "bot-archive"),
+    )
+    assert bot_attempt.status_code == 403
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute("SELECT 1 FROM update_archive_overrides WHERE update_id=?", (ops_update["id"],)).fetchone()
+            is None
+        )
+
+    # Ana can archive her private update; it remains absent from Ben's inbox and archive.
+    post(api, "updates/archive", {"ids": [private_update["id"]], "archived": True}, key="ana-private-archive")
+    assert private_update["id"] in ids(get(api, "updates?archive=true"))
+    assert private_update["id"] not in ids(get(api, "updates?archive=true", token="ben-test"))
+    assert private_update["id"] not in ids(get(api, "updates", token="ben-test"))
+
+
+def test_archive_and_explicit_history_filters_are_in_the_stable_contract(api):
+    document = openapi_v2.spec(api.app)
+    listing = document["paths"]["/api/v2/updates"]["get"]
+    params = {p["name"]: p for p in listing["parameters"]}
+    assert params["archive"]["schema"]["type"] == "boolean"
+    assert params["include_archive"]["schema"]["type"] == "boolean"
+    operation = document["paths"]["/api/v2/updates/archive"]["post"]
+    assert operation["operationId"] == "archiveUpdates"
+    result_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert result_schema["$ref"].endswith("/UpdateArchiveResult")
+    with api.app.state.store.transaction() as c:
+        item = updates.post(c, bot_id(c, "ops"), "- Retain this history")
+    response = api.post("/api/v2/updates/archive", json={"ids": [item["id"]], "archived": True}, headers=headers())
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"updated", "archived"}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "connectors/browser.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 32,
+        "endColumn": 65,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,255 @@
+"""One For you feed (GET /api/v2/needs-you): a Confirm card of theirs (`tico_ok`) is listed only within its 24 hours and never beside
+the asks it settles, a row that waits on a teammate is theirs alone, and every row says whether it is `snoozable`.
+A row without a task is snoozed for one person in the same Inbox marks (`inbox_marks`, backend/inbox_marks.py, TASKLESS), and
+comes back when it is asked again."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend import api_tools
+from backend import inbox_marks
+from backend import assistant
+from backend.store import H
+from backend.tests.helpers import credentials as creds
+from backend.tests.helpers.api import get, post, put
+from backend.tests.helpers.api_tools import key, tool
+from backend.tests.helpers.chat_goals import setup
+from backend.tests.helpers.inbox_snooze import snooze, snoozed, unsnooze
+from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.usage_limits import finish, fleet, start
+from backend.tests.helpers.usage_limits import put as put_limit
+
+ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
+
+
+def at(**shift):
+    return (datetime.now(timezone.utc) + timedelta(**shift)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+def listed(api, token, kind=None):
+    items = get(api, "needs-you", token)["items"]
+    return [i for i in items if kind is None or i["kind"] == kind]
+
+
+def count(api, token):
+    return get(api, "needs-you?count=true", token)["count"]
+
+
+def card(api, owner, path="/api/v2/tasks", body="{}", created=None):
+    """A pending Confirm card for `owner`, proposed at `created` (now by default): its id."""
+    aid = H.new_id()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO assistant_actions(id,owner,summary,method,path,body,status,created_at,proposer) "
+            "VALUES(?,?,?,?,?,?,'pending',?,'assistant')",
+            (aid, owner, "Make a change in Tico", "POST", path, body, created or H.now()),
+        )
+    return aid
+
+
+def needs_rows(api, person, kind):
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT COUNT(*) FROM changes WHERE topic='needs' AND kind=? AND subject_id=?", (kind, person)
+        ).fetchone()[0]
+
+
+def test_a_confirm_card_names_its_message_so_tico_can_open_it_there(api):
+    room = get(api, "assistant", "ben-test")["room_id"]
+    aid = H.new_id()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,proposer) "
+            "VALUES(?,?,?,?,?,?,?,'pending',?,'assistant')",
+            (aid, BEN, room, "Make a change in Tico", "POST", "/api/v2/tasks", "{}", H.now()),
+        )
+        shown = H._write_message(
+            c,
+            "bot:assistant",
+            BEN,
+            "Needs your OK: Make a change in Tico",
+            H.conversation(c, room),
+            "say",
+            {"assistant": True, "action": aid},
+            None,
+            None,
+        )
+    [ok] = listed(api, "ben-test", "tico_ok")
+    assert ok["conversation_id"] == room and ok["message_id"] == shown["id"] == ok["tico_ok"]["message_id"]
+    document = get(api, "openapi.json", "ben-test")
+    assert conforms(get(api, "needs-you", "ben-test"), {"$ref": "#/components/schemas/NeedsYou"}, document) is None
+
+
+def test_a_confirm_card_is_listed_to_its_owner_within_its_day_and_never_beside_the_ask_it_settles(api):
+    fresh = card(api, BEN)
+    card(api, BEN, created=H.shift(H.now(), hours=-(assistant.CONFIRM_TTL_H + 1)))  # expired: never runs
+    theirs = card(api, ANA)
+    # Ana asks Ben for an OK; a card that only answers that ask is the ask, listed once.
+    task = post(api, "tasks", {"owner": "ana", "title": "Review the invoice", "body": "Please."})
+    post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "Approve the amount?", "kind": "ok"})
+    [ask] = [i for i in listed(api, "ben-test", "ask") if i["task_id"] == task["id"]]
+    linked = card(api, BEN, path=f"/api/v2/tasks/{task['id']}/asks/{ask['requirement_id']}/answer")
+    mine = get(api, "needs-you", "ben-test")
+    oks = [i for i in mine["items"] if i["kind"] == "tico_ok"]
+    assert [i["id"] for i in oks] == [f"tico_ok:{fresh}"] and linked not in str(oks)
+    assert oks[0]["snoozable"] is True and oks[0]["expires_at"] == oks[0]["tico_ok"]["expires_at"]
+    # The page reads the list again when the card expires.
+    assert mine["snoozed_until"] == oks[0]["expires_at"]
+    assert [i["id"] for i in listed(api, "ana-test", "tico_ok")] == [f"tico_ok:{theirs}"]
+    # The ask waits on Ben: Ana, who asked it, does not have it.
+    assert not [i for i in listed(api, "ana-test", "ask") if i["task_id"] == task["id"]]
+    # Settled by its owner: it leaves, and their list is told.
+    before = needs_rows(api, BEN, "tico_ok")
+    post(api, f"assistant/actions/{fresh}/cancel", {}, "ben-test")
+    assert needs_rows(api, BEN, "tico_ok") > before and listed(api, "ben-test", "tico_ok") == []
+
+
+def test_snoozing_a_card_is_one_persons_and_unsnoozing_brings_it_back(api):
+    aid = card(api, BEN)
+    ok_id = f"tico_ok:{aid}"
+    before = count(api, "ben-test")
+    until = at(hours=2)
+    snooze(api, ok_id, until, "ben-test")
+    ids = [i["id"] for i in listed(api, "ben-test")]
+    assert ok_id not in ids and count(api, "ben-test") == before - 1
+    assert snoozed(api, "ben-test") == {ok_id}
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT item_ref FROM inbox_marks WHERE state='snoozed' ORDER BY item_ref").fetchall()
+        assert [r[0] for r in rows] == [f"tico_ok:{aid}"]
+    # A teammate's card is not Ben's to snooze.
+    other = card(api, ANA)
+    snooze(api, f"tico_ok:{other}", until, "ben-test", expected=404)
+    assert f"tico_ok:{other}" in [i["id"] for i in listed(api, "ana-test")]
+    # Unsnooze brings the card back now; an expired card is gone, snoozed or not: it is no item to unsnooze.
+    unsnooze(api, ok_id, "ben-test")
+    assert ok_id in [i["id"] for i in listed(api, "ben-test")]
+    snooze(api, ok_id, until, "ben-test")
+    with api.app.state.store.transaction() as c:
+        old = H.shift(H.now(), hours=-(assistant.CONFIRM_TTL_H + 1))
+        c.execute("UPDATE assistant_actions SET created_at=? WHERE id=?", (old, aid))
+    unsnooze(api, ok_id, "ben-test", expected=404)
+    assert ok_id not in [i["id"] for i in listed(api, "ben-test")]
+
+
+def test_snoozing_an_access_request_or_a_key_card_leaves_only_that_persons_list(api, monkeypatch):
+    """Ana and Ben may both grant the access request (credential administrators); the key card is Ana's."""
+    setup(api)
+    put(api, "page-owners/tools", {"bot": "ops"})
+    creds.setup(api)
+    monkeypatch.setattr(api_tools, "send_check", lambda url, hdrs, params: api_tools.Reply(401))
+    crm = tool(api)["id"]
+    key(api, crm, "acme-close-synthetic-old-0011223344")
+    ads = tool(api, "Acme Ads", base_url="https://ads.acme.example")["id"]
+    key(api, ads, "acme-ads-synthetic-rw-0011223344")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='cpo'")
+    asked = post(api, "access-requests", {"resource": ads, "level": "read_write", "for_bot": "cpo", "why": "ads"})
+    assert post(api, f"api-tools/{crm}/check", {})["detail"] == "Key rejected"
+    access = f"access:{asked['id']}"
+    [key_card] = [i["id"] for i in listed(api, "ana-test", "key")]
+    assert all(i["snoozable"] for i in listed(api, "ana-test") if i["kind"] in ("access", "key"))
+    until = at(hours=1)
+    for item in (access, key_card):
+        snooze(api, item, until, "ana-test")
+    assert {i["id"] for i in listed(api, "ana-test")} & {access, key_card} == set()
+    assert snoozed(api, "ana-test") == {access, key_card}
+    assert access in [i["id"] for i in listed(api, "ben-test")], "Ben's copy stays: the snooze is Ana's"
+    snooze(api, key_card, until, "ben-test", expected=404)  # not his to fill
+    unsnooze(api, access, "ana-test")
+    assert access in [i["id"] for i in listed(api, "ana-test")]
+    assert key_card not in [i["id"] for i in listed(api, "ana-test")]
+    # Settled while snoozed: granting it leaves no row to come back.
+    post(api, f"access-requests/{asked['id']}/grant", {"level": "read"}, "ben-test")
+    unsnooze(api, access, "ana-test", expected=404)
+    assert access not in [i["id"] for i in listed(api, "ana-test") + listed(api, "ben-test")]
+
+
+def conforming(api, token):
+    listed = get(api, "needs-you", token)
+    document = get(api, "openapi.json", token)
+    assert conforms(listed, {"$ref": "#/components/schemas/NeedsYou"}, document) is None
+    return listed
+
+
+def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):
+    """A stored snooze of the same requirement on an ask that does not wait on them hides no card."""
+    task = post(api, "tasks", {"owner": "ana", "title": "Review the invoice", "body": "Please."})
+    asked = post(api, f"tasks/{task['id']}/asks", {"to": "cara", "line": "Approve the amount?", "kind": "ok"})
+    rid = asked.get("requirement_id") or next(
+        i["requirement_id"] for i in listed(api, "cara-test", "ask") if i["task_id"] == task["id"]
+    )
+    with api.app.state.store.transaction() as c:
+        inbox_marks._write(c, BEN, f"ask:another-visit:{rid}", BEN, state="snoozed", until=at(hours=5), version="|")
+    aid = card(api, BEN, path=f"/api/v2/tasks/{task['id']}/asks/{rid}/answer")
+    assert f"tico_ok:{aid}" in [i["id"] for i in listed(api, "ben-test", "tico_ok")]
+    # Ben's own ask, snoozed by him: the card that answers it is that ask, and stays out.
+    mine = post(api, "tasks", {"owner": "ana", "title": "Book the venue", "body": "Please."})
+    post(api, f"tasks/{mine['id']}/asks", {"to": "ben", "line": "OK the venue?", "kind": "ok"})
+    [ask] = [i for i in listed(api, "ben-test", "ask") if i["task_id"] == mine["id"]]
+    snooze(api, ask["id"], at(hours=1), "ben-test")
+    linked = card(api, BEN, path=f"/api/v2/tasks/{mine['id']}/asks/{ask['requirement_id']}/answer")
+    assert f"tico_ok:{linked}" not in [i["id"] for i in listed(api, "ben-test", "tico_ok")]
+
+
+def test_a_card_without_a_chat_conforms(api):
+    aid = card(api, BEN)  # no conversation: the row carries none
+    [row] = conforming(api, "ben-test")["items"]
+    assert "conversation_id" not in row and row["id"] == f"tico_ok:{aid}"
+
+
+def test_a_page_after_a_card_settled_starts_again_without_it(api):
+    """A next page is cut from the held build only while every card, decision and notice in it still waits."""
+    first = card(api, BEN, created=H.shift(H.now(), minutes=-3))
+    second = card(api, BEN, created=H.shift(H.now(), minutes=-2))
+    page = get(api, "needs-you?limit=1", "ben-test")
+    assert [i["id"] for i in page["items"]] == [f"tico_ok:{first}"] and page["next"]
+    with api.app.state.store.transaction() as c:  # settled without a push: the held build still names it
+        c.execute("UPDATE assistant_actions SET status='canceled' WHERE id=?", (second,))
+    after = get(api, f"needs-you?limit=1&cursor={page['next']}", "ben-test")
+    assert after.get("restart") is True and f"tico_ok:{second}" not in str(after["items"])
+    assert after["count"] == 1
+
+
+@pytest.mark.usefixtures("inside_one_half_hour")
+def test_a_spending_notice_is_the_operators_for_a_cap_set_on_the_bot_and_work_they_read(api):
+    r = fleet(api)
+    put_limit(api, "usage/limits/ops", {"daily_usd": 50})
+    finish(api, r, start(api, r), 500_000)  # $5: under its cap, so no notice was ever sent
+    with api.app.state.store.transaction() as c:  # Cara, a member, operates ops
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+    task = post(api, "tasks", {"owner": "ops", "title": "Draft the report", "body": "Please.", "private": True})
+    put_limit(api, "usage/limits/ops", {"daily_usd": 1})  # lowered below what it spent: held at once
+    with api.app.state.store.read() as c:
+        cara_reads = H.task_private_readable(c, CARA, H.task(c, task["id"]))
+    assert not cara_reads, "a private task of Ana's that Cara is no reader of"
+    assert listed(api, "cara-test", "notice") == [], "work she may not read is not shown to her as held"
+    post(api, "tasks", {"owner": "ops", "title": "Draft the summary", "body": "Please.", "private": False})
+    [notice] = listed(api, "cara-test", "notice")
+    assert notice["notice"]["bot"] == "ops" and notice["snoozable"] is False and notice["until"]
+    assert listed(api, "ben-test", "notice") == [], "only the operator's"
+    # A cap the bot only inherits from the company default is the company's: no notice.
+    put_limit(api, "usage/limits/ops", {"daily_usd": None})
+    put_limit(api, "usage/limits", {"daily_usd": 1})
+    with api.app.state.store.read() as c:
+        from backend import usage_limits
+
+        assert usage_limits.over(c, "ops")["cap_source"] == "company"
+    assert listed(api, "cara-test", "notice") == []
+
+
+@pytest.mark.usefixtures("inside_one_half_hour")
+def test_a_held_limit_is_read_at_one_moment_across_the_turn_of_its_period(api, monkeypatch):
+    """over() reads the spend and the period's end at the same moment: a second read of the clock past midnight would
+    name the next day's end for today's spend."""
+    from backend import usage_limits
+
+    r = fleet(api)
+    put_limit(api, "usage/limits/ops", {"daily_usd": 1})
+    finish(api, r, start(api, r), 500_000)
+    now = usage_limits.clock()
+    reads = iter([now])
+    monkeypatch.setattr(usage_limits, "clock", lambda: next(reads, now + timedelta(days=1)))
+    with api.app.state.store.read() as c:
+        met = usage_limits.over(c, "ops")
+    assert met["cap_source"] == "bot" and met["until"] == usage_limits.bounds(now)["daily"][2] + "Z"

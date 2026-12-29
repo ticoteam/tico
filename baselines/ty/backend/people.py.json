@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/people.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 22,
+        "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 43,
+        "endColumn": 57,
+        "lineCount": 1
+      }
+    ]
+  }
+}

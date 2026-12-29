@@ -1,0 +1,5 @@
+{
+  "backend/tests/test_perf_w40a_tool_access_humans.py": {
+    "no-unscoped-trace-callback": 1
+  }
+}

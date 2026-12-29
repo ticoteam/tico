@@ -1,0 +1,82 @@
+/* The search palette, copied from pages/8-settings/more.css (".pal", the desktop drop and its dimming). Added: the real
+   input in place of the mock's drawn text and caret (the same reset as .search input in parts.css), .pal-set, a
+   group's wrapper that leaves the list's layout as the mock draws it, and from paradigms v3.2's search: the kind pills
+   under the field, the divider before done and closed tasks, and the one-line foot. The Recent lists' font is .t-label
+   (type.css owns the shorthand). Spacing is the mock's, in scale tokens (calc where it sits between steps). */
+.pal{--surface:var(--raised);width:600px;max-height:calc(100dvh - 208px);display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);color:var(--ink)}
+.pal.is-drop{position:fixed;z-index:var(--z-dialog);top:var(--gap-pane);left:var(--gap-pane);right:var(--gap-pane);width:auto;max-width:600px}
+/* the clear layer that takes a click off the palette (the dim is the sheets' own ::after, so Tico stays lit) */
+.pal-off{position:fixed;inset:0;z-index:var(--z-dialog);background:none}
+.pal-field{flex:none;height:54px;display:flex;align-items:center;gap:var(--s-2h);padding:0 var(--s-3) 0 calc(var(--s-4) + var(--s-0));border-bottom:1px solid var(--line-strong);font-size:var(--t-md)}
+.pal-field>.ico{width:18px;height:18px;color:var(--muted);order:-2}
+.pal-field input{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--ink);padding:0}
+.pal-field input::placeholder{color:var(--muted)}
+/* one pill a kind, its count inside: a strip that scrolls sideways under a thumb, never wrapping */
+.pal-pills{flex:none;display:flex;gap:var(--s-1h);padding:var(--s-2) var(--s-3) var(--s-1);overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line-strong)}
+.pal-pill{flex:none;height:28px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h);border:0;border-radius:var(--r-chip);background:none;box-shadow:inset 0 0 0 1px var(--line-strong);font-family:inherit;font-size:var(--t-sm);color:var(--ink-2);white-space:nowrap;cursor:pointer}
+.pal-pill[aria-pressed="true"]{background:var(--raised-hover);color:var(--ink);box-shadow:none}
+.pal-pill i{font-style:normal;color:var(--muted)}
+/* the list and the foot scroll together, the foot held at the bottom while there is more above it: on a short
+   viewport (a phone's keyboard up) it never squeezes the results */
+.pal-body{min-height:0;overflow:auto;scrollbar-width:none}
+.pal-list{padding:var(--s-1) var(--s-1h) var(--s-1h)}
+/* opened with nothing to show yet (no words, nothing used before): the field alone, no empty list under a line */
+.pal-list:empty{display:none}
+.pal:has(>.pal-body>.pal-list:empty)>.pal-field{border-bottom:0}
+.pal-set{display:contents}
+/* with nothing typed, Recent views and Recent by name; typed words get the pills, and each column its kind's name */
+.pal-group{height:38px;display:flex;align-items:flex-end;gap:var(--s-2);padding:0 var(--s-2) calc(var(--s-2) - 1px);color:var(--ink)}
+/* the right column is short (an age, a stage); a thread's name beside a message found in it is cut, not the words */
+.sr em{max-width:clamp(96px,30vw,220px);overflow:hidden;text-overflow:ellipsis;font-style:normal;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+/* a task's number or kept tag only when searched for, a pipeline only when two rows share a title: muted beside it */
+.pal-num,.pal-aside,.pal-mark,.pal-excerpt{color:var(--muted)}
+/* done and closed tasks, after the open ones under a thin divider: muted, done with its ✓ */
+.pal-rule{height:1px;margin:var(--s-1) var(--s-2);background:var(--line-strong)}
+.sr:is(.is-done,.is-closed),.sr:is(.is-done,.is-closed) mark{color:var(--muted)}
+/* "＋ New · Ask Tico": buttons of their own, out of the results Enter and the arrows move over; ↵ says what Enter does */
+.pal-foot{position:sticky;bottom:0;display:flex;align-items:center;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-top:1px solid var(--line-strong);background:var(--raised);font-size:var(--t-sm)}
+.pal-act{display:inline-flex;align-items:center;gap:var(--s-1h);padding:0;border:0;background:none;font-family:inherit;font-size:inherit;font-weight:var(--w-strong);color:var(--ink);cursor:pointer}
+/* a thumb gets the strip each stands in, not only the word */
+html[data-layout="cards"] :is(.pal-pill,.pal-act){position:relative}
+html[data-layout="cards"] :is(.pal-pill,.pal-act)::before{content:"";position:absolute;inset:-8px 0 -4px}
+html[data-layout="cards"] .pal-act::before{inset:-8px -4px}
+.pal-dot{color:var(--muted)}
+.pal-enter{margin-left:auto;color:var(--muted)}
+.pal .sr-none{padding:calc(var(--s-6) + var(--s-1)) var(--s-2) calc(var(--s-5) + var(--s-0))}
+:where(html:not([data-layout="cards"])){
+  /* it drops from the menu's head: it starts where the menu starts and covers the menu and the page, which dim;
+     Tico at the left stays lit */
+  .pal.is-drop{max-height:calc(100dvh - 120px)}
+  .pal.is-drop .pal-field{height:60px;padding-left:var(--s-5)}
+  .shell-frame.is-search>.shell-place:is([data-sheet="menu"],[data-sheet="page"],[data-sheet="stage"])::after{content:"";position:absolute;inset:0;z-index:var(--z-scrim);border-radius:var(--r-pane);background:var(--scrim)}
+}
+/* On a computer with the title bar (J1c): centred under the title bar's search (SearchDialog sets --pal-cx, its centre,
+   and top), inside the window's gutters. With nothing typed it is wider, for Recent, Go to and Team side by side. */
+/* its width is capped at twice the room from that centre to the nearer gutter, so it stays centred under the search
+   (the Mac's window buttons push the search right of the window's middle); never under 320px, and never out of the
+   window (SearchDialog measures again on a resize). Columns widen it by --cols: 720px for two, 900px for three. All
+   with words typed is always three wide: its last kind takes the room left, so the next to arrive moves none. */
+.pal.is-drop.is-under{--pal-room:max(0px,min(100vw - 2 * var(--gap-pane),2 * (var(--pal-cx) - var(--gap-pane)),2 * (100vw - var(--gap-pane) - var(--pal-cx))));
+  --pal-min:min(320px,100vw - 2 * var(--gap-pane));--pal-w:max(var(--pal-min),min(600px,var(--pal-room)));
+  left:clamp(var(--gap-pane),calc(var(--pal-cx) - var(--pal-w) / 2),calc(100vw - var(--gap-pane) - var(--pal-w)));right:auto;width:var(--pal-w);max-width:none;transform-origin:50% 0}
+.pal.is-drop.is-under.is-cols{--pal-w:max(var(--pal-min),min(var(--cols,3) * 180px + 360px,900px,var(--pal-room)));max-height:min(560px,100dvh - 120px)}
+/* pressed open, it grows from the search box; from the keyboard it is simply there (no is-grow). Motion Off: a fade. */
+.pal.is-grow{transition:opacity 180ms cubic-bezier(.23,1,.32,1),scale 180ms cubic-bezier(.23,1,.32,1)}
+.pal.is-grow[data-starting-style]{opacity:0;scale:var(--pop)}
+/* the columns: each scrolls on its own; a page under a section is set in by its empty lead */
+.pal-body:has(>.pal-list.is-cols){display:flex;flex-direction:column;overflow:hidden}
+.pal-list.is-cols{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:var(--s-2)}
+/* a row the arrows reach scrolls clear of its column's sticky name (.pal-group's 38px); a column holding more than
+   one kind (the third, with words typed) names each where it starts, and that name sticks while it scrolls */
+.pal-col{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-1h);scroll-padding-top:38px}
+.pal-col .pal-group{position:sticky;top:0;z-index:var(--z-stick);background:var(--raised)}
+.pal-col:first-child:last-child,.pal-list.is-cols>:is(.sr,.sr-none){grid-column:1/-1}
+.pal-col:nth-child(2):last-child{grid-column:2/-1}
+.pal-col:not(:only-child) .sr em{display:none}
+.pal-col:not(:only-child) .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
+/* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */
+:where(html[data-layout="cards"]){
+  /* a phone's keyboard has its own Enter key: no hint for one */
+  .pal-enter{display:none}
+  .pal.is-drop{--pal-top:max(var(--gap-pane),env(safe-area-inset-top,0px));top:calc(var(--vv-top,0px) + var(--pal-top));max-height:calc(var(--vv-h,100dvh) - var(--pal-top) - var(--gap-pane))}
+}

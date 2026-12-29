@@ -1,0 +1,313 @@
+{
+  "body": {
+    "actors": {
+      "bot:ops": "ops",
+      "human:ana": "Ana",
+      "keeper": "Tico"
+    },
+    "conversation": {
+      "archived_at": null,
+      "audience": "personal",
+      "audience_group_id": null,
+      "closed_at": null,
+      "connection_id": "",
+      "created_at": "<time>",
+      "deleted_at": null,
+      "entity_id": null,
+      "id": "<conversation>",
+      "kind": "chat",
+      "last_message_at": "<time>",
+      "last_seq": 10,
+      "last_unread_seq": 10,
+      "owner_id": "human:ana",
+      "owner_name": "Ana",
+      "parent_id": null,
+      "parent_message_id": null,
+      "participant_names": [
+        "Ana",
+        "ops"
+      ],
+      "participants": [
+        "human:ana",
+        "bot:ops"
+      ],
+      "path": "/<conversation>/",
+      "personal_tainted": 0,
+      "pinned_for_everyone_at": null,
+      "retention_days": null,
+      "room_key": "ops",
+      "root_id": "<conversation>",
+      "scope": "personal",
+      "subject": "Chat with ops",
+      "task_id": null,
+      "updated_at": "<time>"
+    },
+    "has_more": false,
+    "messages": [
+      {
+        "answered_by_id": null,
+        "body": "Plan the launch.",
+        "channel": null,
+        "connection_id": "",
+        "conversation_id": "<conversation>",
+        "created_at": "<time>",
+        "delivered_at": "<time>",
+        "direction": null,
+        "edited_at": null,
+        "expires_at": null,
+        "hidden_at": null,
+        "id": "<chat_message>",
+        "in_reply_to": null,
+        "kind": "say",
+        "origin_id": "<id1>@<id2>",
+        "public": 0,
+        "read_at": null,
+        "recipient_id": "bot:ops",
+        "recipient_name": "ops",
+        "refs": {
+          "rule": "person_message"
+        },
+        "revision": 0,
+        "run": {
+          "job_id": "<chat_message>",
+          "run_id": "<id3>",
+          "state": "started_run"
+        },
+        "sender_id": "human:ana",
+        "sender_name": "Ana",
+        "seq": 3,
+        "session_agent_id": null,
+        "source": {
+          "kind": "person",
+          "link": null,
+          "name": "Ana"
+        },
+        "source_message_id": null,
+        "superseded_at": null,
+        "wait_s": null,
+        "withdrawn_at": null
+      },
+      {
+        "answered_by_id": null,
+        "body": "Add the budget.",
+        "channel": null,
+        "connection_id": "",
+        "conversation_id": "<conversation>",
+        "created_at": "<time>",
+        "delivered_at": null,
+        "direction": null,
+        "edited_at": null,
+        "expires_at": null,
+        "hidden_at": null,
+        "id": "<reply_message>",
+        "in_reply_to": null,
+        "kind": "say",
+        "origin_id": "<id4>@<id2>",
+        "public": 0,
+        "read_at": null,
+        "recipient_id": "bot:ops",
+        "recipient_name": "ops",
+        "refs": {
+          "rule": "person_message"
+        },
+        "revision": 0,
+        "sender_id": "human:ana",
+        "sender_name": "Ana",
+        "seq": 4,
+        "session_agent_id": null,
+        "source": {
+          "kind": "person",
+          "link": null,
+          "name": "Ana"
+        },
+        "source_message_id": null,
+        "superseded_at": null,
+        "wait_s": null,
+        "withdrawn_at": null
+      },
+      {
+        "answered_by_id": null,
+        "body": "Third note.",
+        "channel": null,
+        "connection_id": "",
+        "conversation_id": "<conversation>",
+        "created_at": "<time>",
+        "delivered_at": null,
+        "direction": null,
+        "edited_at": null,
+        "expires_at": null,
+        "hidden_at": null,
+        "id": "<direct_message>",
+        "in_reply_to": null,
+        "kind": "say",
+        "origin_id": "<id5>@<id2>",
+        "public": 0,
+        "read_at": null,
+        "recipient_id": "bot:ops",
+        "recipient_name": "ops",
+        "refs": {
+          "rule": "person_message"
+        },
+        "revision": 0,
+        "sender_id": "human:ana",
+        "sender_name": "Ana",
+        "seq": 5,
+        "session_agent_id": null,
+        "source": {
+          "kind": "person",
+          "link": null,
+          "name": "Ana"
+        },
+        "source_message_id": null,
+        "superseded_at": null,
+        "wait_s": null,
+        "withdrawn_at": null
+      },
+      {
+        "answered_by_id": null,
+        "body": "Started task: Check the vendor list",
+        "channel": null,
+        "connection_id": "",
+        "conversation_id": "<conversation>",
+        "created_at": "<time>",
+        "delivered_at": null,
+        "direction": null,
+        "edited_at": null,
+        "expires_at": null,
+        "hidden_at": null,
+        "id": "<id6>",
+        "in_reply_to": null,
+        "kind": "notice",
+        "origin_id": "<id7>@<id2>",
+        "public": 0,
+        "read_at": null,
+        "recipient_id": "human:ana",
+        "recipient_name": "Ana",
+        "ref_tasks": {
+          "<open_task>": {
+            "owner_id": "bot:ops",
+            "owner_name": "ops",
+            "status": "open",
+            "title": "Check the vendor list"
+          }
+        },
+        "refs": {
+          "quiet": true,
+          "task": "<open_task>",
+          "task_started": true
+        },
+        "revision": 0,
+        "sender_id": "keeper",
+        "sender_name": "Tico",
+        "seq": 8,
+        "session_agent_id": null,
+        "source": {
+          "kind": "task_update",
+          "link": null,
+          "name": "Task update"
+        },
+        "source_message_id": null,
+        "superseded_at": null,
+        "wait_s": null,
+        "withdrawn_at": null
+      },
+      {
+        "answered_by_id": null,
+        "body": "Write the plan",
+        "channel": null,
+        "connection_id": "",
+        "conversation_id": "<conversation>",
+        "created_at": "<time>",
+        "delivered_at": null,
+        "direction": null,
+        "edited_at": null,
+        "expires_at": null,
+        "hidden_at": null,
+        "id": "<id8>",
+        "in_reply_to": null,
+        "kind": "say",
+        "origin_id": "<id9>@<id2>",
+        "public": 0,
+        "read_at": null,
+        "recipient_id": "bot:ops",
+        "recipient_name": "ops",
+        "refs": {
+          "rule": "person_message"
+        },
+        "revision": 0,
+        "sender_id": "human:ana",
+        "sender_name": "Ana",
+        "seq": 9,
+        "session_agent_id": null,
+        "source": {
+          "kind": "person",
+          "link": null,
+          "name": "Ana"
+        },
+        "source_message_id": null,
+        "superseded_at": null,
+        "wait_s": null,
+        "withdrawn_at": null
+      },
+      {
+        "answered_by_id": null,
+        "answers": [
+          "<chat_message>"
+        ],
+        "body": "Drafted the launch plan.",
+        "channel": null,
+        "connection_id": "",
+        "conversation_id": "<conversation>",
+        "created_at": "<time>",
+        "delivered_at": null,
+        "direction": null,
+        "edited_at": null,
+        "expires_at": null,
+        "hidden_at": null,
+        "id": "<id10>",
+        "in_reply_to": "<chat_message>",
+        "kind": "say",
+        "origin_id": "<id11>@<id2>",
+        "public": 0,
+        "read_at": null,
+        "recipient_id": "human:ana",
+        "recipient_name": "Ana",
+        "refs": {
+          "answers": [
+            "<chat_message>"
+          ],
+          "run": {
+            "job_id": "<chat_message>",
+            "run_id": "<id3>"
+          },
+          "turn_id": "<id3>"
+        },
+        "revision": 0,
+        "run": {
+          "did": [],
+          "job_id": "<chat_message>",
+          "run_id": "<id3>",
+          "steps": 0,
+          "took_s": "<volatile>",
+          "tool_calls": 0
+        },
+        "sender_id": "bot:ops",
+        "sender_name": "ops",
+        "seq": 10,
+        "session_agent_id": null,
+        "source": {
+          "kind": "bot",
+          "link": null,
+          "name": "ops"
+        },
+        "source_message_id": null,
+        "superseded_at": null,
+        "wait_s": null,
+        "withdrawn_at": null
+      }
+    ],
+    "next_before": "<volatile>"
+  },
+  "request": "GET /api/v2/conversations/<conversation>/messages",
+  "status": 200
+}

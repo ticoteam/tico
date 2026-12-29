@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/settings_admin.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 12,
+        "endColumn": 23,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 50,
+        "endColumn": 66,
+        "lineCount": 1
+      }
+    ]
+  }
+}
