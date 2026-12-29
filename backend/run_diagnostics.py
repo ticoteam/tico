@@ -224,30 +224,55 @@ PAUSED = "Paused while its computer updated; continues right after it"
 def paused(c, aid, state, result_json, stop_requested_at):
     """Why a run paused for an update (runner-rs/src/drain.rs), including a hand-back reported after lease expiry: the
     runner's `status` `{"yielded": line}` event, else PAUSED when its completion says it yielded."""
+    run = {"id": aid, "state": state, "result": result_json, "stop_requested_at": stop_requested_at}
+    return paused_many(c, [run])[aid]
+
+
+def paused_many(c, runs):
+    """{run id: `paused`} for `runs` (each its id, state, result and stop_requested_at), their events read together."""
     from .turns import clip
 
-    if state not in ("interrupted", "expired") or stop_supersedes(stop_requested_at, state):
-        return None
-    try:
-        result = json.loads(result_json or "{}") or {}
-    except (TypeError, ValueError):
-        result = {}
-    # A completion can withdraw the earlier pause when its fallback session cannot resume. Without a completion,
-    # the saved event still explains a lease that expired before the runner could hand the turn back.
-    if isinstance(result, dict) and ("yielded" in result or "outcome" in result) and not result.get("yielded"):
-        return None
-    row = c.execute(
-        "SELECT payload FROM attempt_events WHERE attempt_id=? AND kind='status' "
-        "AND json_extract(payload,'$.yielded') IS NOT NULL ORDER BY seq DESC LIMIT 1",
-        (aid,),
-    ).fetchone()
-    try:
-        line = (json.loads(row[0]) if row else {}).get("yielded")
-    except (TypeError, ValueError, AttributeError):
-        line = None
-    if isinstance(line, str) and line.strip():
-        return clip(line, 200)
-    return PAUSED if isinstance(result, dict) and result.get("yielded") else None
+    out, results = {r["id"]: None for r in runs}, {}
+    for r in runs:
+        if r["state"] not in ("interrupted", "expired") or stop_supersedes(r["stop_requested_at"], r["state"]):
+            continue
+        try:
+            result = json.loads(r["result"] or "{}") or {}
+        except (TypeError, ValueError):
+            result = {}
+        # A completion can withdraw the earlier pause when its fallback session cannot resume. Without a completion,
+        # the saved event still explains a lease that expired before the runner could hand the turn back.
+        if isinstance(result, dict) and ("yielded" in result or "outcome" in result) and not result.get("yielded"):
+            continue
+        results[r["id"]] = result
+    lines = newest_events(c, results, "status", "yielded")
+    for aid, result in results.items():
+        try:
+            line = json.loads(lines.get(aid) or "{}").get("yielded")
+        except (TypeError, ValueError, AttributeError):
+            line = None
+        if isinstance(line, str) and line.strip():
+            out[aid] = clip(line, 200)
+        elif isinstance(result, dict) and result.get("yielded"):
+            out[aid] = PAUSED
+    return out
+
+
+def newest_events(c, aids, kind, key):
+    """{run id: payload text} of each run's newest `kind` event whose payload has `key`; a run without one is left out.
+    One statement per 500 runs. Each run is still read newest first and only as far as its match, not grouped over
+    every event it has."""
+    out = {}
+    for part in H.chunks(aids):
+        for aid, payload in c.execute(
+            f"SELECT a.id,(SELECT e.payload FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind='{kind}' "
+            f"AND json_extract(e.payload,'$.{key}') IS NOT NULL ORDER BY e.seq DESC LIMIT 1) FROM attempts a "
+            f"WHERE a.id IN ({','.join('?' * len(part))})",
+            part,
+        ):
+            if payload is not None:
+                out[aid] = payload
+    return out
 
 
 def reason(c, row: AttemptRow, outcome, summary=''):
@@ -352,15 +377,29 @@ def restored(c, aid):
     )
 
 
+METADATA_COLUMNS = 'end_reason,ended_at,last_event,last_event_at,heartbeat_at,stalled_at'
+
+
 def metadata(c, aid):
     from .read_cache import one
 
-    row = one(
-        c,
-        'SELECT end_reason,ended_at,last_event,last_event_at,heartbeat_at,stalled_at '
-        'FROM attempt_diagnostics WHERE attempt_id=?',
-        (aid,),
-    )
+    return _metadata(one(c, f'SELECT {METADATA_COLUMNS} FROM attempt_diagnostics WHERE attempt_id=?', (aid,)))
+
+
+def metadata_many(c, aids):
+    """{run id: `metadata`} for every one of `aids`, read in one statement per 500."""
+    found = {}
+    for part in H.chunks(aids):
+        for row in c.execute(
+            f'SELECT attempt_id,{METADATA_COLUMNS} FROM attempt_diagnostics '
+            f"WHERE attempt_id IN ({','.join('?' * len(part))})",
+            part,
+        ):
+            found[row['attempt_id']] = row
+    return {aid: _metadata(found.get(aid)) for aid in aids}
+
+
+def _metadata(row):
     return {
         'end_reason': row['end_reason'] if row else None,
         'ended_at': row['ended_at'] if row else None,

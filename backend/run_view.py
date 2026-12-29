@@ -14,12 +14,13 @@ from fastapi import Request
 from . import api_routing
 from .deps import Injected
 from .store import H, Problem
-from . import login_holds, run_diagnostics, runs, start_places, task_privacy as privacy
+from . import login_holds, run_diagnostics, runs, start_places, task_privacy as privacy, threads
 from .turns import TOOL_START, TOOL_BACKGROUNDED, clip, seconds
 
 ATTEMPT_LIMIT, NODE_LIMIT, SUMMARY_CHARS = 20, 50, 120
 TOLD_CHARS = 2000  # a notice's words on its run, at most
 SCAN_LIMIT = 500  # the most of a task's newest runs read to fill one reader's page
+SCAN_PAGE = 25  # runs whose rooms and provenance are read together before each is checked: a full page and a few hidden
 LIVE = ("leased", "running")
 # What a person or the hub decided about a stopped attempt, and the lease events that kept or lost it.
 DECISIONS = ("job.reconcile", "job.auto_reconcile")
@@ -222,16 +223,12 @@ def next_step(attempt, tries, job, decisions, retries):
     return None
 
 
-def moved(c, aid):
-    """Where the attempt went instead of its own harness and why, from its newest fallback note: the runner's own line
-    for a usage limit or an unavailable harness (which names only harnesses). None when it never moved."""
-    row = c.execute(
-        "SELECT payload FROM attempt_events WHERE attempt_id=? AND kind='diagnostic' "
-        "AND json_extract(payload,'$.fallback') IS NOT NULL ORDER BY seq DESC LIMIT 1",
-        (aid,),
-    ).fetchone()
+def moved(note):
+    """Where the attempt went instead of its own harness and why, from its newest fallback note (its payload text, or
+    None): the runner's own line for a usage limit or an unavailable harness (which names only harnesses). None when it
+    never moved."""
     try:
-        payload = json.loads(row[0]) if row else {}
+        payload = json.loads(note) if note else {}
     except (TypeError, ValueError):
         payload = {}
     payload = payload if isinstance(payload, dict) else {}
@@ -258,10 +255,32 @@ def run_view(c, auth, who, tid):
     # A task party who cannot read the bot sees none of its runs, as on the bot's steps and failed attempts.
     bots = auth.bot_accesses(c, who)
 
+    def scanned():
+        """The task's newest runs of bots this reader may read, a page at a time: each page's provenance and rooms are
+        read together, then every run is still checked on its own, only as far as the answer needs."""
+        found = c.execute(
+            "SELECT a.id,a.bot_id AS bot,a.exit,a.job_id,a.state,a.created_at,a.started_at,a.finished_at,a.lease_until,"
+            "a.result,a.stop_requested_at,a.wake,a.cached_tokens,a.cache_write_tokens,m.conversation_id,p.wait_reason,"
+            "m.id AS message_id,m.sender_id,m.recipient_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN messages m ON m.id=j.message_id LEFT JOIN start_places p ON p.attempt_id=a.id "
+            "WHERE a.task_id=? ORDER BY a.created_at DESC LIMIT ?",
+            (tid, SCAN_LIMIT),
+        )
+        while page := found.fetchmany(SCAN_PAGE):
+            page = [dict(r) for r in page if (bots.get(r["bot"]) or {}).get("read")]
+            privacy.prime_attempts(c, [r["id"] for r in page])
+            rooms = {r["conversation_id"] for r in page}
+            privacy.prime_rooms(c, rooms)
+            # A room of no task asks whether the reader is a member of it.
+            rows = [row for cid in rooms if (row := H.conversation(c, cid)) and not row.get("task_id")]
+            if rows:
+                threads.prime_members(c, who, rooms, roots={row.get("root_id") or row["id"] for row in rows})
+            yield from page
+
     def readable(r):
         # As on the run's own steps: the reader must open the conversation it answered, not only the task. A person's
         # direct message to the bot that names the task puts that run here, and it stays theirs.
-        if not (bots.get(r["bot"]) or {}).get("read") or not privacy.attempt_readable(c, actor, r["id"]):
+        if not privacy.attempt_readable(c, actor, r["id"]):
             return False
         try:
             auth.conversation(c, who, r["conversation_id"])
@@ -271,15 +290,7 @@ def run_view(c, auth, who, tid):
 
     # The page limit counts only runs this reader can open: hidden newer runs must not push theirs off the page.
     turns = []
-    for row in c.execute(
-        "SELECT a.id,a.bot_id AS bot,a.exit,a.job_id,a.state,a.created_at,a.started_at,a.finished_at,a.lease_until,"
-        "a.result,a.stop_requested_at,a.wake,a.cached_tokens,a.cache_write_tokens,m.conversation_id,p.wait_reason,"
-        "m.id AS message_id,m.sender_id,m.recipient_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
-        "JOIN messages m ON m.id=j.message_id LEFT JOIN start_places p ON p.attempt_id=a.id "
-        "WHERE a.task_id=? ORDER BY a.created_at DESC LIMIT ?",
-        (tid, SCAN_LIMIT),
-    ):
-        r = dict(row)
+    for r in scanned():
         if readable(r):
             turns.append(r)
             if len(turns) == ATTEMPT_LIMIT:
@@ -324,17 +335,22 @@ def run_view(c, auth, who, tid):
         elif e["action"] in LEASE:
             lease.setdefault(e["target"], []).append({"kind": LEASE[e["action"]], "at": e["created_at"]})
     events = {aid: [] for aid in ids}
-    for r in c.execute(
+    steps = c.execute(
         f"SELECT attempt_id,kind,payload,created_at FROM attempt_events INDEXED BY attempt_events_tool_async "
         f"WHERE attempt_id IN ({marks}) AND {ASYNC_TOOL} ORDER BY attempt_id,seq",
         ids,
-    ):
-        if privacy.content_readable(c, actor, dict(r)):
-            events[r["attempt_id"]].append((json.loads(r["payload"]), r["created_at"]))
+    )
+    for r in privacy.content_readable_rows(c, actor, H._rows(steps)):
+        events[r["attempt_id"]].append((json.loads(r["payload"]), r["created_at"]))
     from .usage_records import ran_on
 
     made = ran_on(c, ids)
     saved = recovery(c, jobs)
+    diagnostics = run_diagnostics.metadata_many(c, ids)
+    fallbacks = run_diagnostics.newest_events(c, ids, "diagnostic", "fallback")
+    pauses = run_diagnostics.paused_many(c, turns)
+    notices = [r["message_id"] for r in turns if H.run_notice(r["sender_id"], r["recipient_id"])]
+    privacy.prime_queued(c, H.prime_messages(c, notices).values())
     out = []
     for r in turns:
         job_tries = tries.get(r["job_id"], [])
@@ -345,7 +361,7 @@ def run_view(c, auth, who, tid):
                 "id": r["id"],
                 "bot": r["bot"],
                 "job": r["job_id"],
-                **run_diagnostics.metadata(c, r["id"]),
+                **diagnostics[r["id"]],
                 "try": next((n for n, t in enumerate(job_tries, 1) if t["id"] == r["id"]), 1),
                 "tries": len(job_tries),
                 "state": runs.state(r["state"]),
@@ -357,16 +373,16 @@ def run_view(c, auth, who, tid):
                 "ran_on": made.get(r["id"]),
                 "lease_until": r["lease_until"] if live else None,
                 "lease": lease.get(r["id"], []),
-                "reason": failure_reason(r["state"], r["result"], run_diagnostics.metadata(c, r["id"])["end_reason"]),
+                "reason": failure_reason(r["state"], r["result"], diagnostics[r["id"]]["end_reason"]),
                 # A memory wait, or where it ran instead of its own harness and why.
                 "waiting": (
                     "Waiting: " + r["wait_reason"]
                     if r["state"] == "leased" and (r["wait_reason"] or "").startswith(start_places.MEMORY_HOLD)
                     else None
                 ),
-                "moved": moved(c, r["id"]),
+                "moved": moved(fallbacks.get(r["id"])),
                 # Stopped for an update; its job continues next.
-                "paused": run_diagnostics.paused(c, r["id"], r["state"], r["result"], r["stop_requested_at"]),
+                "paused": pauses[r["id"]],
                 "next": next_step(
                     r, job_tries, job_rows.get(r["job_id"]) or {"state": None}, decisions, retries.get(r["job_id"], [])
                 ),
@@ -402,7 +418,7 @@ def task_run_view(request: Request, tid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         tid = auth.resolve_task(c, who, tid)
         auth.task(c, who, tid)
         return run_view(c, auth, who, tid)
