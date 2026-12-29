@@ -1780,11 +1780,47 @@ const BUILD: &[&str] = &[
     "api.d.ts",
     ".basedpyright",
     "ci-results",
+    // Web frameworks and bundlers.
+    "next-env.d.ts",
+    ".vite",
+    ".nuxt",
+    ".svelte-kit",
+    ".astro",
+    ".output",
+    ".nx",
+    ".angular",
+    ".swc",
+    "storybook-static",
+    ".pnpm-store",
+    // Test runs, linters and Python packaging.
+    "playwright-report",
+    "test-results",
+    "blob-report",
+    ".coverage",
+    "htmlcov",
+    ".hypothesis",
+    ".eggs",
+    ".eslintcache",
+    ".stylelintcache",
+    ".prettiercache",
 ];
+
+const BUILD_SUFFIXES: &[&str] = &[".egg-info", ".pyc", ".pyo", ".pyd", ".tsbuildinfo"];
+
+/// Folders a hosting or mobile tool fills again. The same tools pull a project's environment into them
+/// (`.vercel/.env.local`), so only a named file in one counts, and never one named like a secret.
+const TOOL_FOLDERS: &[&str] = &[".vercel", ".netlify", ".expo"];
+
+/// What Yarn writes again on an install. `patches`, `plugins` and `releases` beside them are the project's own.
+const YARN: &[&str] = &["cache", "unplugged", "install-state.gz", "build-state.yml"];
 
 pub fn build_file(name: &str) -> bool {
     let parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
-    parts.iter().any(|p| BUILD.contains(p) || p.ends_with(".egg-info") || p.ends_with(".pyc"))
+    let above = &parts[..parts.len().saturating_sub(1)];
+    parts.iter().any(|p| BUILD.contains(p) || BUILD_SUFFIXES.iter().any(|s| p.ends_with(s)))
+        || (above.iter().any(|p| TOOL_FOLDERS.contains(p))
+            && parts.last().is_some_and(|p| !secret_name(&p.to_lowercase())))
+        || parts.windows(2).any(|w| w[0] == ".yarn" && YARN.contains(&w[1]))
         || parts.windows(2).any(|w| w[0] == ".terraform" && (w[1] == "providers" || w[1] == "plugin-cache"))
         // Tauri regenerates `gen/schemas`; `gen/apple` and `gen/android` hold mobile projects and signing files, and a bare `gen` may be source.
         || parts.windows(2).any(|w| w[0] == "gen" && w[1] == "schemas")
@@ -2430,6 +2466,12 @@ async fn upstreams(
     Ok(against)
 }
 
+/// Whether the tool that wrote `dir` declares it a cache.
+pub(crate) fn cache_tagged(dir: &Path) -> bool {
+    regular_file::read(dir.join("CACHEDIR.TAG"), SMALL)
+        .is_ok_and(|b| b.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
+}
+
 /// A folder a tool can rebuild on its own: a Python virtual environment (`pyvenv.cfg`), a cache that declares
 /// itself (`CACHEDIR.TAG`, which Cargo's `target` and `.pytest_cache` write), `node_modules`, or a pytest base
 /// temp folder.
@@ -2438,10 +2480,8 @@ fn rebuildable(dir: &Path) -> bool {
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let tagged = regular_file::read(dir.join("CACHEDIR.TAG"), SMALL)
-        .is_ok_and(|b| b.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"));
     dir.join("pyvenv.cfg").is_file()
-        || tagged
+        || cache_tagged(dir)
         || name == "node_modules"
         || name.starts_with("pytest-of-")
         || (name.starts_with("tmp") && name.contains("pytest"))
@@ -5278,6 +5318,61 @@ mod tests {
             !build_file("app/gen/android/keystore.properties")
                 && !build_file("app/gen/apple/ExportOptions.plist")
         );
+        for name in [
+            "web/tsconfig.tsbuildinfo",
+            "web/next-env.d.ts",
+            "playwright-report/index.html",
+            "test-results/login/trace.zip",
+            "blob-report/report.zip",
+            "app/.vite/deps/react.js",
+            ".nuxt/dist/server.mjs",
+            ".svelte-kit/output/x",
+            ".astro/types.d.ts",
+            ".output/server/index.mjs",
+            ".nx/cache/run.json",
+            ".angular/cache/x",
+            ".expo/devices.json",
+            ".vercel/output/config.json",
+            ".netlify/functions/hello.zip",
+            "storybook-static/index.html",
+            ".coverage",
+            "htmlcov/index.html",
+            ".hypothesis/examples/x",
+            ".eggs/README.txt",
+            "app/x.pyo",
+            "app/x.pyd",
+            ".eslintcache",
+            ".stylelintcache",
+            ".prettiercache",
+            ".swc/plugins/x",
+            ".pnpm-store/v3/files/x",
+            ".yarn/cache/left-pad.zip",
+            ".yarn/install-state.gz",
+        ] {
+            assert!(build_file(name), "{name}");
+        }
+        // A folder listed without its files says nothing about an environment pulled into it.
+        for name in [
+            ".vercel/",
+            ".vercel/.env.local",
+            ".vercel/.env.production.local",
+            ".netlify/server.key",
+            ".expo/credentials.json",
+            ".yarn/",
+            ".yarn/patches/left-pad.patch",
+            ".yarn/releases/yarn.cjs",
+            ".env",
+            "credentials.json",
+            ".credentials.json",
+            "auth.json",
+            "server.key",
+            "api-token.txt",
+            "settings.json",
+            "coverage-notes.md",
+            "notes/output.txt",
+        ] {
+            assert!(!build_file(name), "{name}");
+        }
         assert!(secret_name(".env.local") && secret_name("server.pem") && !secret_name("main.rs"));
         assert_eq!(
             wip_branch(&json!({"task_id": "0123456789", "id": "abcdefgh"})),

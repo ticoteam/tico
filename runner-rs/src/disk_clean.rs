@@ -6,7 +6,8 @@
 //!    unpushed or uncommitted work first and keeps a tree it cannot save), without the computer's own retry wait;
 //! 2. what bots no longer assigned here left: their idle session worktrees (sessions.rs `evict_moved_sessions`, the
 //!    work kept in the bot's repository), the Git checkouts in their `.data` folders that hold nothing origin lacks
-//!    (`orphan_checkouts`), and old generated folders in the checkouts that stay (`clear_migrated`);
+//!    (`orphan_checkouts`), and old generated folders in the checkouts that stay, whatever else those hold
+//!    (`clear_migrated`);
 //! 3. rebuildable folders (worktrees.rs `rebuildable`: Cargo `target`, `node_modules`, pytest caches, virtual
 //!    environments) in task folders whose every worktree is a finished task's, owned by a bot, not kept for a
 //!    person and not in use, and never one Git tracks or a checkout holding anything unsaved;
@@ -41,13 +42,14 @@
 //! (HOME_DENY) is refused. Credential-like names in the tree are checked in the same walk that sizes it.
 //! In a cache, a package's own file by such a name is let go only when the package's checksum list matches its
 //! contents (`checksum_verified`).
-//! Temp entries allow source files named `credentials*` inside scratch checkouts and files inside installed
-//! packages. A file of another user keeps its entry; on the Docker runner the bot user's are the runner's own
+//! Temp entries allow source files named `credentials*` inside scratch checkouts, files inside installed packages and
+//! what an unpacked crate's checksum list accounts for. A file of another user keeps its entry; on the Docker runner the bot user's are the runner's own
 //! (`cleanable_owner`), and a lent turn user's never are. Symlinks into protected locations still keep the tree.
 //! Nothing is followed through a symlink, and every path is checked again just before it goes. Each removal is
 //! logged with its class and size, and the last run rides on the readiness report (`disk_cleanup`), with the largest leftovers and why each stays.
 //! What is left is for the machine's disk to grow (cloud machines do it on their own) or for a person.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -437,8 +439,9 @@ struct Tree {
     /// It has more than WALK_MAX_ENTRIES entries: the walk stopped, and what it holds is unknown.
     capped: bool,
     hardlinked: bool,
-    /// A sign-in or credential may be in it (`Guard`): an entry named like one, or a symlink into a denied folder.
-    secret: bool,
+    /// A sign-in or credential may be in it (`Guard`): the first entry found that is named like one, or a symlink
+    /// into a denied folder. Relative to the tree's root, or the root's own name.
+    secret: Option<PathBuf>,
 }
 
 impl Tree {
@@ -449,7 +452,7 @@ impl Tree {
     /// What rules the removal out, a `.git` aside, as the report names it.
     fn blocker(&self) -> Option<&'static str> {
         [
-            (self.secret, "credential_name"),
+            (self.secret.is_some(), "credential_name"),
             (self.mount, "mounted"),
             (self.special, "live_file"),
             (self.linked, "linked_worktree"),
@@ -605,6 +608,7 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
         return tree;
     };
     let mut stack = vec![(root.to_path_buf(), meta, false)];
+    let wheels = WheelFiles::default();
     let mut seen = 0u64;
     while let Some((path, meta, mut credential_source_tree)) = stack.pop() {
         seen += 1;
@@ -625,15 +629,22 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
                 .any(|p| path.parent() == Some(p.root.as_path()));
         tree.linked |= linked_elsewhere(root, &path, &kind);
         // One secret keeps the tree; the rest of it is still sized, for the report.
-        if let Some(g) = guard.filter(|_| !tree.secret) {
+        if let Some(g) = guard.filter(|_| tree.secret.is_none()) {
             credential_source_tree |= g.context == SecretContext::Temp
                 && kind.is_dir()
                 && path
                     .file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("credentials"))
-                && in_checkout(root, &path)
-                && !in_temp_package(root, &path, &kind);
-            tree.secret = secret_in(root, &path, &kind, g, credential_source_tree);
+                && (in_checkout(root, &path) || crate_of(root, &path).is_some())
+                && !in_temp_package(root, &path, &kind, &wheels);
+            if secret_in(root, &path, &kind, g, credential_source_tree, &wheels) {
+                let rest = path.strip_prefix(root).unwrap_or(&path);
+                tree.secret = Some(if rest.as_os_str().is_empty() {
+                    path.file_name().unwrap_or_default().into()
+                } else {
+                    rest.to_path_buf()
+                });
+            }
         }
         if meta.dev() != dev {
             tree.mount = true;
@@ -845,10 +856,11 @@ fn secret_name(n: &str) -> bool {
             .any(|k| n.starts_with(k))
 }
 
-/// A package archive or build output, named after its package (`tiktoken-0.7.0.whl`, `jsonwebtoken-9.3.0.crate`,
-/// `libjsonwebtoken-1a2b.rlib`), never a token itself.
+/// A package archive or build output, named after its package or source (`tiktoken-0.7.0.whl`,
+/// `jsonwebtoken-9.3.0.crate`, `libjsonwebtoken-1a2b.rlib`, `tokenizer.o`), never a token itself.
 const PACKAGE_FILES: &[&str] = &[
-    ".whl", ".crate", ".tgz", ".tar.gz", ".zip", ".rlib", ".rmeta", ".d",
+    ".whl", ".crate", ".tgz", ".tar.gz", ".zip", ".rlib", ".rmeta", ".d", ".o", ".so", ".a",
+    ".wasm", ".node", ".pyc", ".pyo", ".d.ts", ".js.map",
 ];
 
 /// A file name a token or key may go by, and also many a package's source (`tokenize.js`, certifi's `cacert.pem`).
@@ -888,41 +900,98 @@ fn in_cache_package(root: &Path, path: &Path) -> bool {
     })
 }
 
-/// A wheel's installed file list accounts for the path or for a file beneath the directory.
-/// Keep entries with missing, unreadable or oversized metadata. Only simple, relative RECORD
-/// paths are needed for the credential-like names checked here.
-fn wheel_installed(site: &Path, path: &Path, is_dir: bool) -> bool {
-    let Ok(relative) = path.strip_prefix(site) else {
-        return false;
-    };
-    let Ok(entries) = std::fs::read_dir(site) else {
-        return false;
-    };
-    entries.take(512).flatten().any(|entry| {
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .ends_with(b".dist-info")
-            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
-            return false;
-        }
-        let Ok(record) =
-            crate::regular_file::text(entry.path().join("RECORD"), crate::regular_file::CONTENT)
-        else {
-            return false;
+/// What the packages in one `site-packages` list as installed (every `.dist-info/RECORD`), of the names `secret_in`
+/// asks about.
+#[derive(Default)]
+struct Installed {
+    files: HashSet<PathBuf>,
+    /// Folders so named that hold a listed file.
+    folders: HashSet<PathBuf>,
+}
+
+impl Installed {
+    /// Missing, unreadable or oversized metadata accounts for nothing, and only simple, relative paths count.
+    fn read(site: &Path) -> Installed {
+        let mut out = Installed::default();
+        let Ok(entries) = std::fs::read_dir(site) else {
+            return out;
         };
-        record
-            .lines()
-            .filter_map(|line| line.split_once(','))
-            .any(|(name, _)| {
+        let suspect = |path: &Path| {
+            path.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy().to_lowercase();
+                secret_name(&n) || loose_secret_name(&n)
+            })
+        };
+        for entry in entries.take(SITE_ENTRIES).flatten() {
+            if !entry
+                .file_name()
+                .as_encoded_bytes()
+                .ends_with(b".dist-info")
+                || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                continue;
+            }
+            let Ok(record) = crate::regular_file::text(
+                entry.path().join("RECORD"),
+                crate::regular_file::CONTENT,
+            ) else {
+                continue;
+            };
+            for (name, _) in record.lines().filter_map(|line| line.split_once(',')) {
                 let member = Path::new(name);
-                member
+                if !member
                     .components()
                     .all(|c| matches!(c, Component::Normal(_)))
-                    && (member == relative || (is_dir && member.starts_with(relative)))
-            })
-    })
+                {
+                    continue;
+                }
+                if suspect(member) {
+                    out.files.insert(member.to_path_buf());
+                }
+                for folder in member.ancestors().skip(1).filter(|dir| suspect(dir)) {
+                    if !out.folders.contains(folder) {
+                        out.folders.insert(folder.to_path_buf());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The installed files of each `site-packages` a walk met a suspect name in, read once: an environment has hundreds
+/// of packages and as many such names.
+#[derive(Default)]
+struct WheelFiles(RefCell<HashMap<PathBuf, Installed>>);
+
+impl WheelFiles {
+    /// Whether a wheel's installed file list accounts for the path or for a file beneath the directory.
+    fn installed(&self, site: &Path, path: &Path, is_dir: bool) -> bool {
+        let Ok(relative) = path.strip_prefix(site) else {
+            return false;
+        };
+        let mut sites = self.0.borrow_mut();
+        let listed = sites
+            .entry(site.to_path_buf())
+            .or_insert_with(|| Installed::read(site));
+        listed.files.contains(relative) || (is_dir && listed.folders.contains(relative))
+    }
+}
+
+/// Whether `path` is a source or built file a bundler keeps in `node_modules/.cache` or `node_modules/.vite`. No
+/// manifest lists what is there, so any other suspect name in them still keeps the entry.
+fn bundler_output(modules: &Path, path: &Path, kind: &std::fs::FileType) -> bool {
+    kind.is_file()
+        && path.strip_prefix(modules).is_ok_and(|relative| {
+            relative
+                .iter()
+                .next()
+                .is_some_and(|first| first == ".cache" || first == ".vite")
+        })
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| credential_source_name(&n.to_lowercase()))
 }
 
 /// Verify the package root named by the closest node_modules, including npm scopes.
@@ -957,14 +1026,21 @@ fn npm_installed(modules: &Path, path: &Path) -> bool {
 
 /// Look for actual install metadata wholly within the temp entry. An arbitrary directory
 /// under node_modules or site-packages can hold a user's saved credentials.
-fn in_temp_package(root: &Path, path: &Path, kind: &std::fs::FileType) -> bool {
+fn in_temp_package(
+    root: &Path,
+    path: &Path,
+    kind: &std::fs::FileType,
+    wheels: &WheelFiles,
+) -> bool {
     path.ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(root))
         .find_map(|dir| match dir.file_name().and_then(|n| n.to_str()) {
-            Some("node_modules") => Some(npm_installed(dir, path)),
+            Some("node_modules") => {
+                Some(npm_installed(dir, path) || bundler_output(dir, path, kind))
+            }
             Some("site-packages" | "dist-packages") => {
-                Some(wheel_installed(dir, path, kind.is_dir()))
+                Some(wheels.installed(dir, path, kind.is_dir()))
             }
             _ => None,
         })
@@ -1008,6 +1084,29 @@ fn crate_lists(package: &Path, name: &str, sha256: &str) -> bool {
     .is_some_and(|list| list["files"][name].as_str() == Some(sha256))
 }
 
+/// The unpacked crate in `root` that `path` is in: the nearest folder above it with a crate's own checksum list.
+fn crate_of<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .find(|dir| {
+            dir.join(".cargo-checksum.json")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        })
+}
+
+/// Whether the crate a file is unpacked with lists it with the contents it has now.
+fn crate_verified(root: &Path, path: &Path) -> bool {
+    crate_of(root, path).is_some_and(|package| {
+        let name = path.strip_prefix(package).ok().and_then(Path::to_str);
+        let contents = crate::regular_file::read(path, crate::regular_file::CONTENT);
+        name.zip(contents.ok()).is_some_and(|(name, contents)| {
+            crate_lists(package, name, &hex::encode(Sha256::digest(&contents)))
+        })
+    })
+}
+
 fn wheel_lists(site: &Path, name: &str, sha256: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(site) else {
         return false;
@@ -1024,10 +1123,18 @@ fn wheel_lists(site: &Path, name: &str, sha256: &str) -> bool {
     })
 }
 
+/// Source, docs and built code. Never a data or configuration format a sign-in is saved in (`.json`, `.yaml`,
+/// `.toml`, `.env`, `.txt`, `.key`, `.pem`), nor a script that exports one or a dump that holds one (`.sh`, `.sql`);
+/// `.py.json` is a lint baseline named after its source.
+const SOURCE_FILES: &[&str] = &[
+    ".py", ".pyc", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".js.map", ".rs", ".go", ".java",
+    ".rb", ".css", ".html", ".svelte", ".vue", ".swift", ".c", ".h", ".cpp", ".proto", ".md",
+    ".py.json",
+];
+
+/// Whether a lowercased file name is one source or built code goes by (`.d.ts` is a `.ts`).
 fn credential_source_name(name: &str) -> bool {
-    [".py", ".pyc", ".ts", ".rs", ".md", ".py.json"]
-        .iter()
-        .any(|ext| name.ends_with(ext))
+    SOURCE_FILES.iter().any(|ext| name.ends_with(ext))
 }
 
 /// Whether the file at `path` sits inside a git checkout below `root` or at it: a folder from `root` down to the
@@ -1045,22 +1152,34 @@ fn in_checkout(root: &Path, path: &Path) -> bool {
             })
 }
 
+/// The databases Chromium itself writes in one profile folder. It has renamed Trust Tokens to Private State Tokens.
+const PROFILE_DATABASES: &[&str] = &[
+    "Cookies",
+    "Network/Cookies",
+    "Login Data",
+    "Trust Tokens",
+    "Network/Trust Tokens",
+    "Private State Tokens",
+    "Network/Private State Tokens",
+];
+
 /// SQLite can leave one of these sidecars beside a Chromium database.
 /// Local State is JSON, so only its exact name qualifies.
 fn automation_database(relative: &str) -> bool {
+    if relative == "Local State" {
+        return true;
+    }
+    let Some((profile, file)) = relative.split_once('/') else {
+        return false;
+    };
+    let numbered = profile
+        .strip_prefix("Profile ")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     let database = ["-journal", "-wal", "-shm"]
         .into_iter()
-        .find_map(|suffix| relative.strip_suffix(suffix))
-        .unwrap_or(relative);
-    relative == "Local State"
-        || matches!(
-            database,
-            "Default/Cookies"
-                | "Default/Network/Cookies"
-                | "Default/Login Data"
-                | "Default/Trust Tokens"
-                | "Default/Network/Trust Tokens"
-        )
+        .find_map(|suffix| file.strip_suffix(suffix))
+        .unwrap_or(file);
+    (profile == "Default" || numbered) && PROFILE_DATABASES.contains(&database)
 }
 
 /// Whether the entry at `path` under `root` may be or lead to a sign-in or credential (`Guard`). A symlink that
@@ -1071,6 +1190,7 @@ fn secret_in(
     kind: &std::fs::FileType,
     g: Guard,
     credential_source_tree: bool,
+    wheels: &WheelFiles,
 ) -> bool {
     let n = path
         .file_name()
@@ -1091,7 +1211,11 @@ fn secret_in(
             return true;
         }
     }
-    if credential_source_tree && !(kind.is_dir() || (kind.is_file() && credential_source_name(&n)))
+    let in_verified_crate = || kind.is_file() && crate_verified(root, path);
+    if credential_source_tree
+        && !(kind.is_dir()
+            || (kind.is_file() && credential_source_name(&n) && in_checkout(root, path))
+            || in_verified_crate())
     {
         return true;
     }
@@ -1105,7 +1229,9 @@ fn secret_in(
     let packages = || match g.context {
         _ if cache => in_cache_package(root, path),
         SecretContext::Temp => {
-            !credential_source_tree && !kind.is_symlink() && in_temp_package(root, path, kind)
+            !credential_source_tree
+                && !kind.is_symlink()
+                && in_temp_package(root, path, kind, wheels)
         }
         SecretContext::Cache | SecretContext::Orphan | SecretContext::AutomationProfile => false,
     };
@@ -1124,12 +1250,13 @@ fn secret_in(
                 && n.starts_with("credentials")
                 && credential_source_name(&n)
                 && in_checkout(root, path));
-        let verified =
-            cache && kind.is_file() && package_sign_in_name(&n) && checksum_verified(root, path);
+        let verified = kind.is_file()
+            && package_sign_in_name(&n)
+            && ((cache && checksum_verified(root, path)) || (temp && in_verified_crate()));
         if !verified && !(temp && (packages() || credential_source)) {
             return true;
         }
-    } else if !packages() && !(temp && in_checkout(root, path)) {
+    } else if !packages() && !(temp && (in_checkout(root, path) || in_verified_crate())) {
         return true;
     }
     if kind.is_symlink() {
@@ -1196,6 +1323,18 @@ fn block(blocked: &mut Blocked, class: Class, cause: &'static str, bytes: u64) {
     e.1 += bytes;
 }
 
+/// A temp entry that stays: its bytes, name and cause, and the name in it that made it a `credential_name`.
+type BlockedTemp = (u64, String, &'static str, Option<String>);
+
+/// JSON escapes control characters in file names. The names stay in the computer's own log, out of the cleanup report,
+/// and nothing a file holds is in either.
+fn blocked_temp_line(largest: &[BlockedTemp]) -> String {
+    format!(
+        "Tico runner: largest blocked temp entries (bytes, basename, cause, file) {}",
+        json!(largest)
+    )
+}
+
 #[cfg(test)]
 pub fn plan(scope: &Scope) -> Vec<Candidate> {
     survey(scope).0
@@ -1204,7 +1343,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
 /// What the clean-up would remove, in the order it goes, and what it leaves and why. Read-only.
 fn survey(scope: &Scope) -> (Vec<Candidate>, Blocked) {
     let (mut out, mut blocked) = (vec![], Blocked::new());
-    let mut largest = Vec::new();
+    let mut largest: Vec<BlockedTemp> = vec![];
     let Some((ws, dev)) = workspace_device(scope) else {
         return (out, blocked);
     };
@@ -1291,7 +1430,9 @@ fn survey(scope: &Scope) -> (Vec<Candidate>, Blocked) {
                 };
                 if let Some(cause) = cause {
                     block(&mut blocked, Class::Tmp, cause, tree.bytes);
-                    largest.push((tree.bytes, name, cause));
+                    let file = tree.secret.filter(|_| cause == "credential_name");
+                    let file = file.map(|f| f.to_string_lossy().into_owned());
+                    largest.push((tree.bytes, name, cause, file));
                     largest.sort_unstable_by(|a, b| b.cmp(a));
                     largest.truncate(5);
                     continue;
@@ -1383,11 +1524,7 @@ fn survey(scope: &Scope) -> (Vec<Candidate>, Blocked) {
         out.extend(found);
     }
     if !largest.is_empty() {
-        // Escape control characters in filenames and keep names out of the cleanup report.
-        log(&format!(
-            "Tico runner: largest blocked temp entries (bytes, basename, cause) {}",
-            json!(largest)
-        ));
+        log(&blocked_temp_line(&largest));
     }
     (out, blocked)
 }
@@ -1459,6 +1596,53 @@ pub async fn git_clear(c: &Candidate, env: &Env) -> bool {
     .is_ok_and(|o| o.stdout.trim() == "0")
 }
 
+/// Whether Git shows nothing under a departed bot's generated folder as tracked, changed or untracked: all of it is
+/// ignored. What the rest of its checkout holds does not matter, since none of that goes. Git only reads here, so an
+/// abandoned `index.lock` does not stop it. Any Git failure keeps the folder.
+async fn subtree_clear(c: &Candidate, env: &Env) -> bool {
+    let Some(checkout) = &c.checkout else {
+        return false;
+    };
+    let Some(rel) = c
+        .path
+        .strip_prefix(checkout)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|rel| !rel.is_empty())
+    else {
+        return false;
+    };
+    // With a broken `.git` here Git would answer for a repository further up.
+    let top = worktrees::git(checkout, env, &["rev-parse", "--show-toplevel"], true).await;
+    if !top.is_ok_and(|o| {
+        let top = Path::new(o.stdout.trim_end_matches('\n')).canonicalize();
+        top.is_ok_and(|top| checkout.canonicalize().is_ok_and(|own| own == top))
+    }) {
+        return false;
+    }
+    // Taken as it is written: a folder's name may hold what Git reads as a pattern.
+    let only = format!(":(literal){rel}");
+    for args in [
+        &["ls-files", "-z", "--", &only][..],
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            &only,
+        ],
+    ] {
+        if !worktrees::git(checkout, env, args, true)
+            .await
+            .is_ok_and(|o| o.stdout.is_empty())
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// The roots a candidate may be in.
 fn roots(scope: &Scope, dev: u64) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = scope
@@ -1523,8 +1707,9 @@ fn try_remove(
                     .is_some_and(|h| home_caches(&h, dev).contains(&c.path))
         }
         Class::MigratedCache => c.checkout.as_ref().is_some_and(|project| {
-            c.path.parent() == Some(project.as_path())
-                && generated_project(project, &c.path)
+            repository_folder(project)
+                && checkout_of(&c.path, project).as_ref() == Some(project)
+                && generated_folder(&c.path)
                 && departed(project)
         }),
         // The whole data folder, or one published checkout in it.
@@ -2387,23 +2572,35 @@ fn unassigned(data: &Path, scope: &Scope) -> bool {
     })
 }
 
-fn generated_project(project: &Path, path: &Path) -> bool {
-    let file = |p: PathBuf| p.symlink_metadata().is_ok_and(|m| m.is_file());
-    project
-        .join(".git")
+/// Whether `dir` is a checkout's own top folder. A `.git` that is a symlink leads who knows where.
+fn repository_folder(dir: &Path) -> bool {
+    dir.join(".git")
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() || m.is_dir())
-        && file(project.join("package.json"))
-        && file(project.join("package-lock.json"))
-        && match path.file_name().and_then(|s| s.to_str()) {
-            Some("node_modules") => file(path.join(".package-lock.json")),
-            Some(".next") => file(path.join("BUILD_ID")) && file(path.join("build-manifest.json")),
-            _ => false,
-        }
 }
 
-/// Scratch projects live directly in bot-*.data or one or two folders below it.
-/// Look for installed dependencies and Next builds, never descending into either.
+/// Whether `path` is a folder an install or build filled and fills again, by its name and by what the tool leaves in
+/// it. Any package manager's `node_modules` counts, by the manifest beside it.
+fn generated_folder(path: &Path) -> bool {
+    let file = |p: PathBuf| p.symlink_metadata().is_ok_and(|m| m.is_file());
+    let made = match path.file_name().and_then(|s| s.to_str()) {
+        Some("node_modules") => file(path.with_file_name("package.json")),
+        Some(".next") => file(path.join("BUILD_ID")) && file(path.join("build-manifest.json")),
+        Some("target" | ".pytest_cache") => worktrees::cache_tagged(path),
+        Some(".venv" | "venv") => file(path.join("pyvenv.cfg")),
+        _ => false,
+    };
+    // Settings a person put in one are no tool's.
+    made && std::fs::read_dir(path).is_ok_and(|mut entries| {
+        entries.all(|e| e.is_ok_and(|e| !e.file_name().as_encoded_bytes().starts_with(b".env")))
+    })
+}
+
+/// How far below `bot-*.data` a project with generated folders is looked for.
+const PROJECT_DEPTH: usize = 4;
+
+/// Generated folders in the checkouts of `bot-*.data` folders, each with the nearest checkout around it. Never looks
+/// inside installed dependencies, a generated folder or a hidden one.
 fn migrated_candidates(scope: &Scope) -> Vec<Candidate> {
     let Some((ws, dev)) = workspace_device(scope) else {
         return vec![];
@@ -2421,11 +2618,16 @@ fn migrated_candidates(scope: &Scope) -> Vec<Candidate> {
                 continue;
             }
             let eligible = base == &ws && unassigned(&data, scope);
-            let mut stack = vec![(data, 0)];
-            while let Some((project, depth)) = stack.pop() {
+            let mut stack = vec![(data, 0, None::<PathBuf>)];
+            while let Some((project, depth, above)) = stack.pop() {
                 if device(&project) != Some(dev) || deny.refuses(&project) {
                     continue;
                 }
+                let checkout = if project.join(".git").symlink_metadata().is_ok() {
+                    repository_folder(&project).then(|| project.clone())
+                } else {
+                    above
+                };
                 let Ok(entries) = std::fs::read_dir(&project) else {
                     continue;
                 };
@@ -2436,27 +2638,26 @@ fn migrated_candidates(scope: &Scope) -> Vec<Candidate> {
                         if let Ok(target) = path.canonicalize() {
                             shared.insert(target);
                         }
-                    } else if kind.is_dir()
-                        && (e.file_name() == "node_modules" || e.file_name() == ".next")
-                    {
-                        if eligible
-                            && device(&path) == Some(dev)
-                            && generated_project(&project, &path)
-                        {
-                            out.push(Candidate {
-                                class: Class::MigratedCache,
-                                path,
-                                checkout: Some(project.clone()),
-                                folder: None,
-                                bytes: 0,
-                                newest: e.metadata().map_or(0.0, |m| mtime(&m)),
-                            });
+                    } else if !kind.is_dir() {
+                        continue;
+                    } else if generated_folder(&path) {
+                        if let Some(checkout) = checkout.as_ref().filter(|_| eligible) {
+                            if device(&path) == Some(dev) {
+                                out.push(Candidate {
+                                    class: Class::MigratedCache,
+                                    path,
+                                    checkout: Some(checkout.clone()),
+                                    folder: None,
+                                    bytes: 0,
+                                    newest: e.metadata().map_or(0.0, |m| mtime(&m)),
+                                });
+                            }
                         }
-                    } else if depth < 2
-                        && kind.is_dir()
+                    } else if depth < PROJECT_DEPTH
+                        && e.file_name() != "node_modules"
                         && !e.file_name().as_encoded_bytes().starts_with(b".")
                     {
-                        stack.push((path, depth + 1));
+                        stack.push((path, depth + 1, checkout.clone()));
                     }
                 }
             }
@@ -2524,7 +2725,7 @@ async fn clear_migrated(
             return true;
         }
         let before = free(&scope.workspace);
-        let done = if git_clear(&candidate, &env).await {
+        let done = if subtree_clear(&candidate, &env).await {
             let (c, original, live) = (candidate.clone(), scope.clone(), live.clone());
             crate::util::off_worker(move || {
                 // Scanning a dependency install can take minutes. Recheck the live assignment,
@@ -4482,6 +4683,236 @@ mod tests {
         assert!(clones.iter().all(|p| !p.exists()));
     }
 
+    #[test]
+    fn a_scratch_checkouts_credential_source_in_any_language_goes_and_its_data_stays() {
+        let (_g, root) = temp("source-names");
+        let s = scope(&root);
+        let entry = root.join("tmp/qa-1");
+        let repo = entry.join("repo");
+        file(&repo.join(".git/HEAD"), 10);
+        for ext in [
+            "tsx", "jsx", "js", "mjs", "cjs", "d.ts", "js.map", "go", "java", "rb", "css", "html",
+            "svelte", "vue", "swift", "c", "h", "cpp", "proto",
+        ] {
+            file(&repo.join(format!("src/credentials.{ext}")), 64);
+            file(&repo.join(format!("src/credentials/form.{ext}")), 64);
+        }
+        age_tree(&entry, 2.0 * TMP_AGE);
+        let c = plan(&s).into_iter().find(|c| c.path == entry).unwrap();
+        for rel in [
+            "src/credentials.json",
+            "src/credentials.yaml",
+            "src/credentials.yml",
+            "src/credentials.toml",
+            "src/credentials.env",
+            "src/credentials.txt",
+            "src/credentials.key",
+            "src/credentials.pem",
+            "src/credentials.js.json",
+            "src/credentials.sh",
+            "src/credentials.sql",
+            "src/other/credentials",
+            "src/.credentials.json",
+            "src/auth.json",
+            "src/credentials/.env",
+            "src/credentials/server.key",
+            "src/credentials/api-token.txt",
+            "src/credentials/settings.json",
+        ] {
+            let extra = repo.join(rel);
+            file(&extra, 64);
+            age_tree(&entry, 2.0 * TMP_AGE);
+            assert!(plan(&s).iter().all(|c| c.path != entry), "{rel}");
+            assert_eq!(
+                try_remove(&c, &s, &[], || true),
+                Err("credential_name"),
+                "{rel}"
+            );
+            std::fs::remove_file(extra).unwrap();
+        }
+        age_tree(&entry, 2.0 * TMP_AGE);
+        assert!(remove(&c, &s) > 0);
+        assert!(!entry.exists());
+    }
+
+    /// `extras`, each alone, keep the temp entry that otherwise goes.
+    fn assert_only_these_keep(s: &Scope, entry: &Path, extras: &[&str]) {
+        age_tree(entry, 2.0 * TMP_AGE);
+        let c = plan(s).into_iter().find(|c| c.path == entry).unwrap();
+        for rel in extras {
+            let extra = entry.join(rel);
+            let was = std::fs::read(&extra).ok();
+            write(&extra, "secret");
+            age_tree(entry, 2.0 * TMP_AGE);
+            assert!(plan(s).iter().all(|c| c.path != entry), "{rel}");
+            assert_eq!(
+                try_remove(&c, s, &[], || true),
+                Err("credential_name"),
+                "{rel}"
+            );
+            match was {
+                Some(bytes) => std::fs::write(&extra, bytes).unwrap(),
+                None => std::fs::remove_file(&extra).unwrap(),
+            }
+        }
+        age_tree(entry, 2.0 * TMP_AGE);
+        assert!(remove(&c, s) > 0);
+        assert!(!entry.exists());
+    }
+
+    #[test]
+    fn build_outputs_and_bundler_caches_named_for_tokens_do_not_keep_a_temp_entry() {
+        let (_g, root) = temp("build-names");
+        let s = scope(&root);
+        let entry = root.join("tmp/build-1");
+        for rel in [
+            "obj/tokenizer.o",
+            "obj/libtoken.so",
+            "obj/libtoken.a",
+            "obj/tokenizer.wasm",
+            "obj/token.node",
+            "obj/token.pyc",
+            "obj/token.pyo",
+            "obj/token.d.ts",
+            "obj/token.js.map",
+            "node_modules/.vite/deps/credentials.js",
+            "node_modules/.vite/deps/js-tokens.mjs",
+            "node_modules/.cache/babel/token.js",
+        ] {
+            file(&entry.join(rel), 64);
+        }
+        assert_only_these_keep(
+            &s,
+            &entry,
+            &[
+                "obj/api-token.txt",
+                "obj/server.key",
+                "node_modules/.cache/credentials.json",
+                "node_modules/.cache/auth.json",
+                "node_modules/.cache/api-token.txt",
+                "node_modules/.vite/server.key",
+                "node_modules/.vite/server.pem",
+                "node_modules/.other/credentials.js",
+            ],
+        );
+    }
+
+    #[test]
+    fn an_unpacked_crate_in_the_temp_folder_goes_unless_a_file_differs_from_its_list() {
+        let (_g, root) = temp("temp-crate");
+        let s = scope(&root);
+        let entry = root.join("tmp/vendor");
+        let krate = entry.join("acme-auth-1.0.0");
+        let files = [
+            "src/token.rs",
+            "src/credentials.rs",
+            "src/credentials/token.rs",
+            "tests/auth.json",
+            "tests/server.pem",
+        ];
+        let listed: serde_json::Map<String, Value> = files
+            .iter()
+            .map(|rel| {
+                write(&krate.join(rel), rel);
+                (rel.to_string(), json!(hex::encode(Sha256::digest(rel))))
+            })
+            .collect();
+        write(
+            &krate.join(".cargo-checksum.json"),
+            &json!({"files": listed, "package": null}).to_string(),
+        );
+        assert_only_these_keep(
+            &s,
+            &entry,
+            &[
+                // Changed since it was unpacked.
+                "acme-auth-1.0.0/tests/auth.json",
+                "acme-auth-1.0.0/tests/server.pem",
+                // Not in the list, or beside the crate.
+                "acme-auth-1.0.0/src/credentials/extra.rs",
+                "acme-auth-1.0.0/credentials.json",
+                "acme-auth-1.0.0/id_ed25519",
+                "acme-auth-1.0.0/.credentials.json",
+                "server.key",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_large_environments_installed_files_are_all_looked_up() {
+        let (_g, root) = temp("large-venv");
+        let s = scope(&root);
+        let entry = root.join("tmp/old-venv");
+        let site = entry.join("lib/python3.15/site-packages");
+        // More entries than one short look takes, whatever order the folder lists them in.
+        for i in 0..1500 {
+            let name = format!("pkg{i}");
+            write(&site.join(format!("{name}/tokens.py")), "");
+            wheel_record(&site, &name, &format!("{name}/tokens.py,,\n"));
+        }
+        file(&site.join("pkg0/credentials/base.py"), 4096);
+        wheel_record(
+            &site,
+            "pkg0",
+            "pkg0/tokens.py,,\npkg0/credentials/base.py,,\n",
+        );
+        assert_only_these_keep(
+            &s,
+            &entry,
+            &[
+                "lib/python3.15/site-packages/pkg7/api-token.txt",
+                "lib/python3.15/site-packages/pkg7/credentials.json",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_walk_reads_an_environments_file_lists_once() {
+        let (_g, root) = temp("wheel-once");
+        let site = root.join("site-packages");
+        wheel_record(&site, "pkg", "pkg/tokens.py,,\n../bin/token,,\n");
+        let wheels = WheelFiles::default();
+        let listed = |rel: &str| wheels.installed(&site, &site.join(rel), false);
+        assert!(listed("pkg/tokens.py") && !listed("pkg/token.txt") && !listed("../bin/token"));
+        std::fs::remove_dir_all(site.join("pkg-1.0.dist-info")).unwrap();
+        assert!(listed("pkg/tokens.py"));
+        assert!(!WheelFiles::default().installed(&site, &site.join("pkg/tokens.py"), false));
+    }
+
+    #[test]
+    fn a_blocked_temp_entry_is_logged_with_the_name_in_it_that_keeps_it() {
+        let (_g, root) = temp("blocked-name");
+        let s = scope(&root);
+        let entry = root.join("tmp/build-1");
+        write(&entry.join("deep/api-token.txt"), "hunter2");
+        write(&root.join("tmp/server.key"), "hunter2");
+        let deny = Deny::of(&s);
+        let found = |path: &Path| {
+            let guard = Guard {
+                deny: &deny,
+                context: SecretContext::Temp,
+                published: &[],
+            };
+            walk(path, device(path).unwrap(), Some(guard)).secret
+        };
+        assert_eq!(found(&entry), Some("deep/api-token.txt".into()));
+        assert_eq!(
+            found(&root.join("tmp/server.key")),
+            Some("server.key".into())
+        );
+        let line = blocked_temp_line(&[
+            (
+                9,
+                "build-1".into(),
+                "credential_name",
+                Some("a\nb.key".into()),
+            ),
+            (1, "live".into(), "in_use", None),
+        ]);
+        assert!(line
+            .ends_with(r#"[[9,"build-1","credential_name","a\nb.key"],[1,"live","in_use",null]]"#));
+    }
+
     fn assert_tico_scratch_sign_in_stays(rel: &str) {
         let (_g, root) = temp("tico-sign-in");
         let s = Scope {
@@ -4659,6 +5090,15 @@ mod tests {
                 "Default/Network/Trust Tokens-journal",
                 "Default/Network/Trust Tokens-wal",
                 "Default/Network/Trust Tokens-shm",
+                "Default/Private State Tokens",
+                "Default/Private State Tokens-journal",
+                "Default/Network/Private State Tokens",
+                "Default/Network/Private State Tokens-wal",
+                "Default/Network/Private State Tokens-shm",
+                "Profile 1/Login Data",
+                "Profile 1/Network/Cookies",
+                "Profile 12/Private State Tokens",
+                "Profile 12/Network/Private State Tokens-journal",
             ] {
                 file(&path.join(rel), 4096);
             }
@@ -4695,6 +5135,13 @@ mod tests {
                 "private.key",
                 "Default/Network/Trust Tokens-backup",
                 "other/Trust Tokens",
+                "Private State Tokens",
+                "Default/Private State Tokens-backup",
+                "Default/Network/Extra/Private State Tokens",
+                "Profile /Cookies",
+                "Profile 1a/Cookies",
+                "Profile 1/auth.json",
+                "Profile 1/Network/api-token.txt",
                 "link",
             ] {
                 let extra = path.join(rel);
@@ -6098,6 +6545,172 @@ mod tests {
         assert!(project(0).join("node_modules").exists());
         assert!(!clear_migrated(&s, &live, &|| false, &mut tally).await);
         assert!(!project(0).join("node_modules").exists() && project(0).join(".git").exists());
+    }
+
+    /// A departed bot's checkout with every kind of generated folder, some of them four folders below its data.
+    fn departed_checkout(tree: &Path) -> Vec<PathBuf> {
+        std::fs::create_dir_all(tree).unwrap();
+        git(tree, &["init", "-q", "-b", "main"]);
+        let ignored = "node_modules\ntarget/\n.venv/\nvenv/\n.next/\n.pytest_cache/\n.env*\n";
+        write(&tree.join(".gitignore"), ignored);
+        write(&tree.join("package.json"), "{}");
+        write(&tree.join("pnpm-lock.yaml"), "");
+        write(&tree.join("web/package.json"), "{}");
+        git(tree, &["add", "-A"]);
+        git(tree, &["commit", "-qm", "app"]);
+        file(&tree.join("node_modules/left-pad/index.js"), 4096);
+        file(&tree.join("web/node_modules/left-pad/index.js"), 4096);
+        file(&tree.join("web/.next/BUILD_ID"), 16);
+        file(&tree.join("web/.next/build-manifest.json"), 4096);
+        cargo_target(&tree.join("target"));
+        cargo_target(&tree.join(".pytest_cache"));
+        for name in [".venv", "venv"] {
+            file(&tree.join(name).join("pyvenv.cfg"), 64);
+            file(&tree.join(name).join("lib/big"), 4096);
+        }
+        [
+            "node_modules",
+            "web/node_modules",
+            "web/.next",
+            "target",
+            ".pytest_cache",
+            ".venv",
+            "venv",
+        ]
+        .iter()
+        .map(|rel| tree.join(rel))
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn a_departed_checkout_that_must_stay_still_loses_its_generated_folders() {
+        let (_g, root) = temp("migrated-kept");
+        let s = scope(&root);
+        let tree = s.workspace.join("bot-qa.data/team/apps/acme");
+        let caches = departed_checkout(&tree);
+        // Everything that keeps the checkout itself: never pushed, edited, noted, a local .env, an abandoned lock.
+        write(&tree.join("package.json"), "{\"edited\": true}");
+        write(&tree.join("notes.md"), "mine");
+        write(&tree.join(".env"), "A=1");
+        write(&tree.join(".git/index.lock"), "");
+        for cache in &caches {
+            age_tree(cache, ORPHAN_DATA_AGE + 600.0);
+        }
+        let mut tally = Tally::default();
+        assert!(!clear_migrated(&s, &live(&[], &["bot-qa"]), &|| false, &mut tally).await);
+        assert!(caches.iter().all(|c| c.exists()), "its bot is still here");
+        assert!(!clear_migrated(&s, &live(&[], &[]), &|| false, &mut tally).await);
+        assert_eq!(tally.classes[&Class::MigratedCache].0, caches.len() as u64);
+        for cache in &caches {
+            assert!(!cache.exists(), "{cache:?}");
+        }
+        let read = |rel: &str| std::fs::read_to_string(tree.join(rel)).unwrap();
+        assert_eq!(read("package.json"), "{\"edited\": true}");
+        assert_eq!(
+            (read("notes.md"), read(".env")),
+            ("mine".into(), "A=1".into())
+        );
+        assert_eq!(read(".git/index.lock"), "");
+        for rel in [
+            ".git/HEAD",
+            ".gitignore",
+            "pnpm-lock.yaml",
+            "web/package.json",
+        ] {
+            assert!(tree.join(rel).exists(), "{rel}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_departed_generated_folder_holding_anything_else_stays() {
+        let (_g, root) = temp("migrated-stays");
+        let s = scope(&root);
+        let at = |case: &str| s.workspace.join(format!("bot-{case}.data/app"));
+        for case in [
+            "tracked",
+            "staged",
+            "untracked",
+            "env",
+            "auth",
+            "nested",
+            "linked",
+            "untagged",
+            "manifest",
+            "shared",
+            "recent",
+        ] {
+            let tree = at(case);
+            departed_checkout(&tree);
+            // One folder each, so that what stays is that case's own.
+            for rel in [
+                "web/node_modules",
+                "web/.next",
+                "target",
+                ".pytest_cache",
+                ".venv",
+                "venv",
+            ] {
+                std::fs::remove_dir_all(tree.join(rel)).unwrap();
+            }
+        }
+        let deps = |case: &str| at(case).join("node_modules");
+        for case in ["tracked", "staged"] {
+            let tree = at(case);
+            git(&tree, &["add", "-f", "node_modules/left-pad/index.js"]);
+            git(&tree, &["commit", "-qm", "vendored"]);
+        }
+        let index = "node_modules/left-pad/index.js";
+        git(&at("staged"), &["rm", "-q", "--cached", index]);
+        write(&at("untracked").join(".gitignore"), "target/\n");
+        write(&deps("env").join(".env.local"), "A=1");
+        write(&deps("auth").join("saved/auth.json"), "{}");
+        git(&deps("nested"), &["init", "-q", "left-pad"]);
+        let file_of = |case: &str| deps(case).join("left-pad/index.js");
+        std::fs::hard_link(file_of("linked"), root.join("alias")).unwrap();
+        file(&at("untagged").join("target/debug/big"), 4096);
+        std::fs::remove_dir_all(deps("untagged")).unwrap();
+        std::fs::remove_file(at("manifest").join("package.json")).unwrap();
+        let other = s.workspace.join("bot-here.data");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(deps("shared"), other.join("node_modules")).unwrap();
+        // A folder whose own `.git` is broken, in a checkout that ignores all of it.
+        let outer = s.workspace.join("bot-broken.data/outer");
+        std::fs::create_dir_all(&outer).unwrap();
+        git(&outer, &["init", "-q", "-b", "main"]);
+        write(&outer.join(".gitignore"), "*\n");
+        std::fs::create_dir_all(outer.join("app/.git")).unwrap();
+        write(&outer.join("app/package.json"), "{}");
+        file(&outer.join("app/node_modules/left-pad/index.js"), 4096);
+        for entry in std::fs::read_dir(&s.workspace).unwrap().flatten() {
+            if entry.file_name() != "bot-recent.data" {
+                age_tree(&entry.path(), ORPHAN_DATA_AGE + 600.0);
+            }
+        }
+        let mut tally = Tally::default();
+        assert!(!clear_migrated(&s, &live(&[], &[]), &|| false, &mut tally).await);
+        assert!(tally.classes.is_empty(), "{:?}", tally.classes);
+        for case in [
+            "tracked",
+            "staged",
+            "untracked",
+            "env",
+            "auth",
+            "nested",
+            "linked",
+            "manifest",
+            "shared",
+            "recent",
+        ] {
+            assert!(file_of(case).exists(), "{case}");
+        }
+        assert!(at("untagged").join("target/debug/big").exists());
+        assert!(outer.join("app/node_modules/left-pad/index.js").exists());
+        let blocked = |cause| tally.blocked[&(Class::MigratedCache, cause)].0;
+        assert_eq!(blocked("unsaved_work"), 4); // tracked, staged, untracked, broken
+        assert_eq!(blocked("credential_name"), 1);
+        assert_eq!(blocked("git_checkout"), 1);
+        assert_eq!(blocked("hard_linked"), 1);
+        assert_eq!(blocked("recent"), 1);
     }
 
     #[tokio::test]
