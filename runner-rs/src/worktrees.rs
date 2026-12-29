@@ -3602,8 +3602,11 @@ fn keep_ignored(workspace: &Path, path: &Path, names: &[PathBuf]) -> Result<Path
     let target = kept_slot(workspace, path)?;
     for name in names {
         let from = path.join(name);
-        if from.symlink_metadata().is_err() {
-            continue;
+        match from.symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // It may be there all the same, and would go with the tree.
+            Err(e) => return Err(format!("could not keep ignored files: {e}")),
         }
         let to = target.join(name);
         if let Some(folder) = to.parent() {
@@ -4800,6 +4803,29 @@ mod tests {
         .unwrap();
         assert_eq!(state, "removed");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_ignored_file_that_cannot_be_looked_at_keeps_the_tree_and_one_already_gone_does_not() {
+        let root =
+            std::env::temp_dir().join(format!("tico-ignored-{}", uuid::Uuid::new_v4().simple()));
+        let folder = Folder(root);
+        let path = folder.0.join("tasks/12345678/org__product");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("notes.md"), "mine\n").unwrap();
+        // Any failure but "not found": a link to itself fails for every user, where a closed folder opens for root.
+        std::os::unix::fs::symlink("loop", path.join("loop")).unwrap();
+        let keep = |names: &[&str]| {
+            let names: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+            keep_ignored(&folder.0, &path, &names)
+        };
+        let refused = keep(&["loop/notes.md"]);
+        assert!(refused.is_err(), "{refused:?}");
+        let kept = keep(&["gone.md", "notes.md"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(kept.join("notes.md")).unwrap(),
+            "mine\n"
+        );
     }
 
     #[tokio::test]
