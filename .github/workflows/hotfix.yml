@@ -65,6 +65,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release_train.py
+            scripts/release_baselines.py
             scripts/release_notes.py
             scripts/release_increment.py
             scripts/pr_checks.py

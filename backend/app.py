@@ -20,7 +20,7 @@ from . import sources as SRC
 from . import owner_link, setup_handoff
 from . import account_routes, org_routes
 from . import org_rule_check
-from . import cors, task_publication
+from . import api_deprecation, cors, task_publication
 from . import rule_breaks
 from . import task_rule_gate
 from . import bot_home_merge
@@ -175,6 +175,7 @@ def _configure_app(
     may_edit_routines = _routine_permissions(auth, lambda *args, **kwargs: delegated_identity(*args, **kwargs))
 
     flight.install_middleware(app, recorder)
+    app.add_middleware(api_deprecation.DeprecationHeaders, routes=app.router)
 
     # Every route answers through TicoRoute (backend/api_routing.py), which adds names where an answer is still its
     # handler's own (a dict, a file, a stream), before the middleware sees only its messages.

@@ -1,0 +1,6 @@
+{
+ "x-note": "Operations of the public API that are gone or answer 410 (docs/api.md, Stable and internal). scripts/check_api_contract.py takes a removal only when it is listed here and the latest release deprecated the operation with a sunset that has passed. PUT /api/v2/computer-subscriptions answered 410 before the first release that rule covers; its GET still works.",
+ "operations": [
+  "PUT /api/v2/computer-subscriptions"
+ ]
+}

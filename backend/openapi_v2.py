@@ -14,6 +14,7 @@ Anything not listed is internal and may change in any release. See docs/api.md.
 """
 
 import copy
+import datetime
 import json
 import re
 import sys
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from . import fast_json
 from .api_answers._base import HAND_WRITTEN
-from .api_contract import MARK, error, ref
+from .api_contract import DEPRECATED_AT, MARK, SUNSET, error, ref
 from .api_schemas import SCHEMAS
 
 VERSION = "2.0.0"
@@ -164,7 +165,8 @@ WRITE_METHODS = ("post", "put", "patch", "delete")
 
 DESCRIPTION = (
     "The stable API for building your own frontend on Tico. Everything here keeps its shape within v2: fields are added, "
-    "never removed or renamed, and a breaking change is a new /api/v3. Routes not listed are internal. "
+    "never removed or renamed. An operation that will go is marked deprecated with its last day in x-tico-sunset, at least 60 "
+    "days ahead, and answers with Deprecation and Sunset headers until then. Routes not listed are internal. "
     "Granola connection and sync writes do not require an idempotency key, nor does POST /api/v2/inbound/tasks, whose "
     "own `key` is its idempotency, nor do an availability endpoint's bookings, whose `request_id` is. Inbox company connection actions reconcile the same short-lived code under current grant checks. "
     "Other writes need an `Idempotency-Key` header (1-200 characters; a retry with the same "
@@ -518,6 +520,53 @@ DOCUMENTED_AREAS = (
 )
 
 
+# The routes runners call (docs/runner-wire-contract.md). Not in the image: only `--check` reads it.
+RUNNER_WIRE = Path(__file__).resolve().parents[1] / "contracts" / "runner" / "wire.json"
+
+
+def _place(method, path):
+    """An operation by its method and path, whatever its path parameters are called."""
+    return method.upper(), re.sub(r"\{[^}]*\}", "{}", path)
+
+
+def bucket_problems(document, wire):
+    """A route under /api/v2/ is public (this document), the runner's (`wire`, contracts/runner/wire.json) or internal
+    (neither). Never public and the runner's at once: each has its own compatibility rules and its own check."""
+    runner = {_place(end["method"], end["path"]) for end in wire["endpoints"].values()}
+    return [
+        f"{method.upper()} {path} is both public (api_v2) and in the runner wire contract: it can be only one"
+        for path, ops in document["paths"].items()
+        for method in ops
+        if _place(method, path) in runner
+    ]
+
+
+def _is_day(text):
+    try:
+        return datetime.date.fromisoformat(text).isoformat() == text
+    except (TypeError, ValueError):
+        return False
+
+
+def deprecation_problems(document):
+    """Every deprecated operation says since when (x-tico-deprecated-at), which its Deprecation header carries, and both
+    of its dates are dates in order. How far ahead the sunset is is scripts/check_api_contract.py's."""
+    problems = []
+    for path, ops in document["paths"].items():
+        for method, op in ops.items():
+            label = f"{method.upper()} {path}"
+            dates = {key: op[key] for key in (DEPRECATED_AT, SUNSET) if key in op}
+            if op.get("deprecated") and DEPRECATED_AT not in dates:
+                problems.append(f"deprecated without {DEPRECATED_AT}: {label}")
+            if not op.get("deprecated"):
+                problems += [f"{key} without deprecated: {label}" for key in dates]
+            wrong = [f"{key} is not a date (YYYY-MM-DD): {label}" for key, day in dates.items() if not _is_day(day)]
+            problems += wrong
+            if len(dates) == 2 and not wrong and dates[SUNSET] < dates[DEPRECATED_AT]:
+                problems.append(f"{SUNSET} is before {DEPRECATED_AT}: {label}")
+    return problems
+
+
 def contract_problems(app, document):
     """Fast structural contract checks over the built app and OpenAPI v2 document. Runs in `--check` on every PR."""
     problems = []
@@ -567,7 +616,8 @@ def contract_problems(app, document):
     if undocumented:
         listed = ", ".join(f"{m.upper()} {p}" for m, p in undocumented)
         problems.append(f"served route(s) missing api_v2(...) declaration: {listed}")
-    return problems
+    problems += deprecation_problems(document)
+    return problems + bucket_problems(document, json.loads(RUNNER_WIRE.read_text()))
 
 
 def determinism_problem():

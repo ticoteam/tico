@@ -26,6 +26,7 @@ check bash scripts/lint.sh
 check bash scripts/gates.sh --base "$base"
 check python3 -m backend.openapi_v2 --check
 check python3 scripts/build_api_docs.py --check
+check python3 scripts/check_api_contract.py --base-sha "$base"
 check python3 scripts/check_wire_contract.py
 check python3 scripts/check_test_imports.py --base "$base"
 check bash scripts/check_types.sh

@@ -466,7 +466,8 @@ The limits:
 The path carries the version: `/api/v2/`. The rules are in [api.md](api.md#stable-and-internal); in short, what is in
 The v2 spec only grows within v2, everything else is internal, and unknown response fields are to be ignored.
 `info.version` in the spec is the API version (`2.0.0`), not the server's; `GET /api/v2/config` has the server's `version`.
-Pin your generated client to the spec you built against, and check `openapi/v2.json` in each release for additions.
+Pin your generated client to the spec you built against, and check `openapi-v2.json` in each release for additions. An answer with a `Deprecation` header is from an operation
+that will go; `Sunset` says when ([Deprecation](api.md#deprecation)).
 
 To generate a typed client, feed `GET /api/v2/openapi.json` (or the release's `openapi-v2.json`, the same document) to any OpenAPI 3.1 generator (`openapi-typescript`, for one). Answers
 are described loosely on purpose (`additionalProperties` is open), so treat the generated types as a floor.

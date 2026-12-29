@@ -40,7 +40,7 @@ from .store import H as _H
 from .store import Problem, reject_probe
 from .models_base import is_probe_text
 from . import store as _store_module
-from .api_contract import ASK_REFUSED, ASK_RULE_REFUSED, api_v2, error
+from .api_contract import ASK_REFUSED, ASK_RULE_REFUSED, DEPRECATED_AT, api_v2, error
 from .auth import delegated_unconfirmed
 from .api_answers.tasks import OkPreview, TaskManyResult, TaskMoved, TaskMoveResult, TaskResult
 from .deps import Deps, Injected
@@ -1255,6 +1255,7 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
         "for blocking work, or POST /api/v2/tasks/{tid}/oks for a supported action bound to exact content.",
         TaskResult,
         responses={"409": ASK_RULE_REFUSED},
+        openapi_extra={DEPRECATED_AT: "2026-12-28"},
     ),
 )
 def task_ask(request: Request, tid: str, body: M.TaskAsk, deps: Injected):
