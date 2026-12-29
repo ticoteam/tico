@@ -29,6 +29,7 @@ window ends.
 import json
 import logging
 import math
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_EVEN, Decimal
 
@@ -301,11 +302,11 @@ def groups(c, default=None):
         from . import people as P
         from . import views
 
-        roster = views.roster(c)
+        roster = views.roster(c, shared=True)
         chains = {
             row["bot"]: P.group_chain(row["team"], roster) if row["team"] else [] for row in read_cache.configs(c)
         }
-        memo["groups"] = ((roster or {}).get("org_groups") or {}, chains)
+        memo["groups"] = (deepcopy(roster.get("org_groups") or {}), chains)
     return memo["groups"]
 
 

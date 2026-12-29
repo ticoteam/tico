@@ -291,7 +291,9 @@ def _shared(c, name, statement, build, writer_reads=False):
         return values[snap_key]
     if _written(c):
         found = _writer_read(c, cache, name, statement, build) if writer_reads else build(c, statement)
-        if values is not None:
+        # A targeted page lookup probes for the whole map with a builder that returns None on a miss.
+        # A later page_graph in the same snapshot still needs to build the map.
+        if values is not None and found is not None:
             values[snap_key] = found
         return found
     try:
@@ -322,7 +324,7 @@ def _shared(c, name, statement, build, writer_reads=False):
         flight.found = build(c, statement)
         # Outside a snapshot the clock and the rows are two reads: the rows are this clock's only if no change
         # committed between them, as the counters only go up. Otherwise this reader keeps its rows and shares none.
-        flight.ok = c.in_transaction or _clock(c, name) == clock
+        flight.ok = flight.found is not None and (c.in_transaction or _clock(c, name) == clock)
     finally:
         with cache.lock:
             del cache.building[key]
@@ -331,7 +333,7 @@ def _shared(c, name, statement, build, writer_reads=False):
             if flight.ok and (current is None or current[0] < clock):
                 cache.values[name] = (clock, flight.found)
         flight.done.set()
-    if values is not None:
+    if values is not None and flight.found is not None:
         values[snap_key] = flight.found
     return flight.found
 

@@ -2,9 +2,10 @@
 
 import pytest
 
-from backend import groups, org_rules, read_cache, roster_clock, row_clock, team_rules, usage_limits, views
+from backend import files, groups, org_rules, read_cache, roster_clock, row_clock, team_rules, usage_limits, views
 from backend.store import H, encode
 from backend.tests.helpers.api import claim, post
+from backend.tests.helpers.claim_statements import traced
 from backend.tests.helpers.statement_scope import measuring, recorder
 from backend.tests.helpers.task_lanes import new_task, task_bot
 
@@ -171,7 +172,10 @@ def test_metadata_key_moves_group_chains_and_rule_gates_follow_commits(company):
             assert usage_limits.groups(c)[1]["ops"] == ["product", "general"]
             assert not org_rules.any_active(c) and org_rules.any_active(c, ask=True) and org_rules.any_where(c)
         with company.read_transaction() as current:
-            assert usage_limits.groups(current)[1]["ops"] == ["product", "general"]
+            org_groups, chains = usage_limits.groups(current)
+            assert chains["ops"] == ["product", "general"]
+            org_groups["product"]["parent"] = ""
+            assert usage_limits.groups(current)[0]["product"]["parent"] == "general"
             assert org_rules.any_where(current) and not org_rules.any_active(current)
         assert groups._roster(old) == before and not org_rules.any_where(old)
     with company.transaction() as c:
@@ -221,7 +225,33 @@ def test_missing_clock_reads_rows_directly_and_writer_never_publishes(company):
         assert roster_clock.shared(c, key, object) is first and key not in c.roster_rows
 
 
-def test_completed_task_turn_through_mutate(api, monkeypatch):
+@pytest.mark.parametrize("bumped", [False, True], ids=["cold", "bumped"])
+def test_writer_page_probe_leaves_the_whole_map_available(company, bumped):
+    now = H.now()
+    with company.transaction() as c:
+        c.execute(
+            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,first_activity_at,last_activity_at) "
+            "VALUES('outline','ops','bot','outline.html','Outline','page','text/html','outline.html',?,?)",
+            (now, now),
+        )
+        c.execute("INSERT INTO pages(file_id,created_at,updated_at) VALUES('outline',?,?)", (now, now))
+    if bumped:
+        with company.read_transaction() as reader:
+            assert "outline" in files.all_page_identities(reader)
+    with company.transaction() as c:
+        if bumped:
+            c.execute("INSERT INTO page_identities(identity,file_id) VALUES('alias','outline')")
+        else:
+            assert "page_identities" not in c.row_cache.values
+        assert files.page_identities(c, ["outline"]) == {"outline": {"outline"}}
+        whole = dict(files.all_page_identities(c))
+        assert whole["outline"] == {"outline"}
+        if bumped:
+            assert whole["alias"] == {"outline"}
+        files.page_graph(c)
+
+
+def test_completed_task_turn_through_mutate(api):
     machine = task_bot(api, lanes=True)
     task = new_task(api, "Prepare the outline")
     attempt = claim(api, machine)
@@ -229,34 +259,20 @@ def test_completed_task_turn_through_mutate(api, monkeypatch):
     post(api, path + "started", {"thread_id": "outline"}, machine["token"])
     with api.app.state.store.read_transaction() as c:
         hot(c)
-    # Count application SQL once per execution. SQLite trace callbacks repeat the outer DML for its triggers.
-    seen = []
-    pooled = api.app.state.store.pooled
-    execute, many = pooled.execute, pooled.executemany
-    record = recorder(seen)
-
-    def measured(c, statement, *args, **kwargs):
-        record(statement)
-        return execute(c, statement, *args, **kwargs)
-
-    def measured_many(c, statement, params):
-        def rows():
-            for row in params:
-                record(statement)
-                yield row
-
-        return many(c, statement, rows())
-
-    monkeypatch.setattr(pooled, "execute", measured)
-    monkeypatch.setattr(pooled, "executemany", measured_many)
-    with measuring(seen):
+    with traced(api) as seen:
         post(
             api, path + "complete", {"outcome": "completed", "text": "Outline ready.", "last_seq": 0}, machine["token"]
         )
     start = seen.index("SAVEPOINT domain_write")
-    end = seen.index("RELEASE domain_write", start)
-    assert "SAVEPOINT finance_settle" in seen[start:end]
-    reads = [s for s in seen if s.lstrip().startswith("SELECT")]
-    print(f"complete SQL={len(seen)} SELECT={len(reads)} domain_write={end - start + 1}")
+    domain = seen[start : seen.index("RELEASE domain_write", start)]
+    assert "SAVEPOINT finance_settle" in domain
+    reads = [" ".join(s.lower().split()) for s in domain if s.lstrip().upper().startswith("SELECT")]
+    assert not [
+        sql
+        for sql in reads
+        if "from org_rules" in sql
+        or "from budget_nodes" in sql
+        or ("from registry_metadata" in sql and ("'rules'" in sql or "'people'" in sql))
+    ]
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["checkpoint"] == "Outline ready."
