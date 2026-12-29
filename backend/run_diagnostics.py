@@ -265,10 +265,10 @@ def newest_events(c, aids, kind, key):
     out = {}
     for part in H.chunks(aids):
         for aid, payload in c.execute(
-            f"SELECT a.id,(SELECT e.payload FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind='{kind}' "
-            f"AND json_extract(e.payload,'$.{key}') IS NOT NULL ORDER BY e.seq DESC LIMIT 1) FROM attempts a "
+            "SELECT a.id,(SELECT e.payload FROM attempt_events e WHERE e.attempt_id=a.id AND e.kind=? "
+            "AND json_extract(e.payload,?) IS NOT NULL ORDER BY e.seq DESC LIMIT 1) FROM attempts a "
             f"WHERE a.id IN ({','.join('?' * len(part))})",
-            part,
+            (kind, f"$.{key}", *part),
         ):
             if payload is not None:
                 out[aid] = payload

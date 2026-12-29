@@ -353,8 +353,11 @@ def test_every_column_the_sweep_reads_moves_the_count(api):
     """A new column in execution.obsolete_notices_sql fails here until a trigger follows it."""
     read = set()
 
-    def authorize(action, table, column, *_):
-        if action == sqlite3.SQLITE_READ and column:
+    def authorize(action, table, column, _db, source):
+        # The view reads every column it has; the sweep's own reads name the view, and its ref_ columns are parts of refs.
+        if action == sqlite3.SQLITE_READ and column and source != "message_refs":
+            if table == "message_refs":
+                table, column = "messages", "refs" if column.startswith("ref_") else column
             read.add((table, column))
         return sqlite3.SQLITE_OK
 

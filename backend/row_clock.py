@@ -35,6 +35,19 @@ _IN_ACCESS = "IN ('owner','access','rules')"
 TASK_IDS = "SELECT id FROM tasks"
 ROOM_TASKS = "SELECT id,task_id FROM conversations INDEXED BY conversations_id_task"
 
+_read_cache_module: Any = None
+
+
+def _read_cache() -> Any:
+    """backend.read_cache, which imports this module at its top, so it is imported here on the first call. A read asks
+    for it once a row: an import statement there would count references on objects every request thread shares."""
+    global _read_cache_module
+    if _read_cache_module is None:
+        from . import read_cache
+
+        _read_cache_module = read_cache
+    return _read_cache_module
+
 
 class Cache:
     """{name: (clock, rows)} for one Store, replaced when its database file is replaced. `building` holds the read in
@@ -331,9 +344,7 @@ def counters(c, values):
 def _clock(c, name):
     """The counter `name` as this snapshot sees it; outside one it reads `name` alone, as the count can move between
     two reads. KeyError or TypeError: no such counter (not made yet)."""
-    from . import read_cache
-
-    values = read_cache.cache(c)
+    values = _read_cache().cache(c)
     if values is None:
         return c.execute("SELECT value FROM row_clock WHERE name=?", (name,)).fetchone()[0]
     return counters(c, values)[name]
@@ -347,9 +358,7 @@ def _shared(c, name, statement, build, writer_reads=False):
     cache = getattr(c, "row_cache", None)
     if cache is None:
         return build(c, statement)
-    from . import read_cache
-
-    values = read_cache.cache(c)
+    values = _read_cache().cache(c)
     snap_key = ("row_clock_val", name)
     if values is not None and snap_key in values:
         return values[snap_key]
@@ -472,9 +481,7 @@ BOT_MISS = object()
 
 def bot(c: Any, bot_id: str) -> sqlite3.Row | None | object:
     """Probe an existing index only. None means the bot is absent, BOT_MISS calls for a primary-key lookup."""
-    from . import read_cache
-
-    values = read_cache.cache(c)
+    values = _read_cache().cache(c)
     key = ("row_clock_val", "bots")
     if values is not None and key in values:
         return values[key][1].get(bot_id)
@@ -534,18 +541,16 @@ def _freeze(value):
 
 
 def load_roster(c):
-    from . import hubdb, people, read_cache
+    from . import hubdb, people
 
-    row = read_cache.metadata(c, "people")
+    row = _read_cache().metadata(c, "people")
     return people.load(json.loads(row[0]) if row else {"people": hubdb.humans(c)})
 
 
 def roster(c, shared=False, *, build=load_roster):
     if getattr(c, "row_cache", None) is None:
         # SQL inventory reads have a snapshot cache but no Store cache. Reuse the roster across their privacy checks.
-        from . import read_cache
-
-        found = read_cache.value(c, ("row_clock_val", "people"), lambda: _freeze(build(c)), shared=True)
+        found = _read_cache().value(c, ("row_clock_val", "people"), lambda: _freeze(build(c)), shared=True)
     else:
         found = _shared(c, "people", "people", lambda conn, _statement: _freeze(build(conn)), writer_reads=True)
     return found if shared else deepcopy(found)

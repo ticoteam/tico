@@ -800,9 +800,8 @@ def obsolete_notices_sql(c, *, one_job=False):
     source = "jobs j CROSS JOIN assignments x" if one_job else "assignments x CROSS JOIN jobs j"
     # Unary + keeps the partial jobs_queued index out of the single-job plan.
     queued = "j.id=?4 AND +j.state='queued'" if one_job else "j.state='queued'"
-    # The messages table, not the message_refs view, whose other columns nothing here reads. Its ref_wake is written out.
     return (
-        f"FROM {source} CROSS JOIN messages m "
+        f"FROM {source} CROSS JOIN message_refs m "
         f"JOIN conversations cv ON cv.id=m.conversation_id JOIN tasks t ON t.id={H.MESSAGE_TASK_SQL} "
         f"WHERE x.runner_id=?1 AND j.bot_id=x.bot AND {queued} AND {H.unheld_sql()} AND m.id=j.message_id "
         "AND m.sender_id=?2 AND m.kind='notice' "
@@ -814,8 +813,7 @@ def obsolete_notices_sql(c, *, one_job=False):
         "AND (sz.until_at IS NULL OR sz.until_at>?3)) "
         "AND NOT EXISTS (SELECT 1 FROM attempts fa WHERE fa.id=json_extract(m.refs,'$.filed_in') "
         "AND fa.state IN ('leased','running'))) "
-        "OR (CASE WHEN json_valid(m.refs,6) THEN json_extract(m.refs,'$.wake') END='pr_checks_done' "
-        "AND json_extract(m.refs,'$.pr_head') IS NOT NULL "
+        "OR (m.ref_wake='pr_checks_done' AND json_extract(m.refs,'$.pr_head') IS NOT NULL "
         "AND EXISTS (SELECT 1 FROM task_links l WHERE l.task_id=t.id AND l.kind='pr' AND coalesce(l.state,'')<>'closed' "
         "AND coalesce(json_extract(l.detail,'$.head_sha'),'')<>'') "
         "AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.task_id=t.id AND l.kind='pr' "
