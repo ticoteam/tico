@@ -403,8 +403,33 @@ def bots(c):
     return _shared(c, "bots", BOTS, _bots, writer_reads=True)[0]
 
 
-def bot(c: Any, bot_id: str) -> sqlite3.Row | None:
-    return _shared(c, "bots", BOTS, _bots, writer_reads=True)[1].get(bot_id)
+BOT_MISS = object()
+
+
+def bot(c: Any, bot_id: str) -> sqlite3.Row | None | object:
+    """Probe an existing index only. None means the bot is absent, BOT_MISS calls for a primary-key lookup."""
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    key = ("row_clock_val", "bots")
+    if values is not None and key in values:
+        return values[key][1].get(bot_id)
+    cache = getattr(c, "row_cache", None)
+    if cache is None:
+        return BOT_MISS
+    with cache.lock:
+        hit = cache.values.get("bots")
+    if hit is None:
+        return BOT_MISS
+    clock, bots_at_clock = hit
+    try:
+        if clock != _clock(c, "bots"):
+            return BOT_MISS
+    except (sqlite3.OperationalError, TypeError, KeyError):
+        return BOT_MISS
+    if values is not None:
+        values[key] = bots_at_clock
+    return bots_at_clock[1].get(bot_id)
 
 
 def active_rules(c, statement, build):

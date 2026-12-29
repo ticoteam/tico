@@ -89,10 +89,10 @@ def bot(conn: Any, bot_id: Any):
 
     H = _H()
     ident = H.actor_id(bot_id)
-    if getattr(conn, "row_cache", None) is None:
-        return H._one(conn, H.BOT_SQL, (ident,))
     row = row_clock.bot(conn, ident)
-    return dict(row) if row is not None else None
+    if row is row_clock.BOT_MISS:
+        return H._one(conn, H.BOT_SQL, (ident,))
+    return H._row(row)
 
 
 def resolve_bot(conn: Any, ref: Any):

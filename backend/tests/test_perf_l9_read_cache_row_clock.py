@@ -81,10 +81,41 @@ def hot(c):
     )
 
 
+def test_single_bot_seeks_by_id_unless_the_full_index_is_current(company):
+    company.row_cache = row_clock.Cache()
+    lookup = "SELECT * FROM bots WHERE id='ops'"
+
+    def bot_reads():
+        return [s for s in seen if "FROM bots" in s]
+
+    with company.read_transaction() as c, measuring([]) as seen:
+        c.set_trace_callback(recorder(seen))
+        original = H.bot(c, "bot:ops")
+        assert original and H.bot(c, "ops") == original
+        assert bot_reads() == [lookup]
+        assert any("SEARCH bots" in r[3] and "id=?" in r[3] for r in c.execute("EXPLAIN QUERY PLAN " + lookup))
+        assert original in H.bots(c)
+    with company.transaction() as c, measuring([]) as seen:
+        c.set_trace_callback(recorder(seen))
+        c.execute("SAVEPOINT turn")
+        assert H.bot(c, "ops") == original and H.bot(c, "missing") is None
+        assert bot_reads() == []
+        finished = H.now()
+        c.execute("UPDATE bots SET last_turn_at=? WHERE id='ops'", (finished,))
+        assert H.bot(c, "ops") == {**original, "last_turn_at": finished}
+        assert H.bot(c, "bot:ops")["last_turn_at"] == finished
+        assert bot_reads() == [lookup]
+        c.execute("ROLLBACK TO turn")
+        assert H.bot(c, "ops") == original
+        c.execute("RELEASE turn")
+        assert bot_reads() == [lookup]
+
+
 def test_warm_writer_reads_only_counters_across_task_message_and_attempt_writes(company):
     with company.transaction() as c:
         seed(c)
     with company.read_transaction() as reader:
+        H.bots(reader)
         expected = hot(reader)
     with company.transaction() as c, measuring([]) as seen:
         c.set_trace_callback(recorder(seen))
@@ -111,6 +142,7 @@ def test_writer_misses_stay_local_and_rollback_restores_all_clocks(company):
         seed(c)
         c.execute("DELETE FROM registry_metadata WHERE key='people'")
     with company.read_transaction() as reader:
+        H.bots(reader)
         expected = hot(reader)
     with company.transaction() as c, measuring([]) as seen:
         c.set_trace_callback(recorder(seen))
@@ -258,6 +290,7 @@ def test_completed_task_turn_through_mutate(api):
     path = f"attempts/{attempt['id']}/"
     post(api, path + "started", {"thread_id": "outline"}, machine["token"])
     with api.app.state.store.read_transaction() as c:
+        H.bots(c)
         hot(c)
     with traced(api) as seen:
         post(
