@@ -22,6 +22,7 @@ AGENT_QUIET_DAYS from the wake), so a snoozed item comes back to the main list w
 brought back (undid) at the same version (inbox_rank.held).
 """
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -103,15 +104,19 @@ def _mark_quiet(store: Any, auth: Any, who: Any, person: str, quiet: dict[str, s
     now = datetime.now(timezone.utc)
     with store.transaction() as c:
         marks = inbox_marks.marks(c, person)
-        for ref, seen in sorted(quiet.items())[:MARK_MOST]:
-            if _held(marks.get(ref), seen, now):
-                continue
-            if c.execute(
-                "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
-                (person, ref),
-            ).fetchone():
-                continue
-            version = inbox_threads.readable_version(c, auth, who, ref.partition(":")[2])
+        pending = {ref: seen for ref, seen in sorted(quiet.items())[:MARK_MOST] if not _held(marks.get(ref), seen, now)}
+        if not pending:
+            return []
+        passed = c.execute(
+            "SELECT item_ref FROM inbox_item_threads WHERE owner_actor=? "
+            "AND item_ref IN (SELECT value FROM json_each(?)) AND passed_at IS NOT NULL",
+            (person, json.dumps(list(pending))),
+        )
+        for row in passed:
+            pending.pop(row[0], None)
+        versions = inbox_threads.readable_versions(c, auth, who, [ref.partition(":")[2] for ref in pending])
+        for ref, seen in pending.items():
+            version = versions.get(ref.partition(":")[2])
             if version is None or version != seen:
                 continue
             inbox_marks._write(c, person, ref, person, state="done", version=version)  # pyright: ignore[reportPrivateUsage]

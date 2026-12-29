@@ -326,7 +326,7 @@ def needs_items(
     its `snoozed_until`.
 
     One build serves every caller at the same change (backend/needs_share.py): opening the app asks for it from up to
-    eight requests at once. A shared build is the whole list, which a `count_only` caller counts as it counts its own.
+    eight requests at once. Counts share a full build when available, otherwise they build only the waits.
     The requests (access, key, key_drop: `request_items`) are read for each caller and never shared: who may settle
     them follows the credential administrators in the server's settings and the tools' and keys' rows, none of which
     moves the share's change mark, so a kept list would list a request its reader just lost. So is each Help task's
@@ -350,9 +350,10 @@ def needs_items(
         c,
         needs_cache.viewer(who),
         snoozed,
-        lambda: V._needs_items(c, auth, who, False, "keep"),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
+        lambda: V._needs_items(c, auth, who, count_only, "keep"),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         alone=lambda: V._needs_items(c, auth, who, count_only, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         wakes=lambda: inbox_marks.next_end(c, who),
+        count_only=count_only,
     )
     items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage] - views' own _hide_help_links, read through V so a patch of views reaches it
     me = str(who.actor)
@@ -458,8 +459,8 @@ def _prime_earlier(c: Any, asks: list[dict[str, Any]]) -> None:
 
     named = {ref for ask in asks for ref in (ask.get("earlier") or {}).get("source") or ()}
     ids = {ref[len("page:") :].partition("@")[0] for ref in named if ref.startswith("page:")}
-    if len(ids) < 2:
-        return  # one page's own reads cost no more
+    if not ids:
+        return
     F: Any = files
     F.page_rows(c, ids)
     F.deleted_page_refs(c, ids)
@@ -509,7 +510,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
                 "line": it["line"],
                 "missing": it["missing"],
                 "since": it["since"],
-                "task": briefs.get(it["task_id"]),
+                "task": {"pipeline_id": it["pipeline_id"]} if count_only else briefs.get(it["task_id"]),
                 **({"snoozed_until": it["snoozed_until"]} if it.get("snoozed_until") else {}),
             }
         )
@@ -520,14 +521,19 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
         from .files import readable_earlier  # pyright: ignore[reportUnknownVariableType] - files is partly untyped: readable_earlier
 
         # Every ask's task read together: the list costs what one task's view does.
-        task_calls.prime_views(c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor)
+        rows = task_calls.prime_views(
+            c, {item["task_id"] for item in items if item["kind"] == "ask"}, who.actor, slim=True
+        )
+        waiting_on.prime_earlier_pages(c, rows.values())
         wait_lines: dict[int, str] = {}
         unversioned_pages: list[str] = []
         for idx, item in enumerate(items):
             if item["kind"] != "ask":
                 continue
             wait_lines[idx] = str(item.get("line") or "")
-            item["ask"] = task_calls.ask_entry(c, item["task_id"], item["requirement_id"], who.actor)
+            item["ask"] = task_calls.ask_entry(
+                c, item["task_id"], item["requirement_id"], who.actor, row=rows.get(item["task_id"])
+            )
             for ref in (item["ask"] or {}).get("shows") or []:
                 if isinstance(ref, str) and ref.startswith("page:"):
                     fid, _, ver = ref[len("page:") :].partition("@")
@@ -538,7 +544,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
         for idx, item in enumerate(items):
             if item["kind"] != "ask":
                 continue
-            row = E.task(c, item["task_id"])
+            row = rows.get(item["task_id"]) or E.task(c, item["task_id"])
             ask_ver = (
                 waiting_on.ask_version(
                     c,
@@ -867,7 +873,8 @@ def needs_shown(c: Any, auth: Any, who: Any, task_view: Any = None, **how: Any):
     """needs_items as the reader is served them (needs_lines), in needs_items' own order (needs_key): what every route
     and stream of Needs you gives. The Inbox ranks these by the person's rules (backend/inbox_cache.py)."""
     V = _V()
-    return V.needs_lines(c, auth, who, V.needs_items(c, auth, who, task_view, **how))
+    items = V.needs_items(c, auth, who, task_view, **how)
+    return items if how.get("count_only") else V.needs_lines(c, auth, who, items)
 
 
 def needs_still_shown(c: Any, auth: Any, who: Any, items: Any) -> bool:

@@ -174,8 +174,9 @@ def test_a_long_dm_list_pages_on_its_own_and_a_page_reads_each_list_once(acme):
     for peer in ("human:eve", "human:fay", "human:ben"):
         ok(call(api, "POST", "threads/dm", "cara-test", {"members": [peer]}))
     first = sidebar(api, token="cara-test", limit=2)
-    assert len(first["dms"]) == 2
+    assert len(first["dms"]) == 2 and first["next_cursor"]
     second = sidebar(api, token="cara-test", limit=2, cursor=first["next_cursor"])
+    assert first["threads"] == second["threads"] == []
     assert len(second["dms"]) == 1 and second["next_cursor"] is None
     assert {t["id"] for t in first["dms"]}.isdisjoint(t["id"] for t in second["dms"])
     statements = []
@@ -186,7 +187,8 @@ def test_a_long_dm_list_pages_on_its_own_and_a_page_reads_each_list_once(acme):
             threads.sidebar(c, v, limit=2)
         finally:
             c.set_trace_callback(None)
-    assert len([s for s in statements if "ORDER BY rank, activity DESC" in s]) == 2
+    # Only DMs have candidates, so there is no thread page to rank.
+    assert sum("ORDER BY rank, activity DESC" in s for s in statements) == 1
 
 
 def test_a_cursor_from_one_merged_page_still_reads_and_a_bad_one_is_refused(api):
@@ -381,6 +383,7 @@ def test_the_sidebar_tests_only_the_threads_it_can_list_not_every_task_room(api)
         threads.post(c, "human:ben", rooms[0], "A question about this")
         threads.post(c, "human:ben", rooms[1], "@ana a word?")
         plain = threads.create(c, "human:ana", audience="company", title="Launch")["id"]
+        dm = threads.dm(c, "human:ana", ["human:ben"])["id"]
         ana = threads.actor_viewer(c, "human:ana")
         for room in rooms[1:]:
             threads.mark_all_read(c, ana, room)
@@ -395,7 +398,10 @@ def test_the_sidebar_tests_only_the_threads_it_can_list_not_every_task_room(api)
         plans = [[r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql)] for sql in pages]
     listed = {t["id"] for t in body["threads"]}
     assert {rooms[0], rooms[1], done["conversation_id"], plain} <= listed and not listed & set(rooms[2:])
-    assert len(plans) == 2 and not any(room in sql for room in rooms[2:] for sql in pages)
+    assert [t["id"] for t in body["dms"]] == [dm] and dm not in listed
+    assert len(plans) == 2
+    assert {(plain in sql, dm in sql) for sql in pages} == {(True, False), (False, True)}
+    assert not any(room in sql for room in rooms[2:] for sql in pages)
     for plan in plans:
         assert any(step.startswith("SCAN l ") for step in plan), plan
         assert not any(step.split()[:2] == ["SCAN", "r"] for step in plan), plan

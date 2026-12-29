@@ -103,7 +103,14 @@ def _filter_snoozed(rows: Items, snoozed: str) -> Items:
 
 
 def items(
-    c: Any, viewer: str, snoozed: str, build: Callable[[], Items], alone: Callable[[], Items], wakes: Any = None
+    c: Any,
+    viewer: str,
+    snoozed: str,
+    build: Callable[[], Items],
+    alone: Callable[[], Items],
+    wakes: Any = None,
+    *,
+    count_only: bool = False,
 ) -> Items:
     """`build()`'s list for this viewer at the caller's change mark: kept, being built by another caller, or built here
     and kept; a copy of the caller's own each time. `alone()` when the list is not shared: the caller's own build.
@@ -131,6 +138,9 @@ def items(
     with _lock:
         for old in [k for k, (began, _) in _held.items() if now - began >= TTL]:
             del _held[old]
+        # A count can use a full list (including one already underway). A slim list can only serve other counts.
+        if count_only and key not in _held and key not in _building:
+            key = (*key, "count")
         kept = _held.get(key)
         found = None
         if kept is not None:
