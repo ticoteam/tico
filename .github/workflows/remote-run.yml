@@ -91,13 +91,14 @@ jobs:
           persist-credentials: false
       - uses: ./validation-control/.github/actions/sqlite
       - run: rm -rf validation-control
-      # Every setup compiles the UI's TypeScript (scripts/ci_install.sh).
+      # Every setup compiles the UI's TypeScript (scripts/ci_install.sh). This job saves no cache: it runs any command, on
+      # main, whose caches every other workflow restores.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.24.0'
-          cache: npm
+          package-manager-cache: false
       - if: inputs.setup == 'browser' || inputs.setup == 'all'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}

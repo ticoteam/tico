@@ -1,5 +1,6 @@
 """scripts/remote.py sends a command to a RunsOn VM, which runs it from its own checkout of the repository."""
 
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -514,6 +515,67 @@ def test_a_builder_run_tico_refuses_exits_3_before_anything_is_dispatched(monkey
     assert exit.value.code == remote.REFUSED
     assert 'Tico refused the run (HTTP 403)' in capsys.readouterr().err
     assert not [argv for argv in calls if argv[:3] == ['gh', 'workflow', 'run'] or argv[:2] == ['gh', 'api']]
+
+
+def builder_turn(monkeypatch, starts):
+    """A Tico bot's turn whose permit is granted; `starts` answers the ask to start the run (a body, or an error)."""
+    monkeypatch.setenv('HUB_API_URL', 'http://hub')
+    monkeypatch.setenv('HUB_TOKEN', 'turn-token')
+    monkeypatch.setenv('HUB_TASK_ID', 't1')
+    asked = []
+
+    def urlopen(request, timeout):
+        if request.full_url.endswith('/ci/permits'):
+            return _Answer(b'{"allowed": true}')
+        asked.append((request.full_url, json.loads(request.data)))
+        if isinstance(starts, bytes):
+            return _Answer(starts)
+        raise starts
+
+    monkeypatch.setattr(remote.urllib.request, 'urlopen', urlopen)
+    return asked
+
+
+def refusal(status, code):
+    body = json.dumps({'error': {'code': code, 'detail': 'why'}}).encode()
+    return remote.urllib.error.HTTPError('http://hub', status, 'x', {}, io.BytesIO(body))
+
+
+def test_tico_starts_a_builders_run_so_its_gh_never_does(monkeypatch, tmp_path):
+    sent = stub_remote(monkeypatch, tmp_path, dispatch=1, artifact='0', conclusion='success')
+    asked = builder_turn(monkeypatch, b'{"started": true}')
+    monkeypatch.setattr(remote, 'find_run', lambda run_id, deadline: {'databaseId': 99, 'url': 'https://x/99'})
+    assert remote.main(COMMAND) == 0
+    ((url, body),) = asked
+    assert url == 'http://hub/api/v2/ci/runs'
+    assert body['ref'] == SHA and set(body) == {'remote_id', 'ref', 'command', 'setup'}
+    assert not sent
+
+
+@pytest.mark.parametrize('answer', [refusal(404, 'x'), refusal(405, 'x'), refusal(409, 'ci_start_unavailable')])
+def test_a_tico_that_cannot_start_runs_leaves_it_to_gh(monkeypatch, tmp_path, answer):
+    sent = stub_remote(monkeypatch, tmp_path, artifact='0', conclusion='success')
+    builder_turn(monkeypatch, answer)
+    assert remote.main(COMMAND) == 0
+    assert sent['ref'] == SHA
+
+
+@pytest.mark.parametrize(
+    'answer, code',
+    [
+        (refusal(409, 'ci_permit'), remote.EX_NOT_DISPATCHED),
+        (refusal(502, 'ci_start_failed'), remote.EX_NOT_DISPATCHED),
+        (refusal(504, 'edge_timeout'), remote.EX_NO_RESULT),  # the run may have started
+        (TimeoutError(), remote.EX_NO_RESULT),
+    ],
+)
+def test_a_start_that_fails_is_never_retried_with_gh(monkeypatch, tmp_path, answer, code):
+    sent = stub_remote(monkeypatch, tmp_path)
+    builder_turn(monkeypatch, answer)
+    with pytest.raises(SystemExit) as exit:
+        remote.main(COMMAND)
+    assert exit.value.code == code
+    assert not sent
 
 
 def test_a_default_above_8_vcpus_from_the_environment_is_refused_too(monkeypatch):

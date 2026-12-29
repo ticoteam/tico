@@ -6,8 +6,8 @@
 It runs the pushed commit (HEAD by default), never this checkout's uncommitted files, waits for the result, prints the
 command's last lines and keeps the whole log under .remote-runs/. Every setup installs the root npm packages, and a
 command that names web/ (`cd web`, `web/...`, `--prefix web`) gets web/'s packages first (web_ready). The exit code is
-the command's own. `gh` must be signed in with permission to dispatch workflows on the repository. scripts/heavy.sh
-calls it when TICO_HEAVY_REMOTE=1. At most TICO_REMOTE_MAX (8 by default; 0 means no cap) of the repository's remote
+the command's own. `gh` must be signed in. A person's needs permission to dispatch workflows on the repository; a
+builder's does not, since Tico starts its run. scripts/heavy.sh calls it when TICO_HEAVY_REMOTE=1. At most TICO_REMOTE_MAX (8 by default; 0 means no cap) of the repository's remote
 runs go at once: a run past that waits up to 20 minutes for a slot, then exits without dispatching. A run
 on 4 CPUs is free on GitHub's runner; one on 8 is billed by the minute, and Tico's CI permit (below) is what limits that
 spend. A 4-CPU run that GitHub has not started after two minutes moves to an 8-CPU machine of Tico's CI pool, while the
@@ -16,7 +16,8 @@ dispatched but ended without the command's result).
 
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
 (backend/ci_runs.py): when its ticket has used its build-time minutes, or today's CI share is used up, the run is not
-dispatched, one line says why, and the exit code is 3. A run that Tico cannot be asked about is refused too.
+dispatched, one line says why, and the exit code is 3. A run that Tico cannot be asked about is refused too. Tico then
+starts the permitted run itself; where it cannot (an older server, or no GitHub App on this repository), `gh` does.
 """
 
 import argparse
@@ -307,36 +308,53 @@ def wait_for_capacity(cap):
         _sleep(min(random.uniform(30, 60), WAIT_LIMIT - waited))
 
 
-def permit(run_id, cpus, minutes, environ=os.environ):
-    """Tico's answer for a builder's run: None to go ahead, or the one line that refuses it. A run with no hub credential
-    (one a person starts from a terminal) needs no permit. A builder whose Tico cannot be asked is refused, so its
-    minutes are never spent unrecorded. A persistent harness's `tico-file:<path>` token is read from that file, as
-    clients/tico.py does; the run id is the write's Idempotency-Key, so a retried ask is the same permit."""
-    url, token, task = (environ.get(name, '').strip() for name in ('HUB_API_URL', 'HUB_TOKEN', 'HUB_TASK_ID'))
-    if not (url and token and task):
-        return None
+def ask_tico(path, body, key, environ):
+    """One keyed write to Tico as the running turn: its JSON answer. A persistent harness's `tico-file:<path>` token is
+    read from that file, as clients/tico.py does; LookupError when that turn is over."""
+    token = environ['HUB_TOKEN'].strip()
     if token.startswith('tico-file:'):
         try:
             token = Path(token[len('tico-file:') :]).read_text().strip()
         except OSError:
             token = ''
         if not token:
-            return 'no active Tico turn to ask for the CI cap; not starting the run'
-    body = json.dumps({'task_id': task, 'remote_id': run_id, 'cpus': int(cpus), 'minutes': int(minutes)}).encode()
+            raise LookupError('no active Tico turn')
     request = urllib.request.Request(
-        url.rstrip('/') + '/api/v2/ci/permits',
-        data=body,
+        environ['HUB_API_URL'].strip().rstrip('/') + path,
+        data=json.dumps(body).encode(),
         method='POST',
         headers={
             'Authorization': 'Bearer ' + token,
             'Content-Type': 'application/json',
-            'Idempotency-Key': run_id,
+            'Idempotency-Key': key,
             'User-Agent': USER_AGENT,
         },
     )
+    with urllib.request.urlopen(request, timeout=PERMIT_TIMEOUT) as response:
+        return json.loads(response.read() or b'{}')
+
+
+def builder(environ):
+    """Whether a Tico bot's turn started this run. One a person starts from a terminal has no hub credential."""
+    return all(environ.get(name, '').strip() for name in ('HUB_API_URL', 'HUB_TOKEN', 'HUB_TASK_ID'))
+
+
+def permit(run_id, cpus, minutes, environ=os.environ):
+    """Tico's answer for a builder's run: None to go ahead, or the one line that refuses it. A person's run needs no
+    permit. A builder whose Tico cannot be asked is refused, so its minutes are never spent unrecorded. The run id is the
+    write's Idempotency-Key, so a retried ask is the same permit."""
+    if not builder(environ):
+        return None
+    body = {
+        'task_id': environ['HUB_TASK_ID'].strip(),
+        'remote_id': run_id,
+        'cpus': int(cpus),
+        'minutes': int(minutes),
+    }
     try:
-        with urllib.request.urlopen(request, timeout=PERMIT_TIMEOUT) as response:
-            answer = json.loads(response.read() or b'{}')
+        answer = ask_tico('/api/v2/ci/permits', body, run_id, environ)
+    except LookupError as error:
+        return f'{error} to ask for the CI cap; not starting the run'
     except urllib.error.HTTPError as error:
         return f'Tico refused the run (HTTP {error.code}); not starting it'
     except (urllib.error.URLError, OSError, ValueError) as error:
@@ -344,6 +362,41 @@ def permit(run_id, cpus, minutes, environ=os.environ):
     if answer.get('allowed') is True:
         return None
     return ' '.join(str(answer.get('message') or 'Remote run refused').split())
+
+
+def start(run_id, ref, line, setup, environ=os.environ):
+    """Whether Tico started a builder's permitted run. False leaves it to `gh`: a person's run, or a Tico that cannot
+    start it. Any other refusal exits. When no answer came back the run may have started, so that is EX_NO_RESULT."""
+    if not builder(environ):
+        return False
+    body = {'remote_id': run_id, 'ref': ref, 'command': line, 'setup': setup}
+    try:
+        ask_tico('/api/v2/ci/runs', body, f'{run_id}-start', environ)
+    except urllib.error.HTTPError as error:
+        try:
+            problem = json.loads(error.read())['error']
+            code, detail = problem['code'], problem['detail']
+        except (OSError, ValueError, KeyError, TypeError):
+            code = detail = ''
+        if error.code in (404, 405) or code == 'ci_start_unavailable':  # an older Tico has no such route
+            return False
+        known = error.code < 500 or code == 'ci_start_failed'
+        fail(
+            EX_NOT_DISPATCHED if known else EX_NO_RESULT,
+            f'Tico did not start the run (HTTP {error.code}){": " + detail if detail else ""}',
+        )
+    except LookupError as error:
+        fail(EX_NOT_DISPATCHED, f'{error} to start the run')
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        fail(EX_NO_RESULT, f'no answer from Tico about starting run {run_id} ({type(error).__name__})')
+    return True
+
+
+def dispatch(run_id, ref, line, setup, cpus, minutes):
+    """Start the run with `gh`. The workflow comes from main, so a branch can't change what a remote run may do."""
+    inputs = {'id': run_id, 'ref': ref, 'command': line, 'setup': setup, 'cpus': cpus, 'minutes': minutes}
+    fields = [word for name, value in inputs.items() for word in ('-f', f'{name}={value}')]
+    gh('workflow', 'run', WORKFLOW, '--ref', 'main', *fields, failure=EX_NOT_DISPATCHED)
 
 
 def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None):
@@ -372,27 +425,9 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_p
         print(f'remote: {refusal}', file=sys.stderr, flush=True)
         raise SystemExit(REFUSED)
     wait_for_capacity(cap)
-    # The workflow comes from main, so a branch can't change what a remote run is allowed to do.
-    gh(
-        'workflow',
-        'run',
-        WORKFLOW,
-        '--ref',
-        'main',
-        '-f',
-        f'id={run_id}',
-        '-f',
-        f'ref={ref}',
-        '-f',
-        f'command={web_ready(shlex.join(command))}',
-        '-f',
-        f'setup={setup}',
-        '-f',
-        f'cpus={cpus}',
-        '-f',
-        f'minutes={minutes}',
-        failure=EX_NOT_DISPATCHED,
-    )
+    line = web_ready(shlex.join(command))
+    if not start(run_id, ref, line, setup):
+        dispatch(run_id, ref, line, setup, cpus, minutes)
     found = find_run(run_id, _monotonic() + 120)
     print(f'remote: {found["url"]}', file=sys.stderr, flush=True)
     conclusion = wait(found, overflow=cpus == '4')
