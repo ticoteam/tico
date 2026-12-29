@@ -6930,8 +6930,9 @@ async fn a_runner_that_dies_before_it_pushed_a_turns_commits_pushes_them_when_it
         DIES_OWING.with(|dies| dies.set(true));
         let (_completions, _seen, dir) = main_lane_memory_turn().await;
         let remote = dir.join("remote.git");
-        let commits = || repo_git(&remote, &["rev-list", "--count", "main"]);
-        assert_eq!(commits(), "1", "it died before the push");
+        let head = |at: &Path| repo_git(at, &["rev-parse", "main"]);
+        let (before, made) = (head(&remote), head(&dir.join("projects/bot-ops")));
+        assert_ne!(before, made, "it died before the push");
         let (url, _seen, server) = recording_server().await;
         let projects = dir.join("projects");
         let config = json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": projects});
@@ -6943,7 +6944,8 @@ async fn a_runner_that_dies_before_it_pushed_a_turns_commits_pushes_them_when_it
         }
         assert_eq!(runner.state.owing().unwrap().len(), 1);
         runner.pay_owed().await;
-        assert_eq!(commits(), if later { "1" } else { "2" }, "later: {later}");
+        let expected = if later { before } else { made };
+        assert_eq!(head(&remote), expected, "later: {later}");
         assert!(runner.state.owing().unwrap().is_empty());
         server.abort();
         std::fs::remove_dir_all(dir).unwrap();
@@ -6998,7 +7000,7 @@ async fn a_hub_restart_before_a_turn_starts_does_not_move_it_to_its_fallback() {
     }
 }
 
-/// Recovery sends a saved result and nothing more, so the turn itself has to outwait a hub that restarts as it ends.
+/// Recovery pushes only on a later pass, so the turn itself outwaits a hub that restarts as it ends.
 #[tokio::test]
 async fn a_turn_that_ends_while_the_hub_restarts_still_pushes_its_commits() {
     hub_away("/complete", 4);
@@ -7911,7 +7913,8 @@ else:
             .unwrap();
     }
     let attempt = room_attempt("a-active", claim);
-    let work = runner.clone().execute(attempt);
+    // On the heap, as the runner spawns it: a whole turn's future overflows a debug test thread's stack.
+    let work = Box::pin(runner.clone().execute(attempt));
     let drain = async {
         // The second inputs call is held by the fake server after drive consumed the init and partial output.
         // Only the outer guard can cap this await; drive's own loop cannot run its deadline check.
