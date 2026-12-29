@@ -568,7 +568,8 @@ async fn confirm_open(
     }
 }
 
-async fn next_data(
+/// The next message that is not a Ping or a Pong, which the socket answers on its own but still hands over.
+pub(crate) async fn next_data(
     ws: &mut (impl Stream<Item = Result<Message, WsError>> + Unpin),
 ) -> Option<Message> {
     while let Some(Ok(message)) = ws.next().await {

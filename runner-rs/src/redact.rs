@@ -10,6 +10,7 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, Input, MatchKind};
@@ -148,6 +149,35 @@ fn worth(value: &str) -> bool {
     value.chars().collect::<BTreeSet<_>>().len() >= 3
 }
 
+/// How many of one value's lines are hidden by themselves: a private key has about fifty.
+const LINES_KEPT: usize = 200;
+
+/// The lines of a private key or another encoded value, each hidden by itself too: a program can print them indented,
+/// numbered or one at a time. The breaks may be written `\n`, as in a variable or a JSON key file. Only a line that
+/// looks encoded counts: a file credential has ordinary lines too, which a repository may hold rightly.
+fn encoded_lines(value: &str) -> Vec<String> {
+    let encoded = |line: &str| {
+        line.len() >= 16
+            && line
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=-_".contains(&b))
+            && line.bytes().any(|b| b.is_ascii_digit())
+            && line.bytes().any(|b| b.is_ascii_uppercase())
+            && line.bytes().any(|b| b.is_ascii_lowercase())
+    };
+    let value = value.replace("\\n", "\n").replace("\\r", "");
+    if !value.contains('\n') {
+        return vec![];
+    }
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|l| encoded(l))
+        .take(LINES_KEPT)
+        .map(String::from)
+        .collect()
+}
+
 fn values(secrets: &[String]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for value in secrets {
@@ -156,6 +186,7 @@ fn values(secrets: &[String]) -> BTreeSet<String> {
             continue;
         }
         found.insert(value.to_string());
+        found.extend(encoded_lines(value));
         if let Some((_, tail)) = value.split_once(':') {
             if !value.contains('\n') && worth(tail) {
                 found.insert(tail.to_string());
@@ -196,6 +227,12 @@ fn login_values(secrets: &[String]) -> BTreeSet<String> {
         }
     }
     found
+}
+
+/// How many matchers this thread has built.
+#[cfg(test)]
+pub(crate) fn builds() -> usize {
+    BUILDS.with(std::cell::Cell::get)
 }
 
 fn build(secrets: &[String]) -> Built {
@@ -301,6 +338,18 @@ impl Needles {
         out
     }
 
+    /// The first place in `starts` where `data` runs out part way through a form: more text could complete it.
+    fn open(&self, data: &[u8], starts: std::ops::Range<usize>) -> Option<usize> {
+        // A form that ends past `data` begins within its last `longest() - 1` bytes.
+        let first = (data.len() + 1).saturating_sub(self.longest());
+        (starts.start.max(first)..starts.end).find(|&at| {
+            let rest = &data[at..];
+            self.whole
+                .iter()
+                .any(|f| f.len() > rest.len() && f.starts_with(rest))
+        })
+    }
+
     /// The longest form's length.
     fn longest(&self) -> usize {
         self.whole.first().map_or(0, Vec::len)
@@ -330,6 +379,32 @@ pub struct Redactor {
     /// Authenticator codes the browser typed: too short to mask inside other text, so only a whole run of digits
     /// equal to one is; the newest few are kept.
     codes: RwLock<Vec<String>>,
+    /// How many times it was given something new to hide (`Merged`).
+    learned: AtomicU64,
+}
+
+/// `Redactor::merged` kept between texts: a process's stderr is masked a line at a time, and a build for each line is
+/// milliseconds of one core.
+#[derive(Default)]
+pub struct Merged(Option<(Vec<u64>, Redactor)>);
+
+impl Merged {
+    /// Every value of `all` in one redactor, built again only once one was added to `all` or learned something new.
+    /// `all` only ever grows.
+    pub fn of(&mut self, all: &[&Redactor]) -> &Redactor {
+        // Read before the values are: one learned in between is built in at the next text at the latest.
+        let learned: Vec<u64> = all
+            .iter()
+            .map(|r| r.learned.load(Ordering::SeqCst))
+            .collect();
+        if self.0.as_ref().is_some_and(|(had, _)| *had != learned) {
+            self.0 = None;
+        }
+        &self
+            .0
+            .get_or_insert_with(|| (learned, Redactor::merged(all)))
+            .1
+    }
 }
 
 /// `data` with every whole run of digits that equals one of `codes` masked, or None when there is none.
@@ -501,6 +576,7 @@ impl Redactor {
         Redactor {
             inner: RwLock::new(build(secrets)),
             codes: RwLock::new(vec![]),
+            learned: AtomicU64::new(0),
         }
     }
 
@@ -515,8 +591,8 @@ impl Redactor {
     fn hide(&self, chosen: BTreeSet<String>) {
         let mut inner = self.inner.write().unwrap();
         for value in chosen {
-            if !inner.values.contains(&value) {
-                inner.fresh.insert(value);
+            if !inner.values.contains(&value) && inner.fresh.insert(value) {
+                self.learned.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -547,6 +623,9 @@ impl Redactor {
             .map(|c| c.trim())
             .filter(|c| c.len() >= 6 && c.bytes().all(|b| b.is_ascii_digit()))
         {
+            if !kept.iter().any(|k| k == c) {
+                self.learned.fetch_add(1, Ordering::SeqCst);
+            }
             kept.retain(|k| k != c);
             kept.push(c.to_string());
         }
@@ -596,6 +675,7 @@ impl Redactor {
         Redactor {
             inner: RwLock::new(build_values(values)),
             codes: RwLock::new(codes),
+            learned: AtomicU64::new(0),
         }
     }
 
@@ -612,6 +692,32 @@ impl Redactor {
         } else {
             Cow::Borrowed(text)
         }
+    }
+
+    /// How much of `data`, which stops part way through what is being said, can be masked as it stands: what comes next
+    /// changes nothing in it. The rest, usually nothing, is a secret's start or a number that may yet be a code. In
+    /// UTF-8 text it begins on a character.
+    pub fn settled(&self, data: &[u8]) -> usize {
+        let inner = self.built();
+        let (mut from, mut at) = (0, data.len());
+        while let Some(m) = &inner.matcher {
+            let hit = m.find(data, from);
+            // Not inside a secret found whole; at its first byte, a longer one may still be coming.
+            let starts = from..hit.as_ref().map_or(data.len(), |h| h.start + 1);
+            if let Some(open) = m.open(data, starts) {
+                at = open;
+                break;
+            }
+            let Some(hit) = hit else { break };
+            from = hit.end;
+        }
+        if !self.codes.read().unwrap().is_empty() && data.get(at).is_none_or(|b| b.is_ascii_digit())
+        {
+            // A code is a whole run of digits, so a run is never split.
+            let digits = data[from..at].iter().rev();
+            at -= digits.take_while(|b| b.is_ascii_digit()).count();
+        }
+        at
     }
 
     /// Bytes scrubbed as they are: bytes that are not UTF-8 are kept, not replaced (Python's surrogateescape).
@@ -1048,7 +1154,12 @@ fn mask_in_place(v: &mut Value, m: &Masks) {
 /// `text` with `secrets`, every running turn's secrets and anything shaped like a credential masked
 /// (redact.py scrub_credentials). Always on the whole text: a token cut in half no longer looks like one.
 pub fn scrub_credentials(text: &str, secrets: &[String]) -> String {
-    let mut out = scrub_log(&Redactor::new(secrets).scrub_text(text));
+    scrub_credentials_with(text, &[&Redactor::new(secrets)])
+}
+
+/// `scrub_credentials`, for secrets that `known` maskers hold already.
+pub fn scrub_credentials_with(text: &str, known: &[&Redactor]) -> String {
+    let mut out = scrub_every(text, known);
     for (pattern, replacement) in credential_shapes() {
         out = pattern.replace_all(&out, *replacement).into_owned();
     }
@@ -1181,6 +1292,9 @@ fn active() -> &'static Mutex<Vec<(String, Arc<Redactor>)>> {
 }
 
 pub fn register(aid: &str, r: Arc<Redactor>) {
+    // Listed before the standing values are read: a login typed in between is either standing already or added to this
+    // turn by `hide_everywhere`, never missed by both.
+    active().lock().unwrap().push((aid.to_string(), r.clone()));
     // A turn that starts just after the browser typed a login hides it too: the page it reads may still show it.
     let (logins, codes) = standing_values();
     if !logins.is_empty() {
@@ -1189,51 +1303,10 @@ pub fn register(aid: &str, r: Arc<Redactor>) {
     if !codes.is_empty() {
         r.add_codes(&codes);
     }
-    active().lock().unwrap().push((aid.to_string(), r));
 }
 
 pub fn release(aid: &str) {
     active().lock().unwrap().retain(|(a, _)| a != aid);
-}
-
-/// Login values for a running turn's redactor: a login the browser fills with mid-turn is hidden from that turn's
-/// output like a secret it was handed at the start (any of at least `LOGIN_MIN_LENGTH` characters).
-pub fn add_to(aid: &str, secrets: &[String]) {
-    let found = active()
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(a, _)| a == aid)
-        .map(|(_, r)| r.clone());
-    match found {
-        Some(r) => r.add_login(secrets),
-        None => {
-            let r = Redactor::new(&[]);
-            r.add_login(secrets);
-            if !r.is_empty() {
-                active()
-                    .lock()
-                    .unwrap()
-                    .push((aid.to_string(), Arc::new(r)));
-            }
-        }
-    }
-}
-
-/// Authenticator codes for a running turn's redactor, as `add_to` does for login values.
-pub fn add_codes_to(aid: &str, codes: &[String]) {
-    let found = active()
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(a, _)| a == aid)
-        .map(|(_, r)| r.clone());
-    let r = found.unwrap_or_else(|| {
-        let r = Arc::new(Redactor::new(&[]));
-        active().lock().unwrap().push((aid.to_string(), r.clone()));
-        r
-    });
-    r.add_codes(codes);
 }
 
 /// How long a login value the browser typed is still masked in turns that start after it (a code goes sooner).
@@ -1277,32 +1350,50 @@ pub fn hide_everywhere(value: &str, code: bool) {
         list.drain(..extra);
     }
     let one = [value.to_string()];
-    let live: Vec<String> = active()
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(a, _)| a.clone())
-        .collect();
-    for aid in live {
+    for r in running() {
         if code {
-            add_codes_to(&aid, &one);
+            r.add_codes(&one);
         } else {
-            add_to(&aid, &one);
+            r.add_login(&one);
         }
     }
 }
 
-/// A log line with every running turn's secrets taken out.
-pub fn scrub_log(line: &str) -> String {
-    let list: Vec<Arc<Redactor>> = active()
+/// Every running turn's redactor.
+fn running() -> Vec<Arc<Redactor>> {
+    active()
         .lock()
         .map(|l| l.iter().map(|(_, r)| r.clone()).collect())
-        .unwrap_or_default();
-    let mut out = line.to_string();
-    for r in list {
-        out = r.scrub_text(&out).into_owned();
+        .unwrap_or_default()
+}
+
+/// A log line with every running turn's secrets taken out.
+pub fn scrub_log(line: &str) -> String {
+    scrub_every(line, &[])
+}
+
+/// `line` with what `known` maskers and every running turn's hide taken out.
+fn scrub_every(line: &str, known: &[&Redactor]) -> String {
+    let turns = running();
+    let mut hits: Vec<(&Redactor, String)> = known
+        .iter()
+        .copied()
+        .chain(turns.iter().map(|r| &**r))
+        .filter_map(|r| match r.scrub_text(line) {
+            Cow::Owned(masked) => Some((r, masked)),
+            Cow::Borrowed(_) => None,
+        })
+        .collect();
+    let Some((_, first)) = hits.first() else {
+        return line.to_string();
+    };
+    // Maskers that mask it alike leave nothing of each other's. Otherwise one's value may begin another's: all their
+    // values are matched at once (`Redactor::merged`).
+    if hits.iter().all(|(_, masked)| masked == first) {
+        return hits.swap_remove(0).1;
     }
-    out
+    let all: Vec<&Redactor> = hits.iter().map(|(r, _)| *r).collect();
+    Redactor::merged(&all).scrub_text(line).into_owned()
 }
 
 #[cfg(test)]
@@ -1903,9 +1994,78 @@ mod tests {
             "287082 ••••",
             "the oldest code goes first"
         );
-        add_codes_to("a-code-turn", &["135790".into()]);
+        let turn = Arc::new(Redactor::new(&[]));
+        register("a-code-turn", turn.clone());
+        turn.add_codes(&["135790".into()]);
         assert_eq!(scrub_log("code 135790"), "code ••••");
         release("a-code-turn");
+    }
+
+    #[test]
+    fn text_that_stops_part_way_is_settled_up_to_where_a_secret_may_have_begun() {
+        let r = Redactor::new(&[
+            "granted-value".into(),
+            "granted-value-and-more".into(),
+            "value-tail-é-end".into(),
+            "tail-and-tail".into(),
+        ]);
+        let settled = |text: &str| text[..r.settled(text.as_bytes())].to_string();
+        for whole in ["", "The plan is ready.", "a granted sea", "granted-valve"] {
+            assert_eq!(settled(whole), whole);
+        }
+        assert_eq!(settled("a long g"), "a long ");
+        assert_eq!(settled("key granted-val"), "key ");
+        // Whole, yet the start of a longer one.
+        assert_eq!(settled("key granted-value"), "key ");
+        assert_eq!(settled("key granted-value now"), "key granted-value now");
+        // Its end begins another, which is no start of one: the first is taken whole.
+        assert_eq!(settled("granted-value-tail-é"), "granted-value-tail-é");
+        assert_eq!(settled("a tail-and-tail"), "a tail-and-tail");
+        assert_eq!(settled("a value-tail-é"), "a ");
+        // The forms a value is written in count too.
+        assert_eq!(settled("a value-tail-%C3"), "a ");
+
+        assert_eq!(settled("code 28"), "code 28", "no code is known");
+        r.add_codes(&["287082".into()]);
+        assert_eq!(settled("code 28"), "code ");
+        assert_eq!(settled("code 287082"), "code ");
+        assert_eq!(settled("code 287082."), "code 287082.");
+    }
+
+    #[test]
+    fn a_keys_lines_are_masked_one_by_one_and_a_files_ordinary_lines_are_not() {
+        let lines = [
+            "MIIEsyntheticKeyLine0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH",
+            "Zm9v/synthetic+Line2/0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+            "shortLastLine0123456789==",
+        ];
+        let body = lines.join("\n");
+        let key = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        let file = serde_json::to_string_pretty(&serde_json::json!({
+            "type": "service_account",
+            "token_uri": "https://oauth2.example.com/token",
+            "private_key": key,
+        }))
+        .unwrap();
+        // As a variable holds it, with its breaks written out, and inside a JSON key file.
+        for value in [key.clone(), key.replace('\n', "\\n"), file.clone()] {
+            let r = Redactor::new(&[value]);
+            let shown = [
+                r.scrub_text(&key.replace('\n', "\n    ")).into_owned(),
+                r.scrub_text(&key.replace('\n', "\r\n")).into_owned(),
+                lines.map(|l| r.scrub_text(l).into_owned()).join("\n"),
+            ];
+            for text in shown {
+                assert!(!lines.iter().any(|l| text.contains(&l[..12])), "{text}");
+            }
+            let ordinary = "\"type\": \"service_account\", \"token_uri\": \"https://oauth2.example.com/token\"";
+            assert_eq!(r.scrub_text(ordinary), ordinary);
+        }
+        let plain = Redactor::new(&["first line of prose\nproduction-us-east-1\n".into()]);
+        assert_eq!(
+            plain.scrub_text("production-us-east-1"),
+            "production-us-east-1"
+        );
     }
 
     #[test]
@@ -1941,5 +2101,53 @@ mod tests {
         release("a-browser-turn");
         release("a-later-browser-turn");
         standing().lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_value_of_one_turn_that_begins_anothers_leaves_none_of_it_in_a_log_line() {
+        let short = "log-turns-shared-start";
+        let long = format!("{short}-and-a-private-rest");
+        register(
+            "a-short-value-turn",
+            Arc::new(Redactor::new(&[short.into()])),
+        );
+        register(
+            "a-long-value-turn",
+            Arc::new(Redactor::new(&[long.clone()])),
+        );
+        let line = scrub_log(&format!("push with {long} and {short} failed"));
+        release("a-short-value-turn");
+        release("a-long-value-turn");
+        assert_eq!(line, "push with •••• and •••• failed");
+    }
+
+    #[test]
+    fn a_callers_own_secret_that_begins_a_running_turns_leaves_none_of_it() {
+        let own = "own-token-shared-start";
+        let long = format!("{own}-and-a-private-rest");
+        register(
+            "a-turn-behind-an-own-token",
+            Arc::new(Redactor::new(&[long.clone()])),
+        );
+        let said = format!("push with {long} and {own} failed");
+        let shown = [
+            scrub_credentials(&said, &[own.to_string()]),
+            crate::run_diagnostics::safe(&said, &Redactor::new(&[own.to_string()])),
+        ];
+        release("a-turn-behind-an-own-token");
+        assert_eq!(shown, ["push with •••• and •••• failed"; 2]);
+    }
+
+    #[test]
+    fn a_value_hidden_everywhere_reaches_every_redactor_a_turn_registered() {
+        let first = Arc::new(Redactor::new(&["a-first-redactor-secret".into()]));
+        let second = Arc::new(Redactor::new(&["a-second-redactor-secret".into()]));
+        register("a-turn-registered-twice", first.clone());
+        register("a-turn-registered-twice", second.clone());
+        hide_everywhere("a-login-typed-mid-turn", false);
+        release("a-turn-registered-twice");
+        for r in [first, second] {
+            assert_eq!(r.scrub_text("a-login-typed-mid-turn"), MASK);
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! Which provider thread a turn continues and the words that go into it: the session key, its clear epoch, the
-//! reply's parent message, a follow-up's text and the reply's scrub of local file links.
+//! reply's parent message, a follow-up's text, the reply's cut to what the hub takes and its scrub of local file links.
 
 use regex::Regex;
 use serde_json::Value;
@@ -116,6 +116,22 @@ pub fn clear_epoch(attempt: &Value, key: &str) -> Option<(String, i64)> {
     };
     let epoch = attempt.get("session_epoch").and_then(Value::as_i64)?;
     (!conversation_id.is_empty()).then_some((conversation_id, epoch))
+}
+
+/// The longest reply the hub takes, in characters (backend/models.py Completion.text).
+pub const REPLY_CHARS: usize = 200_000;
+pub const REPLY_CUT: &str =
+    "\n\n(This reply was too long to post whole. The rest is in the run's own log.)";
+
+/// `reply` as the hub takes it: a longer one is refused whole, and the job is then never answered.
+pub fn postable(reply: &str) -> std::borrow::Cow<'_, str> {
+    if reply.chars().nth(REPLY_CHARS).is_none() {
+        return reply.into();
+    }
+    let keep = REPLY_CHARS - REPLY_CUT.chars().count();
+    let mut cut: String = reply.chars().take(keep).collect();
+    cut.push_str(REPLY_CUT);
+    cut.into()
 }
 
 /// The message a reply goes under when the message it answers sits in a sub-thread: that sub-thread's parent message,

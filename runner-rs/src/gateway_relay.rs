@@ -623,6 +623,26 @@ pub(crate) async fn write_piece(socket: &mut TcpStream, bytes: &[u8]) -> std::io
         .map_err(|_| timed_out())?
 }
 
+/// An answer's body passed to `socket` as it comes; Err when either side ends it early. An answer handed on without its
+/// length ends where the connection closes, so a cut one is reset instead: closed cleanly, the caller would take what it
+/// got (half a reply, half an export) as the whole.
+pub(crate) async fn pass_on(
+    socket: &mut TcpStream,
+    response: &mut reqwest::Response,
+) -> std::io::Result<()> {
+    let passed = async {
+        while let Some(bytes) = response.chunk().await.map_err(std::io::Error::other)? {
+            write_piece(socket, &bytes).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    }
+    .await;
+    if passed.is_err() {
+        let _ = socket.set_zero_linger();
+    }
+    passed
+}
+
 pub(crate) enum Head {
     /// The head ends at this index of the buffer (its blank line follows).
     Ends(usize),
@@ -813,9 +833,7 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     }
     head.push_str("Connection: close\r\n\r\n");
     write(&mut socket, head.as_bytes()).await?;
-    while let Ok(Some(bytes)) = response.chunk().await {
-        write_piece(&mut socket, &bytes).await?;
-    }
+    pass_on(&mut socket, &mut response).await?;
     socket.shutdown().await
 }
 
@@ -1100,6 +1118,24 @@ mod tests {
             lower.contains("x-tico-bot: gb_0123456789abcdef") && !lower.contains("gb_forged"),
             "{request}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_model_answer_cut_short_is_an_error_to_the_harness_not_a_short_answer() {
+        let cut = SSE.strip_suffix(b"0\r\n\r\n").unwrap();
+        let (url, _) = upstream(cut.to_vec()).await;
+        let relay = start(&url, KEY.into(), None).await.unwrap();
+        let address = relay.url.trim_start_matches("http://");
+        let mut socket = TcpStream::connect(address.trim_end_matches("/gateway"))
+            .await
+            .unwrap();
+        let request = format!(
+            "POST /gateway/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            relay.token
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let read = socket.read_to_end(&mut vec![]).await;
+        assert!(read.is_err(), "{read:?}");
     }
 
     #[tokio::test]

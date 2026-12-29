@@ -38,6 +38,12 @@ impl ApiError {
             extra: serde_json::Map::new(),
         }
     }
+
+    /// Whether the hub itself turned this request down. No answer, a busy hub, an answer that is not the hub's (a
+    /// proxy's page) and a failed read of this computer's own store say nothing about it: it may be sent again.
+    pub fn refused(&self) -> bool {
+        self.status != 0 && !self.retryable
+    }
 }
 
 impl std::fmt::Display for ApiError {
@@ -294,6 +300,22 @@ impl Client {
             )
         });
         self.send(method, path, data, key).await
+    }
+
+    /// `post` for a body its caller has already encoded as JSON.
+    pub async fn post_encoded(
+        &self,
+        path: &str,
+        json: Vec<u8>,
+        key: &str,
+    ) -> Result<Value, ApiError> {
+        self.send(
+            Method::POST,
+            &format!("/api/v2/{path}"),
+            Some((json, "application/json")),
+            Some(key.to_string()),
+        )
+        .await
     }
 
     /// A POST of raw bytes (`application/octet-stream`), as `Client.request(raw=...)`: a file upload.

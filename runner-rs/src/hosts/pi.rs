@@ -920,6 +920,8 @@ impl Pi {
 
 /// SIGTERM, then SIGKILL this long after, for a pi that is stopped.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long the output of a pi that has exited is still read when a program it left running holds the pipe open.
+const HELD_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 /// How long an interrupted turn has to settle after its `abort` before its pi is stopped (a second in tests, so one
 /// can see the fallback stop a turn).
 const ABORT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
@@ -1241,21 +1243,44 @@ impl Proc {
     async fn read(
         me: Weak<Proc>,
         stdout: Option<tokio::process::ChildStdout>,
-        exited: oneshot::Receiver<std::io::Result<std::process::ExitStatus>>,
+        mut exited: oneshot::Receiver<std::io::Result<std::process::ExitStatus>>,
         stderr: crate::run_diagnostics::Stderr,
         done: watch::Sender<bool>,
     ) {
+        let mut ended = None;
         if let Some(stdout) = stdout {
             // Records end at LF only: pi's JSON strings may hold other line separators.
             let mut lines = crate::lines::lines(stdout);
-            while let Ok(Some(buf)) = lines.next_bytes().await {
+            // Once pi has exited, what it wrote is read, but the end of the pipe is waited for only until then: a
+            // program it left running may hold the pipe open for as long as it runs.
+            let mut until = None;
+            loop {
+                let line = match until {
+                    None => tokio::select! {
+                        line = lines.next_bytes() => line,
+                        status = &mut exited => {
+                            ended = Some(status);
+                            until = Some(tokio::time::Instant::now() + HELD_OUTPUT_GRACE);
+                            continue;
+                        }
+                    },
+                    Some(at) => match tokio::time::timeout_at(at, lines.next_bytes()).await {
+                        Ok(line) => line,
+                        Err(_) => break,
+                    },
+                };
+                let Ok(Some(buf)) = line else { break };
                 let Some(proc) = me.upgrade() else { break };
                 if let Ok(msg) = serde_json::from_slice::<Value>(buf.trim_ascii()) {
                     proc.on_line(&msg);
                 }
             }
         }
-        let rc = match exited.await {
+        let status = match ended {
+            Some(status) => status,
+            None => exited.await,
+        };
+        let rc = match status {
             Ok(status) => super::return_code(&status),
             Err(_) => -1,
         };
@@ -2070,8 +2095,8 @@ pub mod testing {
 
     /// Plays its fixture for each `prompt` (`WAIT` takes one command, once a process; `DELIVER` hands pi the steered
     /// messages; `HANG` runs until an `abort`, then starts what is still queued, as pi before 0.86 does, logging it to
-    /// after-abort.log; `EXIT n` exits n), then `agent_settled`; compacts unless `compact-fail` is in its folder. While
-    /// a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
+    /// after-abort.log; `LEAVE` starts a program that holds pi's output open, its pid in left.log; `EXIT n` exits n),
+    /// then `agent_settled`; compacts unless `compact-fail` is in its folder. While a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
     /// one settles the turn at its `clear_queue` and answers it once the next prompt has started. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command), args.log (the command
     /// line, per prompt or compact), prompt-N, steer.log.
     const FAKE: &str = r#"#!/usr/bin/env python3
@@ -2116,6 +2141,9 @@ def handle(c):
         for line in open(own if os.path.exists(own) else fixture).read().splitlines():
             word = line.split() or [""]
             if word[0] == "EXIT": os._exit(int(word[1]))
+            elif word[0] == "LEAVE":
+                import subprocess
+                log("left.log", "%d\n" % subprocess.Popen(["sleep", "120"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)
             elif word[0] == "WAIT":
                 if not waited: waited.append(1); handle(read())
             elif word[0] == "DELIVER":
@@ -3484,6 +3512,30 @@ mod tests {
             .contains(&json!({"kind": "turn_completed", "status": "completed"})));
         assert_eq!(logged(&dir, "starts.log").len(), 2);
         assert_eq!(sessions(&dir), vec![thread.clone(); 2]);
+        host.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pi_that_exits_fails_its_turn_though_a_program_it_left_running_holds_its_output() {
+        let (dir, host, mut rx) = rpc_host(&[REPLY, "LEAVE", "EXIT 3"], None);
+        let thread = host.start_thread(&rpc_settings(&dir, &[]));
+        host.start_turn(&thread, "hello", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let left: i32 = std::fs::read_to_string(dir.join("left.log"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: a plain signal to the program this test's own pi started.
+        let held = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
+        assert!(held, "the program it left had already ended");
+        let kinds = kinds(&events);
+        assert!(kinds.iter().any(|k| k == "turn_failed"), "{events:?}");
+        assert!(
+            events.iter().any(|e| e.to_string().contains("Done.")),
+            "what pi wrote before it exited is kept: {events:?}"
+        );
         host.stop().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
