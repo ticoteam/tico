@@ -653,13 +653,18 @@ def _active_data(c):
     return row_clock.active_rules(c, ACTIVE_SQL, _build_active)
 
 
-def active_shared(c):
-    """Active rules in order. The tuple and everything in its rows are shared for read-only use."""
-    return _active_data(c)[0]
-
-
 def _active(c):
-    return [deepcopy(row) for row in active_shared(c)]
+    return [deepcopy(row) for row in _active_data(c)[0]]
+
+
+_default_active = _active
+
+
+def active_shared(c):
+    """Active rules in order for read-only use, honoring the same overrides as mutable reads."""
+    if _active is not _default_active:
+        return _active(c)
+    return _active_data(c)[0]
 
 
 def any_active(c, ask=False):
