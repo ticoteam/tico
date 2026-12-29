@@ -783,17 +783,12 @@ def kept_raisers(c, v, keep=False):
     return values.setdefault(key, {}) if keep else values.get(key)
 
 
-def maybe_unread(c, v, *, read=False):
-    """threads.maybe_unread_roots, as the walk read it (`read`) and kept it for the snapshot: no other root has an unread
-    candidate for the reader, as each is in an open thread whose `last_unread_seq` is past their mark. The menu's DMs
-    ask it after the walk."""
-    values, key = read_cache.cache(c), ("rail.maybe_unread", v.actor)
-    if not read and values is not None and key in values:
-        return values[key]
-    found = frozenset(T.maybe_unread_roots(c, v))
-    if values is not None:
-        values[key] = found
-    return found
+def maybe_unread(c, v):
+    """threads.maybe_unread_roots, kept for the snapshot: no other root has an unread candidate for the reader, as each is
+    in an open thread whose `last_unread_seq` is past their mark. The walk asks it, then the menu's DMs."""
+    return read_cache.value(
+        c, ("rail.maybe_unread", v.actor), lambda: frozenset(T.maybe_unread_roots(c, v)), shared=True
+    )
 
 
 def _unread_groups(c, v, roots, also=()):
@@ -976,7 +971,7 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_fin
     # to the page that shows it (`_count_exact`), so the badge's walk never counts it. A history-only root counts none.
     uncounted = (set(mentions) | held) - set(history)
     audience = _audience()
-    maybe_new_ids = sorted(set(flagged) | maybe_unread(c, v, read=True))
+    maybe_new_ids = sorted(set(flagged) | maybe_unread(c, v))
     if not maybe_new_ids:
         return
     to_viewer_ids = thread_views.to_viewer_ids(c, v)

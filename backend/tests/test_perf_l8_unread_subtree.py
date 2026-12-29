@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from backend import inbox_threads, thread_rail, threads
+from backend import inbox_threads, read_cache, thread_rail, threads
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, setup_attempt
@@ -229,15 +229,27 @@ def test_a_snapshot_walks_the_readers_deliveries_once(api, monkeypatch):
         assert {rid: s["unread"] for page in pages for rid, s in page.items()} == counts
         assert done.count("unread AS") == 3 and done.count(WALK) == 2, "a page alone is one statement"
 
+    kept = ("thread_reads.delivered_unread", BEN)
     with store.transaction() as c:
-        v = threads.actor_viewer(c, BEN)
-        assert threads.subtree_summaries(c, v, roots[:1])[roots[0]]["unread"] == 2
+        v, cara = threads.actor_viewer(c, BEN), threads.actor_viewer(c, CARA)
+
+        def unread(reader, rid):
+            return threads.subtree_summaries(c, reader, roots)[rid]["unread"]
+
+        walk(c, v)
+        assert kept in read_cache.cache(c) and unread(v, roots[0]) == 2
         deliver(c, threads.post(c, FINANCE, roots[0], "One more.")["id"], "follower")
-        assert threads.subtree_summaries(c, v, roots[:1])[roots[0]]["unread"] == 3, "a write ends what was kept"
+        assert unread(v, roots[0]) == 3, "a write ends what was kept"
+        walk(c, v)
+        assert kept in read_cache.cache(c) and unread(v, roots[0]) == 3
         threads.mark_all_read(c, v, roots[0])
-        assert threads.subtree_summaries(c, v, roots[:1])[roots[0]]["unread"] == 0
-        # One reader's rows never answer for another.
-        assert threads.subtree_summaries(c, threads.actor_viewer(c, CARA), roots)[roots[1]]["unread"] == 0
+        assert unread(v, roots[0]) == 0
+        walk(c, v)
+        assert kept in read_cache.cache(c) and unread(v, roots[1]) == 2
+        # Cara's second ask is answered from what is kept for her, beside Ben's rows and never from them.
+        assert [unread(cara, roots[1]) for _ in range(2)] == [0, 0]
+        assert {kept, ("thread_reads.delivered_unread", CARA)} <= read_cache.cache(c).keys()
+        assert unread(v, roots[1]) == 2
 
 
 # ---------------------------------------------------------------- who raised a root the walk does not count
