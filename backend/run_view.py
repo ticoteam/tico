@@ -29,6 +29,14 @@ RECOVERY_SQL = (
     "action IN ('job.reconcile','job.auto_reconcile','job.retry','attempt.lease-grace','attempt.lease-restored')"
 )
 
+# The tool events that start or follow a subagent or a background job, term for term the WHERE of the index
+# attempt_events_tool_async. The query names the index too: some statistics rate attempt_events_steps, which holds every
+# step of the run, above it.
+ASYNC_TOOL = (
+    "kind='tool' AND CASE WHEN json_valid(payload) THEN (json_extract(payload,'$.subagent') IS NOT NULL OR "
+    f"json_extract(payload,'$.background') IS NOT NULL OR json_extract(payload,'$.status')='{TOOL_BACKGROUNDED}') END"
+)
+
 
 def failure_reason(state, result_json, end_reason=None):
     """A limit the attempt ended on is told as such (login_holds.failure_line), else the end reason, else its error."""
@@ -317,11 +325,9 @@ def run_view(c, auth, who, tid):
             lease.setdefault(e["target"], []).append({"kind": LEASE[e["action"]], "at": e["created_at"]})
     events = {aid: [] for aid in ids}
     for r in c.execute(
-        f"SELECT attempt_id,kind,payload,created_at FROM attempt_events WHERE attempt_id IN ({marks}) "
-        "AND kind='tool' AND (json_extract(payload,'$.subagent') IS NOT NULL OR "
-        "json_extract(payload,'$.background') IS NOT NULL OR "
-        "json_extract(payload,'$.status')=?) ORDER BY attempt_id,seq",
-        (*ids, TOOL_BACKGROUNDED),
+        f"SELECT attempt_id,kind,payload,created_at FROM attempt_events INDEXED BY attempt_events_tool_async "
+        f"WHERE attempt_id IN ({marks}) AND {ASYNC_TOOL} ORDER BY attempt_id,seq",
+        ids,
     ):
         if privacy.content_readable(c, actor, dict(r)):
             events[r["attempt_id"]].append((json.loads(r["payload"]), r["created_at"]))

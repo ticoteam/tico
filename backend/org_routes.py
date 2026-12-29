@@ -220,6 +220,8 @@ def _bot_view(
                     task_models.of(declared),
                     rows.providers(c, settings),
                     lambda: rows.ok_askers(c),
+                    repo=config["repo"] or "",
+                    reads=lambda: rows.tool_reads(c, settings),
                 )
                 if needs("task_model_warning")
                 else "",
@@ -270,7 +272,7 @@ def _bot_view(
     row["queued"] = rows.queued.get(slug, 0)
     row["notes"] = rows.notes.get(slug, 0)
     harness = rows.external_harness(slug) if rows.wants("agent", "online") else None
-    external = agents.presence(c, slug, harness) if harness else None
+    external = agents.presence(c, slug, harness, config=rows.declared(slug)) if harness else None
     row["agent"] = external["agent"] if external else None
     if external:
         row["online"] = external["online"]

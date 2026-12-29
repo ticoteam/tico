@@ -231,6 +231,19 @@ def _ask(c, row):
     ).fetchone()
 
 
+def _last_said(c, who, row):
+    """The dreaming bot's last words on its task that `who` may read, "" when there are none. The newest comments are
+    read first, and the whole task only when none of those is the bot's."""
+    for limit in (8, 64, None):
+        read = H.task_comments(c, row["id"], actor=privacy.actor(who), limit=limit)  # newest first under a limit
+        for m in read if limit else reversed(read):
+            if m.get("sender_id") == row["owner_id"] and m.get("kind") not in ("ask", "answer"):
+                return (m.get("body") or "").strip()
+        if limit and len(read) < limit:
+            break
+    return ""
+
+
 def view(c, who, row):
     """{dream: ...} as GET answers it; a dream's question shows only to whoever may read it."""
     if not row:
@@ -249,12 +262,7 @@ def view(c, who, row):
         ).fetchone()
         summary = (done[0] if done else row.get("note") or "").strip()
         if not summary:
-            said = [
-                m
-                for m in H.task_comments(c, row["id"], actor=privacy.actor(who))
-                if m.get("sender_id") == row["owner_id"] and m.get("kind") not in ("ask", "answer")
-            ]  # old rows
-            summary = (said[-1].get("body") or "").strip() if said else ""
+            summary = _last_said(c, who, row)  # old rows
         summary = summary[:MAX_TEXT] or None
     else:
         ask = _ask(c, row)

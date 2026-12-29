@@ -1,5 +1,5 @@
 """Settling a history row again writes only the read dependencies that changed (backend/read_deps.py): a run's state
-change queues every row naming it, and rewriting the same rows each time churned the table under the write lock."""
+change queues no row naming it, and a row queued again with the same nodes is not rewritten under the write lock."""
 
 import pytest
 
@@ -90,7 +90,13 @@ def test_a_runs_state_changes_write_no_read_dependency_again(run):
     for state in ("running", "completed"):  # claimed as `leased`
         write(store, "UPDATE attempts SET state=? WHERE id=?", (state, aid))
         with store.read() as c:
-            assert {k for (k,) in c.execute("SELECT key FROM read_dirty")} >= set(keys)
+            assert not c.execute("SELECT 1 FROM read_dirty").fetchone()
+            assert [rows(c, key) for key in keys] == before
+        with store.transaction() as c:  # queued again, as by a source row whose change leaves the nodes as they were
+            for key in keys:
+                c.execute("INSERT INTO read_dirty(key) VALUES(?)", (key,))
+                c.execute("DELETE FROM read_index WHERE key=?", (key,))
+        with store.read() as c:
             assert not any(rows(c, key)[1] for key in keys)
         seen = settle(store, *keys)
         assert ran(seen, DROP_DEPS) == ran(seen, ADD_DEPS) == ran(seen, DROP_INDEX) == 0, seen

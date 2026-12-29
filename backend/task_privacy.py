@@ -879,12 +879,26 @@ def chat_activity(
 
 
 def page(
-    c, who, cid, *, before=None, since=None, limit=200, task_id=None, max_bytes=None, chat=None, auth=None, session=None
+    c,
+    who,
+    cid,
+    *,
+    before=None,
+    since=None,
+    limit=200,
+    task_id=None,
+    max_bytes=None,
+    chat=None,
+    auth=None,
+    session=None,
+    room=None,
 ):
     """Paginate visible rows, so hidden rows cannot leak cursors or counts. `max_bytes` also ends the page once
     its messages come to that many bytes as JSON (the newest message is always sent); the rest pages back.
     `session`: the agent whose turn replays this room, which reads the comments and its own session (stamped for it,
-    or @mentioning it), never another agent's session (messages.session_agent_id)."""
+    or @mentioning it), never another agent's session (messages.session_agent_id).
+    `room`: every stored row of `cid` with its rowid, newest first, for a caller that has read them in this snapshot
+    (H.task_comments takes the same). They are read again when the page is of only some of them."""
     snapshot(c)
     from . import threads
 
@@ -997,9 +1011,13 @@ def page(
     # task's message before its privacy check, so a read costs the room once, not twice. The window is
     # primed before those checks, so rooms, replies, inputs and runs are not one query per message.
     columns = "rowid,*" if bot else "*"
-    for row in c.execute(
-        f"SELECT {columns} FROM messages WHERE " + " AND ".join(clauses) + " ORDER BY rowid DESC", args
-    ):
+    if room is not None and args == [cid]:  # no clause but the room and whether a row has a seq
+        rows = (row for row in room if len(clauses) == 1 or row["seq"] is not None)
+    else:
+        rows = c.execute(
+            f"SELECT {columns} FROM messages WHERE " + " AND ".join(clauses) + " ORDER BY rowid DESC", args
+        )
+    for row in rows:
         window.append(dict(row))
         if len(window) >= 80 and flush():
             break
