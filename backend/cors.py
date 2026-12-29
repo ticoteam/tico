@@ -14,10 +14,13 @@ from starlette.responses import PlainTextResponse
 
 LOOPBACK = ("localhost", "127.0.0.1", "[::1]")
 ORIGIN = re.compile(r"(https?)://([a-z0-9]([a-z0-9.-]*[a-z0-9])?|\[::1\])(:[0-9]{1,5})?")
-# Idempotency-Key is required on every write; Last-Event-ID lets a client resume a stream.
-HEADERS = ["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"]
+# Idempotency-Key is required on every write; If-None-Match asks for a 304 when nothing changed; Last-Event-ID lets a
+# client resume a stream.
+HEADERS = ["Authorization", "Content-Type", "Idempotency-Key", "If-None-Match", "Last-Event-ID"]
 METHODS = ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"]
-EXPOSED = ["Server-Timing"]
+# A browser hides these from a cross-origin script unless they are named: the validator to send back, how long to back
+# off, and the notice that a route is going away.
+EXPOSED = ["Server-Timing", "ETag", "Retry-After", "Deprecation", "Sunset"]
 
 
 def parse(value):

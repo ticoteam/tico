@@ -500,14 +500,13 @@ fn mask(aid: &str, redactor: &mut Option<Arc<Redactor>>, vault: &mut Vault, secr
     if secrets.is_empty() {
         return;
     }
-    match redactor {
-        Some(r) => r.add(&secrets),
-        None => {
-            let r = Arc::new(Redactor::new(&secrets));
-            redact::register(aid, r.clone());
-            *redactor = Some(r);
-        }
-    }
+    let r = redactor.get_or_insert_with(|| {
+        let r = Arc::new(Redactor::new(&[]));
+        redact::register(aid, r.clone());
+        r
+    });
+    r.runs_on(vault.subscriptions.iter().map(|d| &d.id));
+    r.add(&secrets);
     vault.values.extend(secrets);
 }
 

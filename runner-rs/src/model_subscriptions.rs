@@ -392,7 +392,7 @@ fn stamp(path: &Path) -> Option<Stamp> {
 /// never through a link.
 pub fn notice_refreshes() {
     let mut homes = homes();
-    for live in homes.live.values_mut() {
+    for (home, live) in homes.live.iter_mut() {
         for (file, seen) in &mut live.watch {
             let now = stamp(file);
             if now == *seen {
@@ -404,12 +404,15 @@ pub fn notice_refreshes() {
             else {
                 continue;
             };
-            for secret in secrets_in(&text) {
-                crate::redact::hide_everywhere(&secret, false);
-            }
+            hide_refreshed(home, &secrets_in(&text));
             *seen = now;
         }
     }
+}
+
+/// Mask what the sign-in in `home` was refreshed to, in every turn (`crate::redact::hide_plan`).
+fn hide_refreshed(home: &Path, secrets: &[String]) {
+    crate::redact::hide_plan(&plan_of(home).unwrap_or_default(), secrets);
 }
 
 fn homes() -> MutexGuard<'static, Homes> {
@@ -969,9 +972,7 @@ pub fn rewrite(id: &str, revision: i64, value: &str) -> usize {
     if !safe_id(id) || value.is_empty() || value.len() > MAX_VALUE {
         return 0;
     }
-    for secret in claude_secrets(value) {
-        crate::redact::hide_everywhere(&secret, false);
-    }
+    crate::redact::hide_plan(id, &claude_secrets(value));
     write_logins(id, value, Some(revision))
 }
 
@@ -982,9 +983,7 @@ pub fn renew(id: &str, value: &str) -> usize {
     if !safe_id(id) || value.is_empty() || value.len() > MAX_VALUE {
         return 0;
     }
-    for secret in claude_secrets(value) {
-        crate::redact::hide_everywhere(&secret, false);
-    }
+    crate::redact::hide_plan(id, &claude_secrets(value));
     write_logins(id, value, None)
 }
 
@@ -1386,9 +1385,7 @@ fn release(d: &mut Delivered) -> Vec<String> {
             if let Some(now) = read_codex_auth(&path) {
                 if now != d.written {
                     let found = secrets_in(&now);
-                    for secret in &found {
-                        crate::redact::hide_everywhere(secret, false);
-                    }
+                    hide_refreshed(&home, &found);
                     secrets.extend(found);
                 }
             }
@@ -1465,9 +1462,7 @@ impl KeptHome {
             .unwrap_or_default();
         for file in files {
             if let Some(now) = read_codex_auth(&file) {
-                for secret in secrets_in(&now) {
-                    crate::redact::hide_everywhere(&secret, false);
-                }
+                hide_refreshed(&self.0, &secrets_in(&now));
             }
         }
     }

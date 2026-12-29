@@ -51,7 +51,7 @@ from pydantic import Field
 
 from clients import gateway as G
 from clients import judge as J
-from . import api_routing, decide_own, gateway_connection, limits, providers
+from . import api_routing, decide_own, gateway_connection, limits, providers, row_clock
 
 # Who the Gateway's ledger counts the server's own decisions under (gateway_connection.bot_header): no bot has this slug.
 DECIDE_BOT = "tico:decide"
@@ -211,21 +211,22 @@ def cost_usd(settings, model, usage):
     return round((fresh * rate_in + cached * rate_cached + out * rate_out) / 1_000_000, 6)
 
 
-# The month's total per (database file, month): (total, rowid of the newest judge.spend row counted, that row's id). A call
-# sums only the rows after that rowid. judge.spend rows are never changed and deleted only after 62 days
-# (store.EVENT_LATER_TIERS), never in the month counted, and a new row always gets a higher rowid than every row kept, so
-# the total stays exact. If the newest counted row is gone or renumbered (a VACUUM), the month is summed again, from
-# events_spend_cost alone: the cost is in that index, where summing it from the rows read every row of the month (22 s
-# cold). INDEXED BY, since its statistics count only judge.spend rows, so the planner rates the action index above it.
-# The `+` keeps SQLite on the rowid range: without it the planner takes an action index and reads the whole month again.
+# Keep (total, newest event rowid examined, its id) per file and month. The cursor includes unrelated events,
+# so a quiet month never re-reads them. Current-month judge.spend rows are immutable and outlive the month
+# (store.EVENT_LATER_TIERS). An event that takes a deleted or renumbered cursor's place has a different id.
 _SPEND, _SPEND_LOCK = {}, threading.Lock()
+SPEND_DELTA_ROWS = 2000
+NEWEST_EVENT_SQL = "SELECT rowid, id FROM events ORDER BY rowid DESC LIMIT 1"
+# SQLite needs the literal action to prove the partial index applies. It holds the cost as well as the date.
 MONTH_SPEND_SQL = (
-    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0), max(rowid) FROM events INDEXED BY events_spend_cost "
+    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events INDEXED BY events_spend_cost "
     "WHERE action='judge.spend' AND created_at>=?"
 )
+LARGE_SPEND_SQL = MONTH_SPEND_SQL + " AND rowid>? AND rowid<=?"
+# The unary + keeps short tails on the bounded rowid range instead of scanning the month's cost index.
 NEW_SPEND_SQL = (
-    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0), max(rowid) FROM events "
-    "WHERE rowid>? AND +created_at>=? AND +action=?"
+    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events "
+    "WHERE rowid>? AND rowid<=? AND +created_at>=? AND +action=?"
 )
 # One budget for every decision call, org rule checks included: its cap is `monthly_cap_usd` saved in Automations >
 # Maintenance, else the `decisions_monthly_usd` setting, and its spend rows are `judge.spend`.
@@ -258,22 +259,30 @@ def spent_this_month(c, at=None):
     cost for reading.)"""
     month, action = (at or H.now())[:7], SPEND_ACTION
     since, path = month + "-01T00:00:00", next((r[2] for r in c.execute("PRAGMA database_list") if r[1] == "main"), "")
+    # A writer can still roll back. Independent in-memory databases share the same empty path.
+    if not path or row_clock._written(c):
+        return round(float(c.execute(MONTH_SPEND_SQL, (since,)).fetchone()[0]), 6)
+    key = (path, month, action)
     with _SPEND_LOCK:
-        total, last, last_id = _SPEND.get((path, month, action), (0.0, 0, None))
-        if last:
-            held = c.execute("SELECT id FROM events WHERE rowid=?", (last,)).fetchone()
-            if held is None or held[0] != last_id:
-                total, last = 0.0, 0
-        if last:
-            added, newest = c.execute(NEW_SPEND_SQL, (last, since, action)).fetchone()
-            total += float(added or 0)
+        # Pin both the upper bound and its identity before summing. Concurrent appends count on the next call.
+        newest = c.execute(NEWEST_EVENT_SQL).fetchone()
+        if newest is None:
+            _SPEND.pop(key, None)
+            return 0.0
+        tip, tip_id = newest
+        total, seen, seen_id = _SPEND.get(key, (0.0, 0, None))
+        if tip == seen and tip_id == seen_id:
+            return round(total, 6)
+        held = c.execute("SELECT id FROM events WHERE rowid=?", (seen,)).fetchone() if seen and tip > seen else None
+        if held is None or held[0] != seen_id:
+            total = float(c.execute(MONTH_SPEND_SQL + " AND rowid<=?", (since, tip)).fetchone()[0])
+        elif tip - seen <= SPEND_DELTA_ROWS:
+            total += float(c.execute(NEW_SPEND_SQL, (seen, tip, since, action)).fetchone()[0])
         else:
-            added, newest = c.execute(MONTH_SPEND_SQL, (since,)).fetchone()
-            total = float(added or 0)
-        if newest is not None:
-            last = newest
-            last_id = c.execute("SELECT id FROM events WHERE rowid=?", (last,)).fetchone()[0]
-        _SPEND[path, month, action] = (total, last, last_id)
+            total += float(c.execute(LARGE_SPEND_SQL, (since, seen, tip)).fetchone()[0])
+        # A read transaction can still see a shorter history. Only a fresh read can confirm a backwards move.
+        if tip >= seen or not c.in_transaction:
+            _SPEND[key] = (total, tip, tip_id)
     return round(total, 6)  # a float sum of cents can land a hair under the cap
 
 
@@ -621,19 +630,26 @@ def summary(primary, c, settings):
     return {"mode": "gateway", "label": J.GATEWAY_PROVIDER}
 
 
-def server_engine(store, c, primary=None, first_only=False, *, gate: bool = False):
+def server_engine(store, c, primary=None, first_only=False, *, gate: bool = False, check_cap: bool = True):
     """The decision model every server-side caller uses, or None for "carry on as if Decide were off": rehearsal, no
     model at all, a demo, or the month's spend at the cap. `primary` is `primary_engine(settings, store)`, or the test's
     fake. If all configured decision providers fail, the call raises `J.JudgeError` and the caller
     treats it as no answer. Each call goes through `metered`, so a batch that reuses one engine (listening, learnings)
     stops at the cap call by call; each result carries `cost_usd`. `first_only`: ask only the first provider, never
     another after it fails (a link check's one call, backend/rule_links.py: a failure is unchecked). `gate`: True only
-    for a bot's enforcing Block/Escalate org-rule check, which may draw from the top 20% reserved monthly headroom."""
+    for a bot's enforcing Block/Escalate org-rule check, which may draw from the top 20% reserved monthly headroom.
+    `check_cap=False` when the caller already checked this connection to report a refusal. The meter always
+    checks again under the reservation lock."""
     settings = store.settings
     # A demo's provider keys are made up (demo_sections/services.py): asking with them is a refused key or a timeout,
     # never an answer, and a seed that waits on either builds a different company from run to run. The seed's own app
     # runs with `demo` off (it takes writes), so it says `demo_build`.
-    if settings.rehearsal or settings.demo or settings.demo_build or over_spend_cap(c, settings, gate=gate):
+    if (
+        settings.rehearsal
+        or settings.demo
+        or settings.demo_build
+        or (check_cap and over_spend_cap(c, settings, gate=gate))
+    ):
         return None
     steps = live(primary, c, settings)[: 1 if first_only else None]
     chain = ordered(steps)
@@ -785,7 +801,7 @@ def ask(request: Request, body: Ask, deps: Injected):
         raise Problem("rehearsal", "Decisions are off in rehearsal mode; nothing is sent to a provider", 503)
     with store.read() as c:
         capped = over_spend_cap(c, settings)
-        engine = None if capped else server_engine(store, c, request.app.state.judge)
+        engine = None if capped else server_engine(store, c, request.app.state.judge, check_cap=False)
     if capped:
         raise Problem(
             "spend_cap",

@@ -188,6 +188,8 @@ fn values(secrets: &[String]) -> BTreeSet<String> {
         found.insert(value.to_string());
         found.extend(encoded_lines(value));
         if let Some((_, tail)) = value.split_once(':') {
+            // A tail that began with a space would make every text that ends in one wait (`settled`).
+            let tail = tail.trim();
             if !value.contains('\n') && worth(tail) {
                 found.insert(tail.to_string());
             }
@@ -200,6 +202,9 @@ struct Built {
     values: Vec<String>,
     /// Values to hide too, which no matcher holds yet: the next look at a text builds them in (`Redactor::built`).
     fresh: BTreeSet<String>,
+    /// The values it knows only because every turn hides them (`hide_everywhere`): another turn's or person's, masked
+    /// where they stand whole, but no reason to hold this turn's text back (`settled`).
+    others: BTreeSet<String>,
     matcher: Option<Needles>,
     /// The values' UTF-16 LE and BE bytes as raw bytes. `matcher` holds them as latin-1 text, which only `holds` reads
     /// that way; raw bytes need these: a UTF-16 file is left out whatever its first 8000 bytes hold (`file_outcome`),
@@ -236,7 +241,7 @@ pub(crate) fn builds() -> usize {
 }
 
 fn build(secrets: &[String]) -> Built {
-    build_values(values(secrets))
+    build_values(values(secrets), BTreeSet::new())
 }
 
 #[cfg(test)]
@@ -282,11 +287,13 @@ struct Needles {
     heads: AhoCorasick,
     /// Every form whole, longest first.
     whole: Vec<Vec<u8>>,
+    /// Which of them are the turn's own (`open`), by place in `whole`.
+    own: Vec<usize>,
 }
 
 impl Needles {
-    /// None for no forms at all. An empty form is no secret: it is left out.
-    fn new(forms: impl IntoIterator<Item = Vec<u8>>) -> Option<Needles> {
+    /// None for no forms at all. An empty form is no secret: it is left out. `own` are the ones a text may wait for.
+    fn new(forms: impl IntoIterator<Item = Vec<u8>>, own: &BTreeSet<Vec<u8>>) -> Option<Needles> {
         let mut whole: Vec<Vec<u8>> = forms.into_iter().filter(|f| !f.is_empty()).collect();
         if whole.is_empty() {
             return None;
@@ -294,7 +301,10 @@ impl Needles {
         whole.sort_by_key(|f| std::cmp::Reverse(f.len()));
         let heads: BTreeSet<&[u8]> = whole.iter().map(|f| &f[..f.len().min(HEAD)]).collect();
         let heads = automaton(&heads.into_iter().collect::<Vec<_>>())?;
-        Some(Needles { heads, whole })
+        let own = (0..whole.len())
+            .filter(|&n| own.contains(&whole[n]))
+            .collect();
+        Some(Needles { heads, whole, own })
     }
 
     /// The first secret in `data` at or after `from`, the longest of those that begin there.
@@ -338,14 +348,17 @@ impl Needles {
         out
     }
 
-    /// The first place in `starts` where `data` runs out part way through a form: more text could complete it.
+    /// The first place in `starts` where `data` runs out part way through one of the turn's own forms: more text could
+    /// complete it.
     fn open(&self, data: &[u8], starts: std::ops::Range<usize>) -> Option<usize> {
-        // A form that ends past `data` begins within its last `longest() - 1` bytes.
-        let first = (data.len() + 1).saturating_sub(self.longest());
+        // A form that ends past `data` begins within its last bytes, one fewer than the longest form has.
+        let longest = self.own.first().map_or(0, |&n| self.whole[n].len());
+        let first = (data.len() + 1).saturating_sub(longest);
         (starts.start.max(first)..starts.end).find(|&at| {
             let rest = &data[at..];
-            self.whole
+            self.own
                 .iter()
+                .map(|&n| &self.whole[n])
                 .any(|f| f.len() > rest.len() && f.starts_with(rest))
         })
     }
@@ -356,19 +369,32 @@ impl Needles {
     }
 }
 
-/// A matcher for values already chosen (`values` or `login_values`), not filtered again.
-fn build_values(chosen: BTreeSet<String>) -> Built {
+/// A matcher for values already chosen (`values` or `login_values`), not filtered again. `others` of them are not the
+/// turn's own (`Built::others`).
+fn build_values(chosen: BTreeSet<String>, others: BTreeSet<String>) -> Built {
     #[cfg(test)]
     BUILDS.with(|n| n.set(n.get() + 1));
     let mut vals: Vec<String> = chosen.into_iter().collect();
     vals.sort_by_key(|b| std::cmp::Reverse(b.len()));
-    let forms: BTreeSet<String> = vals.iter().flat_map(|v| variants(v)).collect();
-    let matcher = Needles::new(forms.into_iter().map(String::into_bytes));
+    let (mut forms, mut own) = (BTreeSet::new(), BTreeSet::new());
+    for value in &vals {
+        let of: Vec<Vec<u8>> = variants(value)
+            .into_iter()
+            .map(String::into_bytes)
+            .collect();
+        if !others.contains(value) {
+            own.extend(of.iter().cloned());
+        }
+        forms.extend(of);
+    }
+    let matcher = Needles::new(forms, &own);
     let wide_forms: BTreeSet<Vec<u8>> = vals.iter().flat_map(|v| utf16_bytes(v)).collect();
-    let wide = Needles::new(wide_forms);
+    // Only ever looked for whole.
+    let wide = Needles::new(wide_forms, &BTreeSet::new());
     Built {
         values: vals,
         fresh: BTreeSet::new(),
+        others,
         matcher,
         wide,
     }
@@ -379,6 +405,8 @@ pub struct Redactor {
     /// Authenticator codes the browser typed: too short to mask inside other text, so only a whole run of digits
     /// equal to one is; the newest few are kept.
     codes: RwLock<Vec<String>>,
+    /// The plans its turn runs on: what one of them is refreshed to is the turn's own secret (`hide_plan`).
+    plans: Mutex<BTreeSet<String>>,
     /// How many times it was given something new to hide (`Merged`).
     learned: AtomicU64,
 }
@@ -576,6 +604,7 @@ impl Redactor {
         Redactor {
             inner: RwLock::new(build(secrets)),
             codes: RwLock::new(vec![]),
+            plans: Mutex::default(),
             learned: AtomicU64::new(0),
         }
     }
@@ -583,17 +612,39 @@ impl Redactor {
     /// Login values the browser typed or copied (a website password, a username) to mask from now on, any of at
     /// least `LOGIN_MIN_LENGTH` characters.
     pub fn add_login(&self, secrets: &[String]) {
-        self.hide(login_values(secrets));
+        self.hide(login_values(secrets), true);
+    }
+
+    /// Login values another turn or person has, as far as this turn can tell: masked, but never waited for.
+    fn add_others(&self, secrets: &[String]) {
+        self.hide(login_values(secrets), false);
+    }
+
+    /// Its turn runs on these plans too.
+    pub fn runs_on<'a>(&self, plans: impl IntoIterator<Item = &'a String>) {
+        self.plans
+            .lock()
+            .unwrap()
+            .extend(plans.into_iter().cloned());
     }
 
     /// Values already chosen, hidden from the next look at a text on. They are only noted here: one plan's refreshed
     /// sign-in reaches every running turn, several values at a time, and a build for each held up the whole runner.
-    fn hide(&self, chosen: BTreeSet<String>) {
+    fn hide(&self, chosen: BTreeSet<String>, own: bool) {
         let mut inner = self.inner.write().unwrap();
         for value in chosen {
-            if !inner.values.contains(&value) && inner.fresh.insert(value) {
-                self.learned.fetch_add(1, Ordering::SeqCst);
+            if inner.values.contains(&value) || inner.fresh.contains(&value) {
+                // Hidden already, and now known to be the turn's own.
+                if own && inner.others.remove(&value) {
+                    inner.fresh.insert(value);
+                }
+                continue;
             }
+            if !own {
+                inner.others.insert(value.clone());
+            }
+            inner.fresh.insert(value);
+            self.learned.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -610,7 +661,8 @@ impl Redactor {
                 // The kept values were chosen when they came (a short login value among them): not filtered again.
                 let mut all = std::mem::take(&mut inner.fresh);
                 all.extend(inner.values.iter().cloned());
-                *inner = build_values(all);
+                let others = std::mem::take(&mut inner.others);
+                *inner = build_values(all, others);
             }
         }
     }
@@ -660,7 +712,7 @@ impl Redactor {
     }
 
     pub fn add(&self, secrets: &[String]) {
-        self.hide(values(secrets));
+        self.hide(values(secrets), true);
     }
 
     /// One redactor holding every value and code of `all`: each matched against the same text, longest first, so a
@@ -673,8 +725,9 @@ impl Redactor {
             codes.extend(r.codes.read().unwrap().iter().cloned());
         }
         Redactor {
-            inner: RwLock::new(build_values(values)),
+            inner: RwLock::new(build_values(values, BTreeSet::new())),
             codes: RwLock::new(codes),
+            plans: Mutex::default(),
             learned: AtomicU64::new(0),
         }
     }
@@ -695,29 +748,23 @@ impl Redactor {
     }
 
     /// How much of `data`, which stops part way through what is being said, can be masked as it stands: what comes next
-    /// changes nothing in it. The rest, usually nothing, is a secret's start or a number that may yet be a code. In
-    /// UTF-8 text it begins on a character.
+    /// changes nothing in it. The rest, usually nothing, may be the start of one of the turn's own secrets. In UTF-8
+    /// text it begins on a character. What every turn hides (`hide_everywhere`, codes included) is not waited for: one
+    /// turn's text would stand still for another's secret.
     pub fn settled(&self, data: &[u8]) -> usize {
         let inner = self.built();
-        let (mut from, mut at) = (0, data.len());
+        let mut from = 0;
         while let Some(m) = &inner.matcher {
             let hit = m.find(data, from);
             // Not inside a secret found whole; at its first byte, a longer one may still be coming.
             let starts = from..hit.as_ref().map_or(data.len(), |h| h.start + 1);
             if let Some(open) = m.open(data, starts) {
-                at = open;
-                break;
+                return open;
             }
             let Some(hit) = hit else { break };
             from = hit.end;
         }
-        if !self.codes.read().unwrap().is_empty() && data.get(at).is_none_or(|b| b.is_ascii_digit())
-        {
-            // A code is a whole run of digits, so a run is never split.
-            let digits = data[from..at].iter().rev();
-            at -= digits.take_while(|b| b.is_ascii_digit()).count();
-        }
-        at
+        data.len()
     }
 
     /// Bytes scrubbed as they are: bytes that are not UTF-8 are kept, not replaced (Python's surrogateescape).
@@ -1298,7 +1345,7 @@ pub fn register(aid: &str, r: Arc<Redactor>) {
     // A turn that starts just after the browser typed a login hides it too: the page it reads may still show it.
     let (logins, codes) = standing_values();
     if !logins.is_empty() {
-        r.add_login(&logins);
+        r.add_others(&logins);
     }
     if !codes.is_empty() {
         r.add_codes(&codes);
@@ -1354,7 +1401,20 @@ pub fn hide_everywhere(value: &str, code: bool) {
         if code {
             r.add_codes(&one);
         } else {
-            r.add_login(&one);
+            r.add_others(&one);
+        }
+    }
+}
+
+/// What plan `plan`'s sign-in was refreshed to: masked everywhere, as `hide_everywhere` does, and the own secrets of
+/// every turn that runs on the plan.
+pub fn hide_plan(plan: &str, secrets: &[String]) {
+    for secret in secrets {
+        hide_everywhere(secret, false);
+    }
+    for r in running() {
+        if r.plans.lock().unwrap().contains(plan) {
+            r.add_login(secrets);
         }
     }
 }
@@ -1576,7 +1636,7 @@ mod tests {
                 .find_iter(&text)
                 .map(|m| m.range())
                 .collect();
-            let found: Vec<_> = Needles::new(forms.clone())
+            let found: Vec<_> = Needles::new(forms.clone(), &BTreeSet::new())
                 .unwrap()
                 .find_iter(&text)
                 .collect();
@@ -2024,12 +2084,56 @@ mod tests {
         assert_eq!(settled("a value-tail-é"), "a ");
         // The forms a value is written in count too.
         assert_eq!(settled("a value-tail-%C3"), "a ");
+    }
 
-        assert_eq!(settled("code 28"), "code 28", "no code is known");
-        r.add_codes(&["287082".into()]);
-        assert_eq!(settled("code 28"), "code ");
-        assert_eq!(settled("code 287082"), "code ");
-        assert_eq!(settled("code 287082."), "code 287082.");
+    #[test]
+    fn only_a_turns_own_secret_makes_its_text_wait() {
+        let turn = Arc::new(Redactor::new(&["granted-value".into()]));
+        turn.runs_on(&["acme-plan".to_string()]);
+        register("a-turn-beside-others", turn.clone());
+        hide_everywhere("typed-for-another", false);
+        hide_everywhere("864209", true);
+        hide_plan("another-plan", &["refreshed-for-another".into()]);
+        hide_plan("acme-plan", &["refreshed-for-acme".into()]);
+        let later = Arc::new(Redactor::new(&["later-value".into()]));
+        register("a-later-turn-beside-others", later.clone());
+        release("a-turn-beside-others");
+        release("a-later-turn-beside-others");
+
+        let settled = |r: &Redactor, text: &str| text[..r.settled(text.as_bytes())].to_string();
+        for r in [&turn, &later] {
+            for whole in [
+                "it was typed-for-an",
+                "code 8642",
+                "code 864209",
+                "refreshed-for-an",
+            ] {
+                assert_eq!(settled(r, whole), whole);
+            }
+            assert_eq!(
+                r.scrub_text("typed-for-another 864209 refreshed-for-another refreshed-for-acme"),
+                "•••• •••• •••• ••••"
+            );
+        }
+        assert_eq!(settled(&turn, "it is granted-v"), "it is ");
+        assert_eq!(settled(&turn, "it is refreshed-for-ac"), "it is ");
+        assert_eq!(settled(&later, "refreshed-for-ac"), "refreshed-for-ac");
+        // Hidden for another turn first, then granted to this one.
+        later.add(&["typed-for-another".into()]);
+        assert_eq!(settled(&later, "it was typed-for-an"), "it was ");
+    }
+
+    #[test]
+    fn a_text_that_ends_in_a_space_never_waits() {
+        // A sign-in file is one of its turn's secrets, and what follows its first colon is hidden by itself.
+        let file =
+            r#"{"auth_mode": "chatgpt", "tokens": {"access_token": "synthetic-token-of-acme"}}"#;
+        let r = Redactor::new(&[file.into(), "acme: a-value-of-acme".into()]);
+        for text in ["The plan is ready. ", " "] {
+            assert_eq!(r.settled(text.as_bytes()), text.len(), "{text:?}");
+        }
+        assert_eq!(r.scrub_text("it is a-value-of-acme."), "it is ••••.");
+        assert_eq!(r.scrub_text(file), MASK);
     }
 
     #[test]
@@ -2100,7 +2204,11 @@ mod tests {
         );
         release("a-browser-turn");
         release("a-later-browser-turn");
-        standing().lock().unwrap().clear();
+        // Only its own: another test may be waiting for a turn to start with what it hid.
+        standing()
+            .lock()
+            .unwrap()
+            .retain(|(_, _, value)| value != "Zq9!" && value != "246813");
     }
 
     #[test]

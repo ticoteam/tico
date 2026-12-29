@@ -1,7 +1,9 @@
 """GET /api/v2/bots/{bot}/turns reads each run, its message, its conversation's membership and its attempt details in
-batches, so the statements it takes do not grow with how many turns the bot has (or how many of them failed)."""
+batches, so the statements it takes do not grow with how many turns the bot has (or how many of them failed). It
+answers the shape the v2 contract declares, and only with the runs the caller may read."""
 
 import contextlib
+import json
 
 import pytest
 
@@ -9,7 +11,17 @@ from backend import threads
 from backend.store import H
 from backend.tests.helpers import api as T
 from backend.tests.helpers.api_app import api_client
-from backend.tests.helpers.api import as_member, assign, claim, post, ready, runner  # noqa: F401  (the api fixture)
+from backend.tests.helpers.api import (  # noqa: F401  (the api fixture)
+    as_member,
+    assign,
+    claim,
+    get,
+    post,
+    ready,
+    restrict,
+    runner,
+)
+from backend.tests.helpers.openapi_v2 import conforms, served, undeclared
 
 # Tool calls each run streams, as a runner reports them.
 STEPS = 10
@@ -116,3 +128,60 @@ def test_priming_the_membership_reads_does_not_change_the_list(api, monkeypatch)
         unbatched, _ = turns_statements(api, monkeypatch, "/api/v2/bots/ops/turns")
     assert batched == unbatched
     assert len(batched) == 4
+
+
+def test_the_turns_answer_matches_the_contract_and_leaves_out_what_the_caller_may_not_read(api):
+    """Every shape of row (a finished run, a live one, a failed one with no record) is what listBotTurns declares, and
+    a person outside a conversation never gets its runs, whether or not they have a record."""
+    path = "/api/v2/bots/{bot}/turns"
+    machine = runs(api, 1)
+    direct = {row["id"] for row in get(api, "bots/ops/turns")}
+    runs(api, 1, machine=machine, failed=True)
+    runs(api, 1, machine=machine, room=True)
+    runs(api, 1, machine=machine, room=True, failed=True)
+    post(api, "chat/ops", {"text": "Still going"})
+    live = claim(api, machine)["id"]
+    load = {"at": 1.5, "cpu_pct": 12.5, "mem_pct": None, "running_turns": 1}
+    timings = {"claimed_at": 1.5, "phases": {"first_text": 20}, "model_calls": None, "rule_check_ms": 3}
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempt_load_snapshots(attempt_id,at_start) VALUES(?,?) "
+            "ON CONFLICT(attempt_id) DO UPDATE SET at_start=excluded.at_start",
+            (live, json.dumps(load)),
+        )
+        c.execute("UPDATE attempts SET result=? WHERE id=?", (json.dumps({"timings": timings}), live))
+
+    document = served(api, T.headers())
+    declared = document["paths"][path]["get"]
+    assert (declared["operationId"], declared["tags"]) == ("listBotTurns", ["Bots"])
+    schema = declared["responses"]["200"]["content"]["application/json"]["schema"]
+    everything = get(api, "bots/ops/turns")
+    assert conforms(everything, schema, document) is None, conforms(everything, schema, document)
+    assert undeclared(everything, schema, document) == []
+    assert len(everything) == 5 and {"thread_id" in row for row in everything} == {True, False}
+    going = next(row for row in everything if row["id"] == live)
+    assert (going["load_start"], going["timings"]) == (load, timings)
+
+    shared = get(api, "bots/ops/turns", token="ben-test")
+    assert conforms(shared, schema, document) is None
+    assert len(shared) == 2 and {"failure_reason" in row for row in shared} == {True, False}
+    assert not {row["id"] for row in shared} & (direct | {live})
+    assert get(api, "bots/ops/turns", token="cara-test") == []
+
+
+def test_the_turns_list_refuses_a_caller_without_read_as_the_contract_says(api):
+    as_member(api, "ben@acme.example")
+    machine = runner(api, "ana")
+
+    def refused(expected, code, token="ben-test"):
+        assert get(api, "bots/ops/turns", token=token, expected=expected)["error"]["code"] == code
+
+    refused(403, "identity", token=machine["token"])
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={}, write={})
+    refused(403, "forbidden")
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={}, read={}, write={})
+    refused(404, "not_found")
+    responses = served(api, T.headers())["paths"]["/api/v2/bots/{bot}/turns"]["get"]["responses"]
+    assert {"401", "403", "404", "422"} <= set(responses)

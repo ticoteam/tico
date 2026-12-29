@@ -8577,6 +8577,9 @@ async fn codex_voice_streams_interrupts_and_resumes_the_call() {
     use tokio::io::AsyncWriteExt;
 
     let _controls = RunControls;
+    // Another turn's secret never holds a spoken answer back, however its text begins: the hub below answers the poll
+    // that says "Second question" only once the first answer's last piece, a space, has reached it.
+    crate::redact::hide_everywhere(r#"{"token": "a-login-of-another-turn"}"#, false);
     let idle = "a-voice-codex-idle";
     let stream = Arc::new(VoiceStreamFixture {
         idle_attempt: idle,
