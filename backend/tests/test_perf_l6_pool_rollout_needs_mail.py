@@ -131,14 +131,16 @@ def test_handoff_views_reuse_full_task_rows(api):
     with api.app.state.store.read_transaction() as c, statement_scope.measuring(sql):
         ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE pipeline_id='rel'")]
         assert len(ids) == 3
-        task_calls.prime_views(c, ids, BEN.actor)
+        # Installing a trace clears the pooled connection's read cache, so trace before priming.
         c.set_trace_callback(statement_scope.recorder(sql))
         try:
+            task_calls.prime_views(c, ids, BEN.actor)
             for tid in ids:
                 assert H.task_view(c, tid, BEN.actor, api.app.state.auth.task_sql(c, BEN))
         finally:
             c.set_trace_callback(None)
     assert not any("SELECT * FROM tasks WHERE id=" in s for s in sql)
+    assert sum("SELECT * FROM tasks WHERE id IN (" in s for s in sql) == 1
 
 
 def test_slim_never_displaces_a_full_list_and_filters_like_it(api, monkeypatch):
@@ -320,9 +322,9 @@ def test_mail_reread_joins_inflight_and_refreshes_other_mailbox(mailbox, monkeyp
         reads.append(address)
         if address == BOX:
             started.set()
-            assert release.wait(5)
         else:
             other.set()
+        assert release.wait(5)
         return []
 
     monkeypatch.setattr(gmail_live, "inbox_unread", unread)
