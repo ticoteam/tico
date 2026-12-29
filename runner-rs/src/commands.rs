@@ -476,6 +476,7 @@ mod tests {
     /// how an unsupported harness shows: a problem on that bot's row, not a refusal to start.
     #[tokio::test]
     async fn doctor_reports_the_summarized_keys_and_a_bot_that_is_not_ready() {
+        let _path_guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
         let dir = scratch();
         let assignments = json!([{"bot": "x", "runner_id": "r1", "state": "active", "config": {"runtime": "codex", "harness": "hermes"}}]);
         let repos = json!({"repositories": [{"full_name": "Org/Repo"}, {"full_name": "../bad"}]});
