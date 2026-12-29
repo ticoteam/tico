@@ -131,6 +131,11 @@ impl Logins {
             {
                 continue; // done here already: only its upload may still be owed
             }
+            // A runner on its way out starts none: its end would cut the refresh off. The lease lapses to another.
+            let _running = runner.plan_refresh.lock().await;
+            if runner.stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
             self.done.insert(lease, Instant::now());
             refresh(&dir, job).await;
         }
