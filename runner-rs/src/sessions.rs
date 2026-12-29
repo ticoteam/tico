@@ -1461,6 +1461,16 @@ pub async fn ensure(
     if let Some(parent) = path.parent() {
         crate::repo_safety::outside_installation(parent)?;
     }
+    // A missing checkout allows a turn to fall back to main. A linked checkout must stop it.
+    if main
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!(
+            "The bot's checkout is a symlink: {}",
+            main.display()
+        ));
+    }
     let env = crate::safegit::environment(turn);
     if !main
         .join(".git")
@@ -1656,7 +1666,8 @@ pub async fn ensure(
         // Runner git runs as the supervisor with umask 022, so `worktree add` leaves the task's admin folder
         // (.git/worktrees/<task>) and its new branch ref read-only to the bot user, whose commits and fetches then
         // fail on index.lock and FETCH_HEAD. Hand the checkout's git folder to the bot, as worktrees.rs does.
-        crate::isolation::adopt(&[path.to_path_buf(), PathBuf::from(&common)]);
+        // Git resolves links in `common`. Keep every original component for adopt's no-follow walk.
+        crate::isolation::adopt(&[path.to_path_buf(), main.join(".git")]);
         restore_evicted(path, task, &env).await?;
         Ok((tracked, String::new()))
     }
@@ -4884,6 +4895,52 @@ mod tests {
             }
         }
         std::os::unix::fs::lchown(path, Some(uid), Some(gid)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ensure_refuses_a_linked_checkout_before_creating_a_worktree() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        let linked = projects.join("linked");
+        std::os::unix::fs::symlink(&ops, &linked).unwrap();
+        let path = path_for(&projects, "ops", "t1");
+        let env = turn_env(&tmp.0, &[]);
+        assert!(ensure(&linked, &path, "t1", &env).await.is_err());
+        assert!(!path.exists());
+    }
+
+    /// A link higher up still lets Git add the worktree. With separate users the ownership check
+    /// distinguishes the original path from the resolved path Git reports after following the link.
+    #[tokio::test]
+    async fn ensure_never_hands_over_git_files_through_a_linked_ancestor() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        let linked = tmp.0.join("linked");
+        std::os::unix::fs::symlink(&projects, &linked).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some((bot, gid)) = crate::isolation::identity() {
+            give(&projects, bot, gid);
+            give(&tmp.0.join("bot-ops.git"), bot, gid);
+        }
+        let private = ops.join(".git/private");
+        std::fs::write(&private, "work").unwrap();
+        let owner = || private.symlink_metadata().unwrap().uid();
+        let before = owner();
+        // Older Git checks the supervisor's safe.directory against the real checkout name.
+        let env = turn_env(&tmp.0, &[("safe.directory", ops.to_str().unwrap())]);
+        let path = path_for(&projects, "ops", "t1");
+        let main = linked.join("bot-ops");
+        let (_, problem) = ensure(&main, &path, "t1", &env).await.unwrap();
+        assert!(problem.is_empty(), "{problem}");
+        assert!(path.join(".git").is_file());
+        assert_eq!(owner(), before);
+        if let Some((bot, _)) = crate::isolation::identity() {
+            assert_ne!(before, bot);
+            // The same checkout reached directly does hand over supervisor-created files.
+            let (_, problem) = ensure(&ops, &path, "t1", &env).await.unwrap();
+            assert!(problem.is_empty(), "{problem}");
+            assert_eq!(owner(), bot);
+        }
     }
 
     /// Who owns the link's target is told apart only when run as the proof below is, with a bot user.
