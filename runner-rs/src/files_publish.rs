@@ -197,8 +197,10 @@ pub fn check_size(size: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// (real path, relative name) of a file inside `root` a bot may publish, or why not (bot_files.local_file).
-pub fn local_file(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
+/// (the open file, its relative name) of a file inside `root` a bot may publish, or why not (bot_files.local_file). The
+/// bot can swap any name in its checkout at any moment, so what is judged and what is read is this one open file:
+/// opening the name again could follow a link to a file only the runner may read.
+pub fn local_file(root: &Path, rel: &str) -> Result<(std::fs::File, String), String> {
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     if rel.contains('\0') {
         return Err("That path is not valid".into());
@@ -229,15 +231,16 @@ pub fn local_file(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
         }
     }
     let joined = parts.join("/");
-    let meta = std::fs::metadata(&walk)
-        .ok()
-        .filter(|m| m.is_file())
-        .ok_or_else(|| format!("{joined} is not a regular file"))?;
-    if !walk
-        .canonicalize()
-        .is_ok_and(|r| r.starts_with(&root) && r != root)
-    {
-        return Err("That path is outside the bot's checkout".into());
+    let irregular = || format!("{joined} is not a regular file");
+    // Without waiting: a pipe in the file's place would hold the open for a writer.
+    let mut file =
+        crate::isolation::open_unfollowed(&walk, libc::O_NONBLOCK).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => irregular(),
+            _ => e.to_string(),
+        })?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(irregular());
     }
     let base = check_name(
         &walk
@@ -252,20 +255,19 @@ pub fn local_file(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
     }
     check_size(meta.len())?;
     let mut head = Vec::with_capacity(16);
-    std::fs::File::open(&walk)
-        .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 16), &mut head))
+    std::io::Read::read_to_end(&mut std::io::Read::take(&file, 16), &mut head)
+        .and_then(|_| std::io::Seek::rewind(&mut file))
         .map_err(|e| e.to_string())?;
     check_program(&base, &head)?;
-    Ok((walk, joined))
+    Ok((file, joined))
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
-fn file_digest(path: &Path) -> std::io::Result<String> {
+fn file_digest(mut f: std::fs::File) -> std::io::Result<String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
@@ -478,8 +480,8 @@ pub fn scan(
             if !why.is_empty() {
                 return Err((rel.clone(), why.clone()));
             }
-            let (path, rel) = local_file(root, &rel).map_err(|e| (rel.clone(), e))?;
-            let digest = file_digest(&path).map_err(|e| (rel.clone(), e.to_string()))?;
+            let (file, rel) = local_file(root, &rel).map_err(|e| (rel.clone(), e))?;
+            let digest = file_digest(file).map_err(|e| (rel.clone(), e.to_string()))?;
             Ok((rel, digest))
         })();
         let (rel, digest) = match checked {
@@ -756,8 +758,14 @@ fn mark(state: &State, row: &Row, phase: &str, error: &str, tries: Option<i64>) 
 }
 
 async fn upload(state: &State, client: &Client, row: &Row) -> usize {
-    let checked = local_file(Path::new(&row.root), &row.rel).and_then(|(path, _)| {
-        let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let checked = local_file(Path::new(&row.root), &row.rel).and_then(|(mut file, _)| {
+        let mut data = vec![];
+        // The file can still grow: past the limit, what is read no longer matches its digest and is not sent.
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut file, MAX_BYTES + 1),
+            &mut data,
+        )
+        .map_err(|e| e.to_string())?;
         Ok(data)
     });
     let data = match checked {
@@ -952,6 +960,21 @@ mod tests {
         assert!(local_file(&dir, "reports/hard.md")
             .unwrap_err()
             .contains("more than one hard link"));
+        // A name swapped for a link after the check: what was checked is what is read.
+        let (mut held, _) = local_file(&dir, "reports/a.md").unwrap();
+        std::fs::remove_file(dir.join("reports/a.md")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.md"), dir.join("reports/a.md")).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut held, &mut text).unwrap();
+        assert_eq!(text, "# A");
+        // A pipe nobody writes to is refused at once, not waited on.
+        let pipe = std::ffi::CString::new(dir.join("reports/pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path in this test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            local_file(&dir, "reports/pipe").unwrap_err(),
+            "reports/pipe is not a regular file"
+        );
         // A program is known by its first bytes too; a script without `#!` or with an extension is a work file.
         // The first 16 bytes of a 64-bit little-endian ELF and of a 64-bit Mach-O.
         std::fs::write(
