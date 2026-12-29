@@ -590,6 +590,7 @@ mod tests {
                 "--clear-groups".into(),
                 "--inh-caps=-all".into(),
                 "--ambient-caps=-all".into(),
+                "--no-new-privs".into(),
                 "/tools/codex".into(),
                 "app-server".into()
             ]

@@ -1106,6 +1106,7 @@ fn login_and_verdict_commands_use_the_bot_identity_and_profile_home() {
             "--clear-groups".into(),
             "--inh-caps=-all".into(),
             "--ambient-caps=-all".into(),
+            "--no-new-privs".into(),
             "claude".into(),
         ];
         expected.extend(args.iter().map(|s| s.to_string()));

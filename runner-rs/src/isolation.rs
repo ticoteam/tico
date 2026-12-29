@@ -34,7 +34,9 @@ pub fn enabled() -> bool {
     identity().is_some()
 }
 
-/// The `setpriv` arguments that switch to the bot user and empty every capability set.
+/// The `setpriv` arguments that switch to the bot user, empty every capability set and let nothing it runs gain one or
+/// another user back through a setuid program. On a computer where bots may use sudo they run as the runner's own user,
+/// without this switch.
 pub fn prefix() -> Option<Vec<String>> {
     identity().map(prefix_for)
 }
@@ -62,6 +64,7 @@ fn prefix_for((uid, gid): (u32, u32)) -> Vec<String> {
         groups,
         "--inh-caps=-all".into(),
         "--ambient-caps=-all".into(),
+        "--no-new-privs".into(),
     ]
 }
 
@@ -932,7 +935,8 @@ mod tests {
                 "--regid=10002",
                 "--clear-groups",
                 "--inh-caps=-all",
-                "--ambient-caps=-all"
+                "--ambient-caps=-all",
+                "--no-new-privs"
             ]
         );
         // A leased turn user gets exactly its own checkouts' groups, a sibling none, and the UID's next borrower none.
