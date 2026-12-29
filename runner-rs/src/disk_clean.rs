@@ -40,9 +40,10 @@
 //! In a cache, a package's own file by such a name is let go only when the package's checksum list matches its
 //! contents (`checksum_verified`).
 //! Temp entries allow source files named `credentials*` inside scratch checkouts and files inside installed
-//! packages. Symlinks into protected locations still keep the tree. Nothing is followed through a symlink,
-//! and every path is checked again just before it goes. Each removal is logged with its class and size,
-//! and the last run rides on the readiness report (`disk_cleanup`), with the largest leftovers and why each stays.
+//! packages. A file of another user keeps its entry; on the Docker runner the bot user's are the runner's own
+//! (`cleanable_owner`), and a lent turn user's never are. Symlinks into protected locations still keep the tree.
+//! Nothing is followed through a symlink, and every path is checked again just before it goes. Each removal is
+//! logged with its class and size, and the last run rides on the readiness report (`disk_cleanup`), with the largest leftovers and why each stays.
 //! What is left is for the machine's disk to grow (cloud machines do it on their own) or for a person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -573,6 +574,18 @@ fn device(path: &Path) -> Option<u64> {
     path.symlink_metadata().ok().map(|m| m.dev())
 }
 
+/// Whether what `owner` owns may go: only this process's own files, and where bot code runs as a user of its own
+/// (crate::isolation) that user's too. Root's, any other user's and a lent turn user's (turn_users.rs, which hands
+/// its files back itself) stay.
+fn cleanable_owner(owner: u32, me: u32, bot: Option<u32>) -> bool {
+    owner == me || bot == Some(owner)
+}
+
+/// The user bot code runs as, where that is not this process's own.
+fn bot_user() -> Option<u32> {
+    crate::isolation::identity().map(|(bot, _)| bot)
+}
+
 /// Size and age of everything under `root` on volume `dev`, symlinks never followed (a symlink counts as itself
 /// only), folders on another volume never entered, at most WALK_MAX_ENTRIES entries; with a `guard`, whether it may
 /// hold a sign-in or credential too.
@@ -582,7 +595,7 @@ fn walk(root: &Path, dev: u64, guard: Option<Guard>) -> Tree {
 
 fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
     let mut tree = Tree::default();
-    let uid = unsafe { libc::geteuid() };
+    let (uid, bot) = (unsafe { libc::geteuid() }, bot_user());
     let Ok(meta) = root.symlink_metadata() else {
         return tree;
     };
@@ -599,7 +612,7 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
         if !published.iter().any(|p| p.dated_by_runner(&path)) {
             tree.newest = tree.newest.max(mtime(&meta));
         }
-        tree.foreign |= meta.uid() != uid;
+        tree.foreign |= !cleanable_owner(meta.uid(), uid, bot);
         tree.git |= path != root
             && path.file_name().is_some_and(|n| n == ".git")
             && !published
@@ -1571,11 +1584,13 @@ fn try_remove(
     let Ok(meta) = c.path.symlink_metadata() else {
         return Err("changed");
     };
-    // remove_dir_all never follows a symlink, even one swapped in meanwhile.
-    let gone = if meta.is_dir() {
-        std::fs::remove_dir_all(&c.path)
-    } else {
-        std::fs::remove_file(&c.path)
+    let gone = match bot_user() {
+        // A finished task's cache with another user's files in it goes as the task's folder itself does.
+        #[cfg(target_os = "linux")]
+        Some(bot) if !tree.foreign => pinned::remove(&c.path, &meta, bot)?,
+        // remove_dir_all never follows a symlink, even one swapped in meanwhile.
+        _ if meta.is_dir() => std::fs::remove_dir_all(&c.path),
+        _ => std::fs::remove_file(&c.path),
     };
     Ok(match gone {
         Ok(()) => tree.bytes,
@@ -1584,14 +1599,192 @@ fn try_remove(
     })
 }
 
+/// Removal on the Docker runner, whose supervisor may write in any folder (CAP_DAC_OVERRIDE) and give files away
+/// (CAP_CHOWN), but like anyone without CAP_FOWNER may not take another user's entry out of a sticky folder such as
+/// `/tmp`. It takes ownership of the bot user's entry just before unlinking it there. The bot's code can swap names
+/// meanwhile, so every entry is opened without following a link and its volume and owner are read from that descriptor.
+#[cfg(target_os = "linux")]
+mod pinned {
+    use super::*;
+    use crate::isolation::{open_at, pinned_parent};
+    use std::ffi::{CStr, CString};
+    use std::fs::{File, Metadata};
+    use std::io;
+    use std::os::fd::AsRawFd;
+
+    /// Deeper folders stay: each level holds a descriptor open.
+    const DEPTH: usize = 256;
+
+    struct Remover {
+        me: u32,
+        bot: u32,
+        dev: u64,
+    }
+
+    fn done(result: i32) -> io::Result<()> {
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    fn same(a: &Metadata, b: &Metadata) -> bool {
+        (a.dev(), a.ino()) == (b.dev(), b.ino())
+    }
+
+    fn sticky(folder: &Metadata) -> bool {
+        folder.mode() & libc::S_ISVTX != 0
+    }
+
+    fn open(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
+        open_at(parent.as_raw_fd(), name, flags)
+            .map(File::from)
+            .ok_or_else(io::Error::last_os_error)
+    }
+
+    fn own(entry: &File, uid: u32, gid: u32) -> io::Result<()> {
+        // SAFETY: with an empty path the call acts on the open descriptor alone, whatever its name is now.
+        done(unsafe {
+            libc::fchownat(
+                entry.as_raw_fd(),
+                c"".as_ptr(),
+                uid,
+                gid,
+                libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })
+    }
+
+    fn unlink(parent: &File, name: &CStr, folder: bool) -> io::Result<()> {
+        let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
+        // SAFETY: name is NUL-terminated and parent is open; unlinkat never follows the last component.
+        done(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
+    impl Remover {
+        /// `name` in `parent`, pinned, with what the descriptor says of it; a folder is open for reading.
+        fn entry(&self, parent: &File, name: &CStr) -> io::Result<(File, Metadata)> {
+            let entry = open(parent, name, libc::O_PATH)?;
+            let info = entry.metadata()?;
+            if info.dev() != self.dev || !cleanable_owner(info.uid(), self.me, Some(self.bot)) {
+                return Err(io::Error::other(
+                    "a mount or another user's file is in the way",
+                ));
+            }
+            if info.is_dir() {
+                let folder = open(&entry, c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
+                return Ok((folder, info));
+            }
+            Ok((entry, info))
+        }
+
+        /// Empty the pinned `folder`, taken first when it is a sticky one of the bot's.
+        fn empty(&self, folder: &File, info: &Metadata, depth: usize) -> io::Result<()> {
+            if depth == 0 {
+                return Err(io::Error::other("nested too deep"));
+            }
+            if sticky(info) && info.uid() != self.me {
+                own(folder, self.me, info.gid())?;
+            }
+            let listing = format!("/proc/self/fd/{}", folder.as_raw_fd());
+            let names = std::fs::read_dir(listing)?
+                .map(|e| Ok(CString::new(e?.file_name().as_bytes())?))
+                .collect::<io::Result<Vec<_>>>()?;
+            for name in names {
+                let (entry, info) = self.entry(folder, &name)?;
+                let gone = if info.is_dir() {
+                    self.empty(&entry, &info, depth - 1)
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = gone.and_then(|()| unlink(folder, &name, info.is_dir())) {
+                    self.give_back(&entry, &info);
+                    return Err(e);
+                }
+            }
+            Ok(())
+        }
+
+        /// What stays is its owner's again.
+        fn give_back(&self, entry: &File, info: &Metadata) {
+            if entry.metadata().is_ok_and(|now| now.uid() != info.uid()) {
+                let _ = own(entry, info.uid(), info.gid());
+            }
+        }
+    }
+
+    /// Remove `path`, which `planned` describes. Err: it stays whole, and why. An error inside Ok: the removal stopped
+    /// part-way.
+    pub(super) fn remove(
+        path: &Path,
+        planned: &Metadata,
+        bot: u32,
+    ) -> Result<io::Result<()>, &'static str> {
+        let remover = Remover {
+            // SAFETY: the call has no preconditions.
+            me: unsafe { libc::geteuid() },
+            bot,
+            dev: planned.dev(),
+        };
+        let (parent, name) = pinned_parent(path).ok_or("changed")?;
+        let parent = File::from(parent);
+        let above = parent.metadata().map_err(|_| "changed")?;
+        let (entry, info) = remover.entry(&parent, &name).map_err(|_| "changed")?;
+        if !same(&info, planned) {
+            return Err("changed");
+        }
+        let take = sticky(&above) && above.uid() != remover.me && info.uid() != remover.me;
+        // Taking a file that has another name would take it from whoever uses it there.
+        if take && !info.is_dir() && info.nlink() > 1 {
+            return Err("hard_linked");
+        }
+        let gone = (|| {
+            if info.is_dir() {
+                remover.empty(&entry, &info, DEPTH)?;
+            }
+            if take {
+                own(&entry, remover.me, info.gid())?;
+                // From here on the bot cannot rename it, so the name leads to it until it is unlinked.
+                if !same(&open(&parent, &name, libc::O_PATH)?.metadata()?, &info) {
+                    return Err(io::Error::other("renamed meanwhile"));
+                }
+            }
+            unlink(&parent, &name, info.is_dir())
+        })();
+        // The bot can have given a file a second name just before it was taken.
+        let named = !info.is_dir() && entry.metadata().is_ok_and(|now| now.nlink() > 0);
+        if gone.is_err() || named {
+            remover.give_back(&entry, &info);
+        }
+        Ok(gone)
+    }
+}
+
+/// The users the Docker runner lends to turns (turn_users.rs), within the range the image reserves for them; none
+/// where it lends none.
+pub(crate) fn lent_to_turns(uid: u32) -> bool {
+    if crate::isolation::identity().is_none() || !(10100..=10163).contains(&uid) {
+        return false;
+    }
+    let pool = std::env::var(crate::turn_users::POOL_ENV).unwrap_or_default();
+    pool.split_once('-').is_some_and(|(first, last)| {
+        first.trim().parse().is_ok_and(|first: u32| first <= uid)
+            && last.trim().parse().is_ok_and(|last: u32| uid <= last)
+    })
+}
+
 /// Every path a process this user can see holds: open files, working folders, programs and mapped files (Linux
-/// `/proc`). None elsewhere.
+/// `/proc`). None elsewhere. On the Docker runner that includes the processes of the bot user and of the users lent to
+/// turns, and None when theirs cannot be read: their files are the ones a clean-up would take.
 pub fn held_paths() -> Option<HashSet<PathBuf>> {
     let proc = Path::new("/proc");
     if !cfg!(target_os = "linux") || !proc.join("self").exists() {
         return None;
     }
     let mut held = HashSet::new();
+    let bot = crate::isolation::identity();
+    let mut others: BTreeMap<u32, Vec<PathBuf>> = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(proc) else {
         return None;
     };
@@ -1604,30 +1797,100 @@ pub fn held_paths() -> Option<HashSet<PathBuf>> {
         {
             continue;
         }
-        let pid = entry.path();
-        let mut add = |link: PathBuf| {
-            if let Ok(target) = std::fs::read_link(link) {
-                if target.is_absolute() {
-                    held.insert(target);
-                }
-            }
+        let owner = entry.metadata().map_or(0, |m| m.uid());
+        if bot.is_some_and(|(bot, _)| owner == bot || lent_to_turns(owner)) {
+            others.entry(owner).or_default().push(entry.path());
+        } else {
+            held_by(&entry.path(), &mut held);
+        }
+    }
+    if let Some((_, gid)) = bot.filter(|_| !others.is_empty()) {
+        let Some(theirs) = held_as(others, gid) else {
+            crate::util::log_hourly(
+                "held_as",
+                "Tico runner: cannot tell what the bot's and turn users' processes hold open; nothing they could use is cleaned up",
+            );
+            return None;
         };
-        add(pid.join("cwd"));
-        add(pid.join("exe"));
-        if let Ok(fds) = std::fs::read_dir(pid.join("fd")) {
-            for fd in fds.flatten() {
-                add(fd.path());
+        held.extend(theirs);
+    }
+    Some(held)
+}
+
+/// What the process at `/proc/<pid>` holds, as far as this thread may see.
+fn held_by(pid: &Path, held: &mut HashSet<PathBuf>) {
+    let mut add = |link: PathBuf| {
+        if let Ok(target) = std::fs::read_link(link) {
+            if target.is_absolute() {
+                held.insert(target);
             }
         }
-        if let Ok(maps) = std::fs::read_to_string(pid.join("maps")) {
-            for line in maps.lines() {
-                if let Some(at) = line.find(" /") {
-                    held.insert(PathBuf::from(line[at + 1..].trim_end_matches(" (deleted)")));
-                }
+    };
+    add(pid.join("cwd"));
+    add(pid.join("exe"));
+    if let Ok(fds) = std::fs::read_dir(pid.join("fd")) {
+        for fd in fds.flatten() {
+            add(fd.path());
+        }
+    }
+    if let Ok(maps) = std::fs::read_to_string(pid.join("maps")) {
+        for line in maps.lines() {
+            if let Some(at) = line.find(" /") {
+                held.insert(PathBuf::from(line[at + 1..].trim_end_matches(" (deleted)")));
             }
         }
     }
-    Some(held)
+}
+
+/// What `processes`, listed by the user they run as, hold. The kernel shows that to the same user or to
+/// CAP_SYS_PTRACE, which the Docker supervisor lacks, so a thread of its own takes each user's file-system identity in
+/// turn, reads and ends. None when it could not take one.
+#[cfg(target_os = "linux")]
+fn held_as(processes: BTreeMap<u32, Vec<PathBuf>>, gid: u32) -> Option<HashSet<PathBuf>> {
+    let read = move || {
+        let mut held = HashSet::new();
+        for (uid, processes) in &processes {
+            if !read_as(*uid, gid) {
+                return None;
+            }
+            for process in processes {
+                held_by(process, &mut held);
+            }
+        }
+        Some(held)
+    };
+    let thread = std::thread::Builder::new()
+        .name("tico-held".into())
+        .spawn(read);
+    thread.ok()?.join().ok()?
+}
+
+/// Give this thread alone the file-system identity of user `uid` and group `gid`. False when it did not take it.
+#[cfg(target_os = "linux")]
+fn read_as(uid: u32, gid: u32) -> bool {
+    // Changing an identity marks the whole process undumpable, which closes its own /proc entries to it. One switch at
+    // a time, or a second would take the first one's mark for how the process was and leave it so.
+    static SWITCH: Mutex<()> = Mutex::new(());
+    let _one = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: setfsuid and setfsgid change this thread alone and take plain numbers, as prctl does here.
+    // An invalid id changes nothing and answers with the current one.
+    unsafe {
+        let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0);
+        libc::setfsgid(gid);
+        libc::setfsuid(uid);
+        if dumpable == 1 {
+            libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0);
+        }
+        (
+            libc::setfsuid(u32::MAX) as u32,
+            libc::setfsgid(u32::MAX) as u32,
+        ) == (uid, gid)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_as(_processes: BTreeMap<u32, Vec<PathBuf>>, _gid: u32) -> Option<HashSet<PathBuf>> {
+    None
 }
 
 /// Asks for every path a process holds (`held_paths`; a test's own answer).
@@ -4322,9 +4585,14 @@ mod tests {
             let held = path.join("Default/Cookies");
             if std::env::var_os("TICO_STICKY_PROOF").is_some() {
                 use std::os::unix::fs::chown;
+                for foreign in [0, 10004, 10100] {
+                    chown(&held, Some(foreign), None).unwrap();
+                    assert!(planned(&s).is_none(), "{foreign}");
+                    assert_eq!(try_remove(&c, &s, &[], || true), Err("foreign_owner"));
+                }
+                // The bot user's own file does not keep the profile.
                 chown(&held, Some(10003), None).unwrap();
-                assert!(planned(&s).is_none());
-                assert_eq!(try_remove(&c, &s, &[], || true), Err("foreign_owner"));
+                assert!(planned(&s).is_some());
                 chown(&held, Some(10002), None).unwrap();
             }
             s.held.as_mut().unwrap().insert(held.clone());
@@ -4364,6 +4632,202 @@ mod tests {
             age_tree(&path, 2.0 * TMP_AGE);
             assert!(remove(&c, &s) > 0);
             assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn only_the_runners_and_its_bot_users_files_may_go() {
+        let goes = |bot, owner| cleanable_owner(owner, 10002, bot);
+        // Without a bot user of its own (a Mac, a plain Linux computer) only the runner's own files.
+        assert!(goes(None, 10002) && !goes(None, 10003) && !goes(None, 0));
+        assert!(goes(Some(10003), 10002) && goes(Some(10003), 10003));
+        for other in [0, 1, 1000, 10001, 10004, 10100, 10163, 65534] {
+            assert!(!goes(Some(10003), other), "{other}");
+        }
+    }
+
+    /// Run by hand on Linux as user 10002 with CAP_CHOWN and CAP_DAC_OVERRIDE alone (TICO_STICKY_PROOF): only then
+    /// can files belong to other users, and only without CAP_FOWNER does a sticky folder keep them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_docker_supervisor_takes_the_bot_users_leftovers_and_no_one_elses() {
+        use std::os::unix::fs::{chown, lchown, symlink, PermissionsExt};
+        if std::env::var_os("TICO_STICKY_PROOF").is_none() {
+            return;
+        }
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let caps = status.lines().find_map(|l| l.strip_prefix("CapEff:"));
+        let caps = u64::from_str_radix(caps.unwrap().trim(), 16).unwrap();
+        assert_eq!(unsafe { libc::geteuid() }, 10002);
+        assert_eq!(caps & (1 << 3), 0, "CAP_FOWNER hides what this is about");
+        assert_eq!(bot_user(), Some(10003));
+        println!("supervisor uid=10002 CapEff={caps:x} bot uid=10003");
+
+        fn give(path: &Path, uid: u32) {
+            if path.symlink_metadata().unwrap().is_dir() {
+                for entry in std::fs::read_dir(path).unwrap().flatten() {
+                    give(&entry.path(), uid);
+                }
+            }
+            lchown(path, Some(uid), Some(uid)).unwrap();
+        }
+        let owner = |path: &Path| path.symlink_metadata().unwrap().uid();
+        let (_g, root) = temp("bot-user");
+        let shared = Path::new("/tmp");
+        let above = shared.metadata().unwrap();
+        assert_eq!((above.uid(), above.mode() & 0o1000), (0, 0o1000));
+        let s = Scope {
+            temps: vec![shared.to_path_buf()],
+            assigned_dirs: Some(HashSet::new()),
+            // Everything made here, links included, is old by then.
+            now: crate::util::epoch_s() + 2.0 * TMP_AGE,
+            ..scope(&root)
+        };
+        let run = root.file_name().unwrap().to_str().unwrap().to_string();
+        let entry = |name: &str| shared.join(format!("acme-{run}-{name}"));
+        let (outside, victim) = (root.join("outside"), root.join("outside/kept"));
+        file(&victim, 4096);
+
+        // A folder of the bot's with a sticky folder, a link out and a closed folder in it.
+        let fill = |tree: &Path| {
+            for rel in ["plain/a", "sticky/deep/b", "closed/c"] {
+                file(&tree.join(rel), 4096);
+            }
+            symlink(&outside, tree.join("sticky/link")).unwrap();
+            for (rel, mode) in [("sticky", 0o1777), ("closed", 0o000)] {
+                let mode = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(tree.join(rel), mode).unwrap();
+            }
+            give(tree, 10003);
+        };
+        let cache = root.join("home/.cache/pip");
+        let data = root.join("ws/bot-moved.data");
+        let (folder, loose) = (entry("folder"), entry("file"));
+        for tree in [&cache, &data, &folder] {
+            fill(tree);
+        }
+        file(&loose, 4096);
+        give(&loose, 10003);
+        let denied = std::fs::remove_file(&loose).unwrap_err();
+        assert_eq!(denied.raw_os_error(), Some(libc::EPERM));
+        println!("removing the bot's file from /tmp without taking it first: {denied}");
+        for (class, path) in [
+            (Class::HomeCache, &cache),
+            (Class::OrphanedBotData, &data),
+            (Class::Tmp, &folder),
+            (Class::Tmp, &loose),
+        ] {
+            let freed = try_remove(&forged(class, path), &s, &[], || true);
+            assert!(freed.is_ok_and(|b| b >= 4096), "{path:?} {freed:?}");
+            assert!(path.symlink_metadata().is_err(), "{path:?}");
+            println!("removed {} {}", class.name(), path.display());
+        }
+        assert_eq!((owner(&victim), owner(&outside)), (10002, 10002));
+
+        // Root's, another user's and a lent turn user's files keep the whole entry, on top or deep inside.
+        for uid in [0, 10004, 10100, 10163] {
+            for deep in [false, true] {
+                let tree = entry(&format!("foreign-{uid}-{deep}"));
+                fill(&tree);
+                let theirs = tree.join(if deep { "plain/a" } else { "" });
+                chown(&theirs, Some(uid), None).unwrap();
+                let kept = try_remove(&forged(Class::Tmp, &tree), &s, &[], || true);
+                assert_eq!(kept, Err("foreign_owner"), "{uid}");
+                assert!(tree.join("sticky/deep/b").exists() && owner(&theirs) == uid);
+                println!("kept an entry holding a file or folder of user {uid}");
+                chown(&theirs, Some(10003), None).unwrap();
+                assert!(remove(&forged(Class::Tmp, &tree), &s) > 0);
+            }
+        }
+
+        // A file with a second name is not taken from whoever uses it there.
+        let (linked, second) = (entry("linked"), root.join("ws/second"));
+        file(&linked, 4096);
+        std::fs::hard_link(&linked, &second).unwrap();
+        give(&linked, 10003);
+        let kept = try_remove(&forged(Class::Tmp, &linked), &s, &[], || true);
+        assert_eq!(kept, Err("hard_linked"));
+        assert!(linked.exists() && owner(&second) == 10003);
+        std::fs::remove_file(&second).unwrap();
+        assert!(remove(&forged(Class::Tmp, &linked), &s) > 0);
+
+        let link = entry("link");
+        symlink(&outside, &link).unwrap();
+        give(&link, 10003);
+        let kept = try_remove(&forged(Class::Tmp, &link), &s, &[], || true);
+        assert_eq!(kept, Err("changed"));
+        assert!(victim.exists() && owner(&link) == 10003);
+        println!("kept a hard-linked file, a symlink and what it leads to");
+        lchown(&link, Some(10002), None).unwrap();
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    /// Run by hand as the test above, but with the Docker supervisor's CAP_SETUID and CAP_SETGID too
+    /// (TICO_BOT_USER_PROOF).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_the_bot_users_and_turn_users_processes_hold_open_stays() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+        if std::env::var_os("TICO_BOT_USER_PROOF").is_none() {
+            return;
+        }
+        let (bot, gid) = crate::isolation::identity().unwrap();
+        let (_g, root) = temp("bot-holds");
+        let s = scope(&root);
+        let holders = [bot, 10100].map(|uid| {
+            let entry = root.join("tmp").join(format!("open-{uid}"));
+            let open = entry.join("cache");
+            file(&open, 4096);
+            age_tree(&entry, 2.0 * TMP_AGE);
+            let mut process = crate::isolation::std_command_as(Some((uid, gid)), "/bin/sh")
+                .args(["-c", r#"exec 9<"$1"; echo open; exec cat"#, "sh"])
+                .arg(&open)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            let mut out = BufReader::new(process.stdout.take().unwrap());
+            out.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "open");
+
+            let mut plain = HashSet::new();
+            let proc = PathBuf::from(format!("/proc/{}", process.id()));
+            held_by(&proc, &mut plain);
+            assert!(!plain.contains(&open), "the supervisor's own view");
+            (uid, entry, open, process)
+        });
+
+        // The switches stay in their own threads, and callers at the same time leave this process's /proc entries
+        // open to it.
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    for _ in 0..25 {
+                        let held = held_paths().unwrap();
+                        assert!(holders.iter().all(|(_, _, open, _)| held.contains(open)));
+                    }
+                });
+            }
+        });
+        assert_eq!(unsafe { libc::geteuid() }, 10002);
+        assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 1);
+        assert_eq!(std::fs::metadata("/proc/self").unwrap().uid(), 10002);
+        println!("200 reads from 8 threads saw both users' files and left the process dumpable");
+
+        for (uid, entry, _, mut process) in holders {
+            let held = || Scope {
+                held: Some(held_paths().unwrap()),
+                ..s.clone()
+            };
+            let candidate = forged(Class::Tmp, &entry);
+            let kept = try_remove(&candidate, &held(), &[], || true);
+            assert_eq!(kept, Err("in_use"));
+            println!("kept what a process of user {uid} holds open");
+            drop(process.stdin.take());
+            process.wait().unwrap();
+            assert!(remove(&candidate, &held()) > 0);
         }
     }
 
