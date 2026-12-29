@@ -1063,6 +1063,7 @@ jobs:
           sparse-checkout: |
             scripts/ci/tell_release_owner.sh
             scripts/release_train.py
+            scripts/release_baselines.py
             scripts/release_notes.py
             scripts/release_increment.py
             scripts/pr_checks.py
