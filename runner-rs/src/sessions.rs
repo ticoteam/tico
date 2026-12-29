@@ -1313,17 +1313,20 @@ async fn remove_at_cap(
     }
     let admin = checked_git(path, env, &["rev-parse", "--absolute-git-dir"], 15).await?;
     let admin = std::fs::canonicalize(admin.stdout.trim()).map_err(|e| Fault::Io(e.to_string()))?;
-    let common = main
-        .join(".git")
+    let shared = main.join(".git");
+    if !shared.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Ok(Some("other_repository"));
+    }
+    let common = shared
         .canonicalize()
         .map_err(|e| Fault::Io(e.to_string()))?;
     if admin.parent() != Some(common.join("worktrees").as_path()) {
         return Ok(Some("other_repository"));
     }
+    // The bot checkout's own `index.lock` is no reason: nothing here touches that index.
     let locks = [
         admin.join("locked"),
         admin.join("index.lock"),
-        common.join("index.lock"),
         common.join("packed-refs.lock"),
     ];
     if locks.iter().any(|lock| lock.symlink_metadata().is_ok()) {
@@ -1348,7 +1351,8 @@ async fn remove_at_cap(
     }
     // An earlier supervisor turn may have left refs, objects or this worktree's own index the bot user cannot write.
     // The checkout's files are not handed over here: another user's private ones must keep it (`sticky::share`).
-    crate::util::off_worker(move || crate::isolation::adopt(&[common])).await;
+    // The path goes as it is, never resolved: `adopt` refuses a link, also one put there since the check above.
+    crate::util::off_worker(move || crate::isolation::adopt(&[shared])).await;
     let branch = g(path, env, &["symbolic-ref", "-q", "HEAD"], 15).await?;
     if !branch.ok() || branch.stdout.trim() != format!("refs/heads/{BRANCH}{task}") {
         return Ok(Some("detached_or_other_branch"));
@@ -4872,6 +4876,42 @@ mod tests {
         assert!(!only("dist").await.unwrap(), "not ignored");
     }
 
+    #[cfg(target_os = "linux")]
+    fn give(path: &Path, uid: u32, gid: u32) {
+        if path.symlink_metadata().unwrap().is_dir() {
+            for entry in std::fs::read_dir(path).unwrap().flatten() {
+                give(&entry.path(), uid, gid);
+            }
+        }
+        std::os::unix::fs::lchown(path, Some(uid), Some(gid)).unwrap();
+    }
+
+    /// Who owns the link's target is told apart only when run as the proof below is, with a bot user.
+    #[tokio::test]
+    async fn a_linked_git_folder_keeps_the_checkout_and_its_target_is_not_handed_over() {
+        let tmp = Tmp::new();
+        let (projects, ops) = bot_checkout(&tmp.0);
+        private_work(&projects, &ops, &["t1"]);
+        let path = path_for(&projects, "ops", "t1");
+        let target = tmp.0.join("elsewhere");
+        std::fs::rename(ops.join(".git"), &target).unwrap();
+        std::os::unix::fs::symlink(&target, ops.join(".git")).unwrap();
+        #[cfg(target_os = "linux")]
+        if let Some((bot, gid)) = crate::isolation::identity() {
+            for given in [&projects, &target, &tmp.0.join("bot-ops.git")] {
+                give(given, bot, gid);
+            }
+        }
+        let private = target.join("private");
+        std::fs::write(&private, "work").unwrap();
+        let owner = || private.symlink_metadata().unwrap().uid();
+        let before = owner();
+        let env = crate::safegit::environment(&turn_env(&tmp.0, &[]));
+        let left = evict_at_limit(&ops, &path, "t1", &env).await;
+        assert_eq!((left, owner()), (Err("other_repository"), before));
+        assert!(path.join(".private-acme/build.py").exists());
+    }
+
     /// Run by hand on Linux as user 10002 with the Docker supervisor's capabilities (TICO_BOT_USER_PROOF): only then
     /// does Git run as another user than the one the files belong to.
     #[cfg(target_os = "linux")]
@@ -4880,14 +4920,6 @@ mod tests {
         use std::os::unix::fs::{lchown, PermissionsExt};
         if std::env::var_os("TICO_BOT_USER_PROOF").is_none() {
             return;
-        }
-        fn give(path: &Path, uid: u32, gid: u32) {
-            if path.symlink_metadata().unwrap().is_dir() {
-                for entry in std::fs::read_dir(path).unwrap().flatten() {
-                    give(&entry.path(), uid, gid);
-                }
-            }
-            lchown(path, Some(uid), Some(gid)).unwrap();
         }
         let (bot, gid) = crate::isolation::identity().unwrap();
         let tmp = Tmp::new();
@@ -5002,7 +5034,6 @@ mod tests {
         let kept = || evict_at_limit(&ops, &path, "t1", &env);
         for (file, text, reason) in [
             (admin.join("index.lock"), "", "git_lock"),
-            (ops.join(".git/index.lock"), "", "git_lock"),
             (ops.join(".git/packed-refs.lock"), "", "git_lock"),
             (admin.join("MERGE_HEAD"), "", "git_step"),
             (parking_record(&ops, &path), "", "parked_marker"),
@@ -5040,7 +5071,10 @@ mod tests {
         sh(&ops, &["update-ref", &saved, "HEAD"]);
         assert_eq!(kept().await, Err("existing_wip_ref"));
         sh(&ops, &["update-ref", "-d", &saved]);
+        let abandoned = ops.join(".git/index.lock");
+        std::fs::write(&abandoned, "").unwrap();
         assert_eq!(kept().await, Ok(()));
+        assert!(abandoned.exists());
 
         let kept = BTreeMap::from([
             ("existing_wip_ref", (2, "t1".to_string())),

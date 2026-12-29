@@ -1124,11 +1124,12 @@ fn wheel_lists(site: &Path, name: &str, sha256: &str) -> bool {
 }
 
 /// Source, docs and built code. Never a data or configuration format a sign-in is saved in (`.json`, `.yaml`,
-/// `.toml`, `.env`, `.txt`, `.key`, `.pem`); `.py.json` is a lint baseline named after its source.
+/// `.toml`, `.env`, `.txt`, `.key`, `.pem`), nor a script that exports one or a dump that holds one (`.sh`, `.sql`);
+/// `.py.json` is a lint baseline named after its source.
 const SOURCE_FILES: &[&str] = &[
     ".py", ".pyc", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".js.map", ".rs", ".go", ".java",
-    ".rb", ".sh", ".css", ".html", ".svelte", ".vue", ".swift", ".c", ".h", ".cpp", ".proto",
-    ".sql", ".md", ".py.json",
+    ".rb", ".css", ".html", ".svelte", ".vue", ".swift", ".c", ".h", ".cpp", ".proto", ".md",
+    ".py.json",
 ];
 
 /// Whether a lowercased file name is one source or built code goes by (`.d.ts` is a `.ts`).
@@ -4690,8 +4691,8 @@ mod tests {
         let repo = entry.join("repo");
         file(&repo.join(".git/HEAD"), 10);
         for ext in [
-            "tsx", "jsx", "js", "mjs", "cjs", "d.ts", "js.map", "go", "java", "rb", "sh", "css",
-            "html", "svelte", "vue", "swift", "c", "h", "cpp", "proto", "sql",
+            "tsx", "jsx", "js", "mjs", "cjs", "d.ts", "js.map", "go", "java", "rb", "css", "html",
+            "svelte", "vue", "swift", "c", "h", "cpp", "proto",
         ] {
             file(&repo.join(format!("src/credentials.{ext}")), 64);
             file(&repo.join(format!("src/credentials/form.{ext}")), 64);
@@ -4708,6 +4709,8 @@ mod tests {
             "src/credentials.key",
             "src/credentials.pem",
             "src/credentials.js.json",
+            "src/credentials.sh",
+            "src/credentials.sql",
             "src/other/credentials",
             "src/.credentials.json",
             "src/auth.json",

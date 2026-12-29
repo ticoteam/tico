@@ -187,10 +187,10 @@ or `Profile <number>` and its `Local State` file can go with the profile after t
 Other credentials and links into protected locations still keep the profile.
 A checkout can hold token-like names such as `src/token.ts` and `credentials*`
 source, documentation and build files, by their ending: `.py`, `.pyc`, `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`,
-`.js.map`, `.rs`, `.go`, `.java`, `.rb`, `.sh`, `.css`, `.html`, `.svelte`, `.vue`, `.swift`, `.c`, `.h`, `.cpp`,
-`.proto`, `.sql`, `.md` or `.py.json`. Data and configuration (`.json`, `.yaml`, `.toml`, `.env`, `.txt`) is never among
-them. A source directory named `credentials` keeps the checkout if it contains files outside those types. Sign-in files
-such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` outside verified
+`.js.map`, `.rs`, `.go`, `.java`, `.rb`, `.css`, `.html`, `.svelte`, `.vue`, `.swift`, `.c`, `.h`, `.cpp`,
+`.proto`, `.md` or `.py.json`. Data and configuration (`.json`, `.yaml`, `.toml`, `.env`, `.txt`), shell scripts (`.sh`)
+and SQL (`.sql`) are never among them. A source directory named `credentials` keeps the checkout if it contains files
+outside those types. Sign-in files such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` outside verified
 packages keep the whole temp entry. A loose `/tmp/api-token.txt` or `/tmp/priv.pem` stays.
 
 A tree with a folder it cannot read, or with more than two million entries, is kept. It never follows a symlink,
