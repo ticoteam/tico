@@ -5531,13 +5531,10 @@ mod tests {
         // Successful fake docker script receives DOCKER_PRUNE args and reports reclaimed space.
         let (_g, root) = temp("fake-docker");
         let script = root.join("fake-docker.sh");
-        std::fs::write(
+        crate::util::write_script(
             &script,
             "#!/bin/sh\necho \"args:$*\"\necho \"Total: 3.6GB\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        );
         let out = run_docker_prune(
             script.to_str().unwrap(),
             DOCKER_PRUNE,

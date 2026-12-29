@@ -280,7 +280,8 @@ def _waiting(conn: "sqlite3.Connection", row: Row) -> list[Row]:
 # The pages pinned on open visits, for `recheck`: few (one a page requirement of each open task), read by the open visits'
 # index.
 ACTIVE_SQL = (
-    "SELECT p.* FROM visits v JOIN requirement_pages p ON p.visit_id = v.id WHERE v.left_at IS NULL "
+    "SELECT p.* FROM visits v INDEXED BY visits_open_entered "
+    "CROSS JOIN requirement_pages p ON p.visit_id = v.id WHERE v.left_at IS NULL "
     "AND p.replaced_at IS NULL ORDER BY p.created_at, p.id"
 )
 

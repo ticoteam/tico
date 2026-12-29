@@ -1195,38 +1195,44 @@ def provenance(reading):
     return {**reading, "origin": None, "subscription_id": None}
 
 
-def _turn_usage_receipt(c, sid, runtime, runner_id, route, reading, *, routing):
+def _turn_usage_receipt(c, sid, runtime, runner_id, route, reading, *, routing, credential_at, cutover_at):
     attempt_id = reading.get("attempt_id")
-    binding = ""
-    args = (sid, runtime, runner_id)
-    if routing:
-        if route and (route.runner_id != runner_id or not attempt_id):
-            return False
-        binding = "AND e.exit_generation IS ? AND s.delivery<>'model_exit' "
-        args = (*args, route.generation if route else None)
-        if attempt_id:
-            # The runner reports whole seconds; the attempt's time is compared at that precision.
-            binding += "AND s.attempt_id=? AND julianday(substr(a.created_at,1,19))<=julianday(?) "
-            args = (*args, attempt_id, reading["reported_at"])
-    from .subscription_refresh import PLAN_PREFIX
+    if routing and route and (route.runner_id != runner_id or not attempt_id):
+        return False
 
-    # After a cutover only a newer attempt vouches for a reading. Without an attempt ID the reading must also be newer.
-    return (
-        c.execute(
-            "SELECT 1 FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
-            "JOIN model_subscriptions m ON m.id=s.subscription_id "
-            "LEFT JOIN plan_exit_bindings e ON e.kind='attempt' AND e.ref_id=s.attempt_id AND s.delivery<>'shell' "
-            "LEFT JOIN registry_metadata r ON r.key=? || s.subscription_id "
-            "WHERE s.subscription_id=? AND s.runtime=? AND a.runner_id=? AND s.delivery<>'' "
-            "AND a.created_at>=m.credential_at "
-            "AND (r.value IS NULL OR NOT json_valid(r.value) OR json_extract(r.value, '$.turn_cutover_at') IS NULL "
-            "OR (julianday(a.created_at)>julianday(json_extract(r.value, '$.turn_cutover_at')) "
-            "AND CASE WHEN ? IS NULL THEN julianday(?)>julianday(json_extract(r.value, '$.turn_cutover_at')) "
-            "ELSE s.attempt_id=? END)) " + binding + "LIMIT 1",
-            (PLAN_PREFIX, *args[:3], attempt_id, reading["reported_at"], attempt_id, *args[3:]),
-        ).fetchone()
-        is not None
-    )
+    args = dict(sid=sid, runtime=runtime, runner=runner_id, credential=credential_at)
+    # A legacy reading with no routing or cutover needs any receipt, even if it names an attempt.
+    bound = attempt_id is not None and (routing or cutover_at is not None)
+    if bound:
+        tables = "attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id"
+        where = "s.attempt_id=:attempt AND s.runtime=:runtime AND a.runner_id=:runner"
+        args["attempt"] = attempt_id
+        if routing:
+            # The runner reports whole seconds; compare the attempt at that precision.
+            where += " AND julianday(substr(a.created_at,1,19))<=julianday(:reported)"
+            args["reported"] = reading["reported_at"]
+    else:
+        tables = "attempts a CROSS JOIN attempt_subscriptions s ON s.attempt_id=a.id AND s.runtime=:runtime"
+        where = "a.runner_id=:runner"
+        if cutover_at is not None:
+            # Seek conservatively in H.now() order (Z), then let SQLite compare the actual instants (+00:00 or Z).
+            floor = cutover_at.astimezone(timezone.utc) - timedelta(seconds=1)
+            args["floor"] = max(credential_at, floor.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+            where += " AND a.created_at>=:floor AND julianday(:reported)>julianday(:cutover)"
+            args["reported"] = reading["reported_at"]
+
+    where += " AND a.created_at>=:credential AND s.subscription_id=:sid AND s.delivery<>''"
+    if cutover_at is not None:
+        where += " AND julianday(a.created_at)>julianday(:cutover)"
+        args["cutover"] = cutover_at.isoformat()
+    if routing:
+        tables += (
+            " LEFT JOIN plan_exit_bindings e ON e.kind='attempt' AND e.ref_id=s.attempt_id AND s.delivery<>'shell'"
+        )
+        where += " AND e.exit_generation IS :generation AND s.delivery<>'model_exit'"
+        args["generation"] = route.generation if route else None
+    order = "" if bound else " ORDER BY a.created_at DESC"
+    return c.execute(f"SELECT 1 FROM {tables} WHERE {where}{order} LIMIT 1", args).fetchone() is not None
 
 
 def remember_turn_usage(c, runner_id, runtimes):
@@ -1236,37 +1242,69 @@ def remember_turn_usage(c, runner_id, runtimes):
 
     routing = plan_exits.enabled(c)
     exits = None
-    routes = {}
+    plans = {}
     for runtime, state in runtimes.items():
         for window in ("weekly", "five_hour", "model_weekly"):
             reading = provenance(state.get(window))
             if not reading or reading.get("origin") != "subscription" or not (sid := reading.get("subscription_id")):
                 continue
-            if routing and sid not in routes:
-                if exits is None:
-                    exits = plan_exits.selections(c)
-                sub = c.execute("SELECT kind,owner_id FROM model_subscriptions WHERE id=?", (sid,)).fetchone()
-                routes[sid] = (
-                    plan_exits.routed(c, sub, exits, require_ready=False),
-                    plan_exits.for_turn(c, sub, runner_id, exits),
-                )
-            upkeep, route = routes.get(sid, (None, None))
-            if not _turn_usage_receipt(c, sid, runtime, runner_id, route, reading, routing=routing):
-                continue
             key = plan_key(sid)
-            saved = metadata(c, key) or {}
+            if sid not in plans:
+                sub = c.execute(
+                    "SELECT kind,owner_id,credential_at FROM model_subscriptions WHERE id=?", (sid,)
+                ).fetchone()
+                if not sub or sub["credential_at"] is None:
+                    plans[sid] = None
+                    continue
+                upkeep = route = None
+                if routing:
+                    if exits is None:
+                        exits = plan_exits.selections(c)
+                    upkeep = plan_exits.routed(c, sub, exits, require_ready=False)
+                    route = plan_exits.for_turn(c, sub, runner_id, exits)
+                saved = metadata(c, key) or {}
+                cutover_at = saved.get("turn_cutover_at")
+                if cutover_at is not None:
+                    cutover_at = H.parse_ts(cutover_at)
+                    if cutover_at is None or cutover_at.tzinfo is None:
+                        plans[sid] = None
+                        continue
+                plans[sid] = (sub["credential_at"], upkeep, route, saved, cutover_at)
+            plan = plans[sid]
+            if plan is None:
+                continue
+            credential_at, upkeep, route, saved, cutover_at = plan
             field = "turn_" + window
             binding = field + "_exit"
             previous = (saved.get(field) or {}).get("reported_at")
-            current = list(route) if route else None
             previous_binding = saved.get(binding)
             stale = previous_binding is not None and (not upkeep or previous_binding != list(upkeep))
-            if stale or not previous or _at(reading["reported_at"]) > _at(previous):
-                if current:
-                    saved[binding] = current
-                else:
-                    saved.pop(binding, None)
-                save_metadata(c, key, {**saved, field: reading})
+            if not stale and previous and _at(reading["reported_at"]) <= _at(previous):
+                continue
+            if (
+                cutover_at is not None
+                and reading.get("attempt_id") is None
+                and _at(reading["reported_at"]) <= cutover_at
+            ):
+                continue
+            if not _turn_usage_receipt(
+                c,
+                sid,
+                runtime,
+                runner_id,
+                route,
+                reading,
+                routing=routing,
+                credential_at=credential_at,
+                cutover_at=cutover_at,
+            ):
+                continue
+            if route:
+                saved[binding] = list(route)
+            else:
+                saved.pop(binding, None)
+            saved[field] = reading
+            save_metadata(c, key, saved)
 
 
 def payer_usage_context(sub):

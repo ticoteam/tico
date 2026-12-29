@@ -417,6 +417,7 @@ impl Runner {
                 s.set_redactor(&token, r);
             }
             if let Some(r) = &redactor {
+                r.runs_on(vault.subscriptions.iter().map(|d| &d.id));
                 redact::register(&aid, r.clone());
             }
             if crate::capture::wanted(&config) {
