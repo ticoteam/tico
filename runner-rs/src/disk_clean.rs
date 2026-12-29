@@ -76,8 +76,9 @@ pub const LOW_TMP_AGE: f64 = 4.0 * 3600.0;
 pub const ORPHAN_DATA_AGE: f64 = 24.0 * 3600.0;
 /// Free space the clean-up aims for above the low mark, so it does not run again an hour later.
 const HEADROOM: u64 = 5 * (GB as u64);
-/// Free space the runner's store needs to open and to take a first turn (`make_room`).
-const START_ROOM: u64 = 64 << 20;
+/// Free space a start makes sure of (`make_room`): what a runner held by a full disk takes work again at. With that much
+/// a start removes nothing, however small the disk is.
+const START_ROOM: u64 = 2 * crate::runner::CLAIM_ROOM;
 /// How long the clean-up waits for a worktree pass, before and after asking for finished trees to go.
 const PASS_WAIT: Duration = Duration::from_secs(10 * 60);
 /// The only Git maintenance the clean-up runs: dropping registrations of worktrees whose folders are gone is quick
@@ -2296,7 +2297,7 @@ pub fn make_room(config: &crate::config::Config, state: &Path) {
     );
     let tally = room_from(scope, &|| free(state) >= START_ROOM, &live);
     log(&format!(
-        "Tico runner: the disk was full at the start ({:.0} MB free); removing old temp entries and package caches freed {:.0} MB",
+        "Tico runner: the disk was almost full at the start ({:.0} MB free); removing old temp entries and package caches freed {:.0} MB",
         before as f64 / 1e6,
         tally.classes.values().map(|v| v.1).sum::<u64>() as f64 / 1e6
     ));
