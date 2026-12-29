@@ -1,7 +1,8 @@
 //! Logging, time and the timing marks.
 
-use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -60,6 +61,30 @@ pub fn log(line: &str) {
 /// line that reads as no trouble but is one Health and the support bundle should see.
 pub fn diagnostic(line: &str) {
     say(line, true);
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// `log` for a line a loop would otherwise repeat every minute: at most one an hour for each `key`.
+pub fn log_hourly(key: &str, line: &str) {
+    static LAST: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    if due_hourly(
+        &mut LAST.lock().unwrap_or_else(|p| p.into_inner()),
+        key,
+        Instant::now(),
+    ) {
+        log(line);
+    }
+}
+
+/// Keys go once their hour is over, so `last` holds only what was logged within it.
+fn due_hourly(last: &mut BTreeMap<String, Instant>, key: &str, now: Instant) -> bool {
+    last.retain(|_, at| now.saturating_duration_since(*at) < HOUR);
+    if last.contains_key(key) {
+        return false;
+    }
+    last.insert(key.to_string(), now);
+    true
 }
 
 fn write_log_line(mut out: impl std::io::Write, stamp: &str, line: &str) {
@@ -301,6 +326,18 @@ pub fn write_script(path: &std::path::Path, body: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_repeated_line_is_due_once_an_hour_for_each_key() {
+        let (mut last, start) = (BTreeMap::new(), Instant::now());
+        let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
+        assert!(due_hourly(&mut last, "bot-ops: diverged", at(0)));
+        assert!(!due_hourly(&mut last, "bot-ops: diverged", at(59)));
+        assert!(due_hourly(&mut last, "bot-ops: offline", at(59)));
+        assert!(due_hourly(&mut last, "bot-ops: diverged", at(60)));
+        assert!(due_hourly(&mut last, "bot-qa: offline", at(300)));
+        assert_eq!(last.len(), 1, "old keys are dropped");
+    }
 
     #[test]
     fn iso_round_trips_and_matches_pythons_isoformat() {

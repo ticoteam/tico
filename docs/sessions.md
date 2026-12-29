@@ -161,7 +161,8 @@ Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `
 up to 30 of these session worktrees on a computer, and a new one is made only while the computer has at least 5 GB
 free. This limit is separate from the 100 code worktrees a bot can hold ([Task worktrees](worktrees.md)). At
 the limit the longest idle one makes room: its commits and unsaved files stay in the bot's repository on that computer,
-all but build output, and the next turn on its task puts them back. A bot already over the limit is brought back to it
+all but build output, and the next turn on its task puts them back. One with a file Git cannot read stays, and the
+computer's log names the file. A bot already over the limit is brought back to it
 the same way, finished tasks first, then the longest idle, up to ten worktrees a minute on each computer. When none is
 idle, a task that gets no session worktree waits up to two minutes for one, then its turn runs in the bot's own checkout, one turn at a time, and the
 turn's log says why. A computer writes one new session worktree at a time: a turn in line for that takes no start
@@ -176,8 +177,8 @@ computer's own clean-up takes those away, then open tasks' worktrees that their 
 other bots' tasks first, keeping their work as at the limit ([Low disk](worktrees.md#low-disk)). When a bot moves away from a Linux
 computer, the worktrees it leaves go a day after they last changed, oldest first and ten at a time, at the first look
 after a start or a wake, hourly, and on a low disk. Their work is kept and put back as at the limit.
-Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes, and
-warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
+Health lists each bot's session worktrees on each computer with their size for administrators, measured about every 30 minutes
+and again after a sweep removes some, and warns when one bot holds more than 30 or more than a quarter of the computer's disk; the low-disk warning names the
 bot whose worktrees take the most. A worktree whose checkout was stopped before it finished (Git's "initializing" lock) is removed at once, with the
 branch that checkout made. One left that way earlier, by an older runner, is never removed or handed to a turn: its
 turns run in the bot's checkout and say why, and a person saves or removes it. One whose whole checkout was written,

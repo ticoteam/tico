@@ -89,7 +89,7 @@ pub struct Runner {
     /// The clean-up this computer runs by itself when its workspace volume runs low (crate::disk_clean).
     pub(crate) disk_clean: Arc<crate::disk_clean::DiskClean>,
     /// Each bot's session worktrees here and their size, measured now and then (crate::session_sizes).
-    session_sizes: Arc<crate::session_sizes::SessionSizes>,
+    pub(crate) session_sizes: Arc<crate::session_sizes::SessionSizes>,
     /// The server takes `record_updated` on worktree reports (its heartbeat reply said so).
     worktree_stamp: AtomicBool,
     /// The server accepts short start reservations; claims opt in only after its heartbeat says so.
