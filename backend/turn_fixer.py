@@ -148,17 +148,25 @@ def free(c, execution):
 def finding(c, settings, value):
     """The incident's one finding, from what the server already knows. Bounded: no task, message or login text."""
     from . import usage_limits
-    from .performance import load_status
+    from .performance import load_statuses
 
     reasons, oldest, computers = {}, {}, []
-    # One company Default for the whole pass: each summary's claim_refusal used to rebuild pools/groups alone.
+    runners = c.execute('SELECT id,label FROM runners WHERE revoked_at IS NULL ORDER BY id').fetchall()
+    runner_ids = [r['id'] for r in runners]
+    loads = load_statuses(c, runner_ids) if runners else {}
     default = usage_limits.company(c)
-    for runner in c.execute('SELECT id,label FROM runners WHERE revoked_at IS NULL ORDER BY id').fetchall():
-        here = start_places.summary(c, runner['id'], settings, default)
+    # A single computer can reuse its cached summary. For a fleet, batch the summary's own load reads too.
+    if len(runner_ids) == 1:
+        rid = runner_ids[0]
+        summaries = {rid: start_places.summary(c, rid, settings, default)}
+    else:
+        summaries = start_places.summaries(c, runner_ids, settings, default)
+    for runner in runners:
+        here = summaries[runner['id']]
         for wait in here['waits']:
             reasons[wait['reason']] = reasons.get(wait['reason'], 0) + wait['count']
             oldest[wait['reason']] = min(oldest.get(wait['reason'], wait['oldest']), wait['oldest'])
-        load = load_status(c, runner['id'])
+        load = loads[runner['id']]
         sample = load['latest_sample'] or {}
         computers.append(
             {
