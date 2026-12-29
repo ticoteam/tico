@@ -349,6 +349,7 @@ jobs:
           files=(dist/install/install.sh dist/install/install-wsl.ps1 "dist/install/tico-bundle-$VERSION.tar.gz" dist/install/SHA256SUMS
                  dist/runner/tico-runner-*.gz dist/runner/tico-runner-SHA256SUMS
                  dist/runner/tico-screen-relay-*.gz dist/runner/tico-screen-relay-SHA256SUMS
+                 examples/custom-frontend/tico-client.js examples/custom-frontend/tico-client.d.ts
                  dist/openapi-v2.json dist/runner-contract.json)
           if [ "$DRY_RUN" = true ]; then
             ls -l "${files[@]}"
