@@ -169,8 +169,8 @@ def stop_after(monkeypatch, keys):
     """A stop signal that is set once `keys` rows were settled, and the keys settled."""
     stop, settled, original = threading.Event(), [], read_deps._flush
 
-    def flush(conn, want, ok):
-        original(conn, want, ok)
+    def flush(conn, want, ok, **known):
+        original(conn, want, ok, **known)
         settled.extend(want)
         if len(settled) >= keys:
             stop.set()

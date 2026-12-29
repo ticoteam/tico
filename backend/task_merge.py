@@ -40,6 +40,18 @@ def _h() -> Any:
     return hubdb
 
 
+def _rooms() -> Any:
+    from . import bot_home_merge
+
+    return bot_home_merge
+
+
+def _message_links() -> Any:
+    from . import message_links
+
+    return message_links
+
+
 def _calls() -> Any:
     from . import task_calls
 
@@ -177,12 +189,49 @@ def set_parent(conn: Any, actor: str, task_id: str, parent_id: str, *, mover: An
 
 
 # ----------------------------------------------------------------------------- merge: what moves
+def _ref_sql(key: str) -> str:
+    """hubdb_message_refs._task_ref on `$.key` of a message's refs: the string there, or the first in a list that is not
+    blank."""
+    # What str.strip takes off in the text a bot writes: a bare trim() takes only spaces.
+    blank = "' '||char(9,10,11,12,13)"
+    return (
+        f"CASE json_type(refs,'$.{key}') WHEN 'text' THEN nullif(trim(json_extract(refs,'$.{key}'),{blank}),'') "
+        f"WHEN 'array' THEN (SELECT trim(value,{blank}) FROM json_each(refs,'$.{key}') "
+        f"WHERE type='text' AND trim(value,{blank})<>'' ORDER BY key LIMIT 1) END"
+    )
+
+
+# The messages of one room said about a task (H.shows_on_task), counted without reading their bodies. Args: the task a
+# message that names none is about, the task, the room, the message to leave out.
+_SAID_SQL = (
+    f"SELECT count(*) FROM messages WHERE coalesce(CASE WHEN json_valid(refs) THEN "
+    f"coalesce({_ref_sql('task')},{_ref_sql('task_id')}) END,?)=? "
+    "AND conversation_id=? AND kind='say' AND deleted_at IS NULL AND id IS NOT ?"
+)
+
+
 def _comments(conn: Any, task_id: str) -> int:
-    """The comments left on A: its said messages, not its request (that comes over to B under "From #A")."""
+    """The comments left on A: its said messages, not its request (that comes over to B under "From #A"). As many as
+    H.task_comments lists, over the same rooms."""
     H = _h()
+    row: Row | None = H.task_untagged(conn, task_id)
+    if not row or not row.get("conversation_id"):
+        return 0
     request: Row | None = H.task_request(conn, task_id)
     asked = request["id"] if request else None
-    return sum(1 for m in H.task_comments(conn, task_id) if m.get("kind") == "say" and m.get("id") != asked)
+    rooms: list[str] = _rooms().history_ids(conn, row["conversation_id"])
+    # The room a write lands in now says what a message that names no task is about, in the older rooms too.
+    about: str | None = H.message_task_id(None, H.conversation(conn, rooms[-1]))
+    count = 0
+    for room in rooms:
+        # In a bot's room, only the messages that name the task (backend/message_links.py), not the whole room.
+        ids: set[str] | None = _message_links().named(conn, task_id, room)
+        sql, args = _SAID_SQL, [about, task_id, room, asked]
+        if ids is not None:
+            sql = sql.replace("conversation_id=?", "+conversation_id=?")
+            sql, args = f"{sql} AND id IN (SELECT value FROM json_each(?))", [*args, H._dump(sorted(ids))]
+        count += conn.execute(sql, args).fetchone()[0]
+    return count
 
 
 def _asks(conn: Any, task_id: str) -> list[Row]:

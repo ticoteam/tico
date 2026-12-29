@@ -155,7 +155,6 @@ def test_a_run_naming_a_page_or_a_meeting_is_read_every_time(scene):
     "change",
     [
         "UPDATE row_clock SET value=value+1 WHERE name='page_identities'",
-        "UPDATE row_clock SET value=value+1 WHERE name='refs'",
         "UPDATE attempts SET finished_at='2026-01-05T10:09:00.000Z' WHERE id='two'",
         "UPDATE attempts SET state='interrupted' WHERE id='two'",
     ],

@@ -619,7 +619,16 @@ fn words_read_only(words: &[String], unquoted_glob: bool) -> bool {
             a.starts_with('-') && !a.starts_with("--") && a.contains(|c| letters.contains(c))
         })
     };
-    let long = |names: &[&str]| args.iter().any(|a| names.iter().any(|n| a.starts_with(n)));
+    // A long option may be cut short: `sort --out=f` writes f as `sort --output=f` does.
+    let long = |names: &[&str]| {
+        args.iter().any(|a| {
+            let option = a.split('=').next().unwrap_or(a);
+            names.iter().any(|n| {
+                a.starts_with(n)
+                    || (option.len() > 2 && option.starts_with("--") && n.starts_with(option))
+            })
+        })
+    };
     let globbed = args.iter().any(|a| a.contains(['*', '?', '[']));
     match first.as_str() {
         "cd" => args.len() <= 1,
@@ -1803,6 +1812,11 @@ pub(crate) mod tests {
             "hub -q task list",
             "sort -o out f",
             "sort --output=out f",
+            "sort --out=out f",
+            "sort --o out f",
+            "sort --comp=cmd f",
+            "tree --outp=out",
+            "date --se=10:00",
             "sort *",
             "uniq in out",
             "tree -o out",

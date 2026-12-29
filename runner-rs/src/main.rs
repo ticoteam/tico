@@ -623,6 +623,7 @@ async fn start(command: Command, config: config::Config) -> i32 {
         warm::sweep(&state_dir.join(tokens));
     }
     login::sweep_plan_sides(&state_dir);
+    login::end_switches(&state_dir);
     // No agy runs yet (runner.lock): the runtime a killed one unpacked goes.
     hosts::antigravity::clear_scratch();
     gateway_relay::sweep(&config.projects_dir());
