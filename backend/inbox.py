@@ -255,7 +255,7 @@ def _actor_names(c: Any, actors: set[str]) -> dict[str, str]:
     bots_by_id: dict[str, dict[str, Any]] | None = None
     humans_by_id: dict[str, dict[str, Any]] | None = None
     for actor in actors:
-        if actor == H.TICO_ACTOR:
+        if actor in (H.TICO_ACTOR, "bot:" + H.TICO_ACTOR):
             out[actor] = "Tico"
             continue
         if H.actor_kind(actor) == "integration":
@@ -956,9 +956,11 @@ def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
     allowed_mail = (
         channel_hooks.mail().inbox_mail_allowed_ids(c, who, modes=sources_of(c, str(who.actor))) if mail_refs else set()
     )
+    roots = {ref.partition(":")[2] for ref in refs - tasks - mail_refs}
+    versions = inbox_threads.readable_versions(c, auth, who, roots)
     for ref in refs - tasks:
         kind, _, rest = ref.partition(":")
-        if kind == "thread" and inbox_threads.readable_version(c, auth, who, rest) is not None:
+        if kind == "thread" and rest in versions:
             out.add(ref)
         elif kind == "mail" and rest.partition(":")[0] in allowed_mail:
             out.add(ref)
@@ -1548,10 +1550,15 @@ def _summaries(
     shown: list[tuple[dict[str, Any], rank_.Ranked]],
     *,
     vault: Any,
+    same_snapshot: bool = False,
 ) -> dict[str, dict[str, str]]:
     """The page's kept summaries. Every eligible card on the page is passed; attach_and_schedule bounds the new jobs."""
     cands = _select_rewrite_candidates(c, shown, limit=len(shown))
-    return inbox_rewrite.attach_and_schedule(store, c, auth, who, me, cfg, cands, ask=True, vault=vault)
+    # After the wait for Decide the cards belong to a previous snapshot. Recheck those against the live lane.
+    tasks = {cd["item_ref"]: cd for cd, _ in shown if cd["lane"] == "tasks"} if same_snapshot else None
+    return inbox_rewrite.attach_and_schedule(
+        store, c, auth, who, me, cfg, cands, ask=True, vault=vault, task_items=tasks
+    )
 
 
 @router.get(
@@ -1616,7 +1623,9 @@ def get_inbox(
                 apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
             if summarize_page:
                 rows, final_shown, reset = _page_rows(built, section, cursor, size, lane)
-                built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, final_shown, vault=vault)
+                built.rewrites = _summaries(
+                    store, c, auth, who, me, rewrite_cfg, final_shown, vault=vault, same_snapshot=True
+                )
                 shown = _render_page(c, built, rows, final_shown, reset)
             else:
                 shown = page(c, built, section, cursor, size, lane)

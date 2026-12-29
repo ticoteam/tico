@@ -1388,8 +1388,8 @@ def maybe_unread_roots(c: Any, v: Any) -> list[Any]:
     # the partial index's own term, which SQLite needs written to use it. The index holds root_id, so a root the
     # deliveries already name is passed over without reading its row.
     unread_sql = (
-        "SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads "
-        "LEFT JOIN thread_followers f "
+        "SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads_cover "
+        "LEFT JOIN thread_followers f INDEXED BY thread_followers_actor_thread_read "
         f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
         "AND s.last_unread_seq>:floor AND s.root_id IS NOT NULL "
         "AND s.root_id NOT IN (SELECT value FROM json_each(:to_viewer)) "
@@ -1423,6 +1423,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         f"WHERE s.root_id=r.id AND {T._SUBTREE_OPEN}) END,0)"
     )
     by_person, to_viewer = T.unread_terms(c, v)
+    by_person = f"(r.id IN (SELECT value FROM json_each(:unread)) AND {by_person})"
     place = f"CASE WHEN {is_needing} THEN 0 WHEN NOT {is_history} AND ({by_person} OR {to_viewer}) THEN 1 ELSE 2 END"
     # The order a page is ranked and paged by, ascending: Needs attention (0) first, then by `sort`.
     rank = {
@@ -1448,16 +1449,18 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     # for a person's message in each one, for both lists, read the whole company's threads from disk. The lists then
     # test only these ids, by the exact rules.
     args["unread"] = json.dumps(T.maybe_unread_roots(c, v))
-    args["listable"] = json.dumps(
-        [
-            row[0]
-            for row in c.execute(
-                f"SELECT r.id FROM conversations r WHERE {open_root} AND (NOT {is_task} "
-                f"OR r.id IN (SELECT value FROM json_each(:unread)) OR {is_mentioned}) AND {theirs}",
-                args,
-            )
-        ]
-    )
+    is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
+    # Owner and legacy JSON participants can list a room without any membership or follower row. Scan only
+    # open non-task roots for those, and seek candidate tasks by id. The two sets cannot overlap.
+    listable: tuple[list[str], list[str]] = ([], [])
+    for rid, dm in c.execute(
+        f"SELECT r.id, {is_dm} FROM conversations r INDEXED BY conversations_open_non_task_roots "
+        f"WHERE {open_root} AND COALESCE(r.audience,'participants')<>'task' AND {theirs} "
+        "UNION ALL SELECT r.id, 0 FROM (SELECT value FROM json_each(:unread) UNION SELECT value FROM json_each(:mentioned)) l "
+        f"CROSS JOIN conversations r ON r.id=l.value WHERE {open_root} AND {is_task} AND {theirs}",
+        args,
+    ):
+        listable[dm].append(rid)
     where = [
         open_root,
         f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
@@ -1465,11 +1468,10 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         T.readable_sql(c, v, "r", per_row=True),
     ]
     positions = T._sidebar_positions(cursor)
-    is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
 
-    def section(test: Any, position: Any) -> tuple[list[Any], bool]:
+    def section(ids: list[str], position: Any) -> tuple[list[Any], bool]:
         """One list's rows, ranked and paged by its own position, and whether more follow."""
-        if position == T._SIDEBAR_DONE:
+        if position == T._SIDEBAR_DONE or not ids:
             return [], False
         after, at = "", {}
         if position:
@@ -1481,10 +1483,10 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         sql = (
             f"SELECT * FROM (SELECT r.*, {rank} AS rank FROM (SELECT r.*, {activity} AS activity, {place} AS place "
             "FROM json_each(:listable) l CROSS JOIN conversations r ON r.id=l.value WHERE "
-            + " AND ".join([*where, test])
+            + " AND ".join(where)
             + f") r) {after}ORDER BY rank, activity DESC, id DESC LIMIT :fetch"
         )
-        found = [dict(r) for r in c.execute(sql, {**args, **at})]
+        found = [dict(r) for r in c.execute(sql, {**args, **at, "listable": json.dumps(ids)})]
         v._members.update(T._prefetch_members(c, v, [r["id"] for r in found]))
         # A task's thread is read only while it has unread for the viewer, and each readable check reads its task
         # (denial -> _task_readable -> the task): the page's tasks are read together, once. No check reads their tags.
@@ -1498,7 +1500,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
             rows.append(r)
         return rows, False
 
-    listed = [section(f"NOT {is_dm}", positions[0]), section(is_dm, positions[1])]
+    listed = [section(listable[i], positions[i]) for i in (0, 1)]
     every = [r for rows, _ in listed for r in rows]
     pairs: dict[Any, Any] = T._one_dm_pairs(c, v) if not cursor else {}
     summaries = T.subtree_summaries(c, v, list(dict.fromkeys([r["id"] for r in every] + list(pairs))))

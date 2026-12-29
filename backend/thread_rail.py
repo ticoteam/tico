@@ -612,6 +612,51 @@ def _flags(c, v, include_held=True, stats=None, open_only=False, settled=None):
     return mentions, held, _home_replies(c, v, seen, settled)
 
 
+def addressed_found(extra=""):
+    return (
+        f"SELECT m.id, m.conversation_id, {PLAIN} AS plain, COALESCE(cv.root_id,cv.id) AS root, m.created_at, m.sender_id{extra} "
+        "FROM message_deliveries d INDEXED BY message_deliveries_addressed_cover CROSS JOIN messages m ON m.id=d.message_id "
+        "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+        f"WHERE d.recipient=? AND {ADDRESSED} AND m.sender_id<>? "
+        f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
+        "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
+        "AND r.created_at>m.created_at AND r.deleted_at IS NULL) AND "
+    )
+
+
+WAITING_THREAD = (
+    "cv.task_id IS NULL AND (m.kind<>'ask' OR m.answered_by_id IS NULL) "
+    f"AND NOT (d.reason='reply' AND m.sender_id LIKE 'bot:%' AND {_bot_home('cv')}) "
+    "AND (m.sender_id LIKE 'human:%' OR m.kind='ask' OR d.reason IN ('mention','reply'))"
+)
+WAITING_TASK = f"cv.task_id IS NOT NULL AND (d.reason IN ('reply','mention') OR {REPLIED_TO_RECIPIENT})"
+
+
+def inbox_deliveries(c, me):
+    """The Inbox and sidebar need both sets. Read the viewer's addressed deliveries once, keeping each set's
+    predicate, root cap and per-root cap separate. Only these unchecked rows are shared within the snapshot."""
+    from . import inbox_threads
+
+    def build():
+        found = addressed_found(", cv.task_id IS NOT NULL AS on_task")
+        ordinary = newest_roots("SELECT * FROM addressed WHERE on_task=0")
+        tasks = newest_roots("SELECT * FROM addressed WHERE on_task=1")
+        sql = (
+            f"WITH addressed AS MATERIALIZED ({found}(({WAITING_THREAD} AND {OPEN_FOR_READER}) OR ({WAITING_TASK}))) "
+            f"SELECT * FROM ({ordinary}) UNION ALL SELECT * FROM ({tasks}) ORDER BY created_at DESC, id DESC"
+        )
+        args = (me, me, me, ATTENTION_SCAN, ATTENTION_EACH, inbox_threads.TASK_MENTIONS, ATTENTION_EACH)
+        groups = ([], [])
+        for row in c.execute(sql, args):
+            item = dict(row)
+            groups[item.pop("on_task")].append(item)
+        return groups
+
+    key = ("rail.inbox_deliveries", me, ATTENTION_SCAN, ATTENTION_EACH, inbox_threads.TASK_MENTIONS)
+    return read_cache.value(c, key, build, shared=True)
+
+
 def _waiting(c, v, seen, include_held=True, stats=None, open_only=False, settled=None):
     """({root id: [message ids]}, {root ids}): the roots that mention the reader, with their open mentions' and asks'
     messages (Catch up's own rule, OPEN_FOR_READER; ids only, the ATTENTION_SCAN roots with the newest, ATTENTION_EACH
@@ -624,21 +669,11 @@ def _waiting(c, v, seen, include_held=True, stats=None, open_only=False, settled
     from . import org_rule_check
 
     me = v.actor
-    found = (
-        f"SELECT m.id, m.conversation_id, {PLAIN} AS plain, COALESCE(cv.root_id, cv.id) AS root, m.created_at "
-        "FROM message_deliveries d INDEXED BY message_deliveries_addressed CROSS JOIN messages m ON m.id=d.message_id "
-        "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
-        f"WHERE d.recipient=? AND {ADDRESSED} AND m.sender_id<>? "
-        f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
-        "AND m.deleted_at IS NULL AND m.superseded_at IS NULL AND (m.kind<>'ask' OR m.answered_by_id IS NULL) "
-        "AND cv.task_id IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
-        f"AND NOT (d.reason='reply' AND m.sender_id LIKE 'bot:%' AND {_bot_home('cv')}) "
-        "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id=m.conversation_id AND r.sender_id=? "
-        "AND r.created_at>m.created_at AND r.deleted_at IS NULL) "
-        "AND (m.sender_id LIKE 'human:%' OR m.kind='ask' OR d.reason IN ('mention','reply'))"
-        + (f" AND {OPEN_FOR_READER}" if open_only else "")
-    )
-    rows = [dict(r) for r in c.execute(newest_roots(found), (me, me, me, ATTENTION_SCAN, ATTENTION_EACH))]
+    if open_only and read_cache.cache(c) is not None:
+        rows, _ = inbox_deliveries(c, me)
+    else:
+        found = addressed_found() + WAITING_THREAD + (f" AND {OPEN_FOR_READER}" if open_only else "")
+        rows = [dict(r) for r in c.execute(newest_roots(found), (me, me, me, ATTENTION_SCAN, ATTENTION_EACH))]
     if stats is not None:
         stats["capped"] = len({r["root"] for r in rows}) >= ATTENTION_SCAN
     mentions = {}
@@ -648,11 +683,20 @@ def _waiting(c, v, seen, include_held=True, stats=None, open_only=False, settled
     # Only a held native post or edit has a place in a thread (`held_thread`), so only those are read: the reader's
     # own candidates, through an index, the oldest ATTENTION_SCAN (org_rule_check.held_for).
     holds = org_rule_check.held_messages(c, v, ATTENTION_SCAN, ("threads", "threads_edit")) if include_held else []
-    for hold in holds:
-        place = org_rule_check.held_thread(c, v, hold["id"])
-        row = T.thread_row(c, place) if place else None
-        if row is not None:
-            held.add(row.get("root_id") or row["id"])
+    if holds:
+        places = {
+            r[0]
+            for r in c.execute(
+                "SELECT COALESCE(NULLIF(json_extract(h.payload,'$.replay.thread_id'),''), m.conversation_id) "
+                "FROM org_rule_holds h LEFT JOIN messages m ON m.id=json_extract(h.payload,'$.replay.message_id') "
+                "WHERE h.id IN (SELECT value FROM json_each(?)) AND h.operation IN ('threads','threads_edit')",
+                (json.dumps([h["id"] for h in holds]),),
+            )
+            if r[0]
+        }
+        rows, _ = T.read_threads(c, v, places)
+        task_privacy.prime_rooms(c, places)
+        held.update(row.get("root_id") or row["id"] for row in rows.values() if T.thread_readable(c, v, row))
     return mentions, held
 
 
@@ -898,7 +942,7 @@ def _count_exact(c, v, items):
         it["new_count"] = n or 1
 
 
-def _walk(c, v, flags, after=None, include_held=True, settled=None):
+def _walk(c, v, flags, after=None, include_held=True, settled=None, *, check_finished_tasks=True):
     """Catch up's items in order, read a batch at a time: the roots that mention the reader first, then the rest, each
     newest activity first. With `include_held` False a root held for the reader's review is an item only for what else
     is in it (the Inbox lists the held write in its Tasks lane). At most CATCH_UP_SCAN roots are looked at in all: a page's cursor carries how many came
@@ -972,15 +1016,12 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
         if position:
             cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
             at = {"at_seq": position[0], "at_id": position[1]}
-        order = _open_tasks(
-            c,
-            v,
-            c.execute(
-                f"SELECT id, activity, task_id FROM (SELECT r.id, r.task_id, {ACTIVITY} AS activity FROM {WALK_FROM} "
-                f"WHERE {OPEN_ROOT} AND {phase}){cond} ORDER BY activity DESC, id DESC",
-                {**args, **at},
-            ).fetchall(),
-        )
+        ordered = c.execute(
+            f"SELECT id, activity, task_id FROM (SELECT r.id, r.task_id, {ACTIVITY} AS activity FROM {WALK_FROM} "
+            f"WHERE {OPEN_ROOT} AND {phase}){cond} ORDER BY activity DESC, id DESC",
+            {**args, **at},
+        ).fetchall()
+        order = _open_tasks(c, v, ordered) if check_finished_tasks else iter(ordered)
         while True:
             batch = min(CATCH_UP_BATCH, CATCH_UP_SCAN - scanned)
             part = list(itertools.islice(order, batch))
@@ -1056,11 +1097,22 @@ def _open_tasks(c, v, order):
     oldest of them."""
     for start in range(0, len(order), CATCH_UP_BATCH):
         part = order[start : start + CATCH_UP_BATCH]
-        shown = {row[0] for row in part if row[2] is None}
-        if len(shown) < len(part):
-            args = {"maybe_new": json.dumps([row[0] for row in part if row[2] is not None])}
-            shown.update(json.loads(_passing(c, [task_open(c, v, "1", args, source=WALK_FROM, per_row=True)], args)))
-        yield from (row for row in part if row[0] in shown)
+        tasks = {row[2] for row in part if row[2] is not None}
+        if tasks:
+            # Only confirmed unfinished tasks bypass task_open. A dangling task link still takes the full check.
+            tasks.difference_update(
+                r[0]
+                for r in c.execute(
+                    f"SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND +status NOT IN ({T.FINISHED_TASKS})",
+                    (json.dumps(sorted(tasks)),),
+                )
+            )
+        if not tasks:
+            yield from part
+            continue
+        args = {"maybe_new": json.dumps([row[0] for row in part if row[2] in tasks])}
+        shown = set(json.loads(_passing(c, [task_open(c, v, "1", args, source=WALK_FROM, per_row=True)], args)))
+        yield from (row for row in part if row[2] not in tasks or row[0] in shown)
 
 
 def _is_bot_home(row, v):
@@ -1346,22 +1398,58 @@ class _NewMessages:
     def _find_candidates(self):
         """The oldest `per` unread messages of every thread the page reads."""
         of = {tid: card for card in self.cards.values() for tid in card.places}
-        found = {}
-        for part in H.chunks(of):
-            for r in self.c.execute(
-                f"SELECT id, conversation_id, seq FROM (SELECT m.id, m.conversation_id, m.seq, ROW_NUMBER() OVER "
-                f"(PARTITION BY m.conversation_id ORDER BY m.seq) AS n FROM {self.subtree}JOIN messages m ON "
-                f"m.conversation_id=s.id AND m.seq>{self.mark} WHERE s.id IN ({','.join('?' * len(part))}) "
-                f"AND {self.unread_sql}) WHERE n<=?",
-                (self.v.actor, *part, self.v.actor, self.v.actor, self.per),
-            ):
-                found.setdefault(r["conversation_id"], []).append((r["id"], r["seq"]))
-        for tid, rows in found.items():
+        for tid, rows in self._candidates(of):
             self._hold(of[tid], tid, rows)
         for card in self.cards.values():
             for mid, tid, seq in card.extras:
                 if tid in card.places:
                     heapq.heappush(card.heap, (card.keys[tid] + [seq], mid, ""))
+
+    def _candidates(self, places, after=0):
+        """Read a bounded prefix by sequence even if none of it is unread. Short and dense threads finish here.
+        A sparse thread seeks the rest from the human index and the reader's deliveries, skipping bot chatter."""
+        sql = (
+            "SELECT s.id, (SELECT json_group_array(json_array(id,seq,unread)) FROM ("
+            f"SELECT m.id, m.seq, ({T.unread_message_sql(me=':me')}) AS unread FROM messages m INDEXED BY messages_thread_seq "
+            f"WHERE m.conversation_id=s.id AND m.seq>MAX(:after, {self.mark}) ORDER BY m.seq LIMIT :probe)) "
+            f"FROM {T._SUBTREE.format(me=':me')}WHERE s.id IN (SELECT value FROM json_each(:ids))"
+        )
+        sparse = {}
+        for part in H.chunks(places):
+            args = {"me": self.v.actor, "ids": json.dumps(part), "probe": self.per * 2, "after": after}
+            for tid, raw in self.c.execute(sql, args):
+                head = json.loads(raw)
+                rows = [(mid, seq) for mid, seq, unread in head if unread]
+                if len(rows) >= self.per or len(head) < args["probe"]:
+                    yield tid, rows[: self.per]
+                else:
+                    sparse[tid] = (head[-1][1], rows)
+        if sparse:
+            yield from self._sparse_candidates(sparse)
+
+    def _sparse_candidates(self, sparse):
+        # A delivery's thread_id can be NULL or stale after a move. Start from the reader's covering index once
+        # for all sparse places, and use the message's current conversation, just as subtree_summaries does.
+        human = (
+            "SELECT m.id, m.seq FROM messages m INDEXED BY messages_thread_human "
+            "WHERE m.conversation_id=t.key AND m.seq>t.value AND m.sender_id LIKE 'human:%' "
+            f"AND {T.unread_message_sql(me=':me')} ORDER BY m.seq LIMIT :per"
+        )
+        sql = (
+            "WITH bots AS MATERIALIZED (SELECT m.conversation_id, m.id, m.seq "
+            "FROM message_deliveries d INDEXED BY message_deliveries_recipient CROSS JOIN messages m ON m.id=d.message_id "
+            "WHERE d.recipient=:me AND m.conversation_id IN (SELECT key FROM json_each(:marks)) "
+            f"AND m.sender_id NOT LIKE 'human:%' AND {T.unread_message_sql(me=':me', delivery='d')}) "
+            f"SELECT t.key, (SELECT json_group_array(json_array(id,seq)) FROM ({human})), "
+            "(SELECT json_group_array(json_array(id,seq)) FROM (SELECT id, seq FROM bots "
+            "WHERE conversation_id=t.key AND seq>t.value ORDER BY seq LIMIT :per)) FROM json_each(:marks) t"
+        )
+        marks = {tid: mark for tid, (mark, _) in sparse.items()}
+        for tid, people, bots in self.c.execute(sql, {"me": self.v.actor, "marks": json.dumps(marks), "per": self.per}):
+            rows = sparse[tid][1]
+            merged = heapq.merge(json.loads(people), json.loads(bots), key=lambda row: row[1])
+            rows.extend(itertools.islice(merged, self.per - len(rows)))
+            yield tid, rows
 
     def _hold(self, card, tid, rows):
         extra = {mid for mid, _, _ in card.extras}
@@ -1377,15 +1465,8 @@ class _NewMessages:
         """Read on in each thread whose held candidates ran out: the next message in tree order may be in it."""
         for tid in [t for t in card.full if not card.left.get(t)]:
             card.full.discard(tid)
-            rows = [
-                (r["id"], r["seq"])
-                for r in self.c.execute(
-                    f"SELECT m.id, m.seq FROM {self.subtree}JOIN messages m ON m.conversation_id=s.id "
-                    f"AND m.seq>{self.mark} WHERE s.id=? AND m.seq>? AND {self.unread_sql} ORDER BY m.seq LIMIT ?",
-                    (self.v.actor, tid, card.last[tid], self.v.actor, self.v.actor, self.per),
-                )
-            ]
-            self._hold(card, tid, rows)
+            for _, rows in self._candidates([tid], card.last[tid]):
+                self._hold(card, tid, rows)
 
     def _take(self, card):
         """The next batch of candidate ids in tree order, at most `per`. A thread is read on in only when one more is
