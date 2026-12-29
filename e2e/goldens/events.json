@@ -3,7 +3,7 @@
     {
       "data": {
         "after": 0,
-        "seq": 129,
+        "seq": 128,
         "topics": [
           "tasks",
           "messages",
@@ -1244,6 +1244,69 @@
       "data": {
         "actor": "runner:<id23>",
         "at": "<time>",
+        "conversation_id": "<conversation>",
+        "id": "<id24>",
+        "message": {
+          "answered_by_id": null,
+          "body": "Drafted the launch plan.",
+          "channel": null,
+          "connection_id": "",
+          "conversation_id": "<conversation>",
+          "created_at": "<time>",
+          "deleted_at": null,
+          "delivered_at": null,
+          "direction": null,
+          "edited_at": null,
+          "expires_at": null,
+          "hidden_at": null,
+          "id": "<id24>",
+          "in_reply_to": "<chat_message>",
+          "kind": "say",
+          "legacy_audience": null,
+          "origin_id": "<id25>@<id4>",
+          "public": 0,
+          "read_at": null,
+          "recipient_id": "human:ana",
+          "refs": {
+            "answers": [
+              "<chat_message>"
+            ],
+            "run": {
+              "job_id": "<chat_message>",
+              "run_id": "<id6>"
+            },
+            "turn_id": "<id6>"
+          },
+          "restricted": 1,
+          "revision": 0,
+          "root_id": "<conversation>",
+          "sender_id": "bot:ops",
+          "seq": 10,
+          "session_agent_id": null,
+          "source": {
+            "kind": "bot",
+            "link": null,
+            "name": "ops"
+          },
+          "source_message_id": null,
+          "superseded_at": null,
+          "thread_id": "<conversation>",
+          "wait_s": null,
+          "withdrawn_at": null
+        },
+        "message_seq": 10,
+        "revision": 0,
+        "root_id": "<conversation>",
+        "seq": 119,
+        "thread_id": "<conversation>"
+      },
+      "event": "messages",
+      "id": "119"
+    },
+    {
+      "data": {
+        "actor": "runner:<id23>",
+        "at": "<time>",
         "counters": {
           "last_seq": 10,
           "last_unread_seq": 10
@@ -1363,79 +1426,16 @@
       "data": {
         "actor": "runner:<id23>",
         "at": "<time>",
-        "conversation_id": "<conversation>",
-        "id": "<id24>",
-        "message": {
-          "answered_by_id": null,
-          "body": "Drafted the launch plan.",
-          "channel": null,
-          "connection_id": "",
-          "conversation_id": "<conversation>",
-          "created_at": "<time>",
-          "deleted_at": null,
-          "delivered_at": null,
-          "direction": null,
-          "edited_at": null,
-          "expires_at": null,
-          "hidden_at": null,
-          "id": "<id24>",
-          "in_reply_to": "<chat_message>",
-          "kind": "say",
-          "legacy_audience": null,
-          "origin_id": "<id25>@<id4>",
-          "public": 0,
-          "read_at": null,
-          "recipient_id": "human:ana",
-          "refs": {
-            "answers": [
-              "<chat_message>"
-            ],
-            "run": {
-              "job_id": "<chat_message>",
-              "run_id": "<id6>"
-            },
-            "turn_id": "<id6>"
-          },
-          "restricted": 1,
-          "revision": 0,
-          "root_id": "<conversation>",
-          "sender_id": "bot:ops",
-          "seq": 10,
-          "session_agent_id": null,
-          "source": {
-            "kind": "bot",
-            "link": null,
-            "name": "ops"
-          },
-          "source_message_id": null,
-          "superseded_at": null,
-          "thread_id": "<conversation>",
-          "wait_s": null,
-          "withdrawn_at": null
-        },
-        "message_seq": 10,
-        "revision": 0,
-        "root_id": "<conversation>",
-        "seq": 123,
-        "thread_id": "<conversation>"
-      },
-      "event": "messages",
-      "id": "123"
-    },
-    {
-      "data": {
-        "actor": "runner:<id23>",
-        "at": "<time>",
         "bot_id": "ops",
         "conversation_id": "<conversation>",
         "job_id": "<chat_message>",
         "run_id": "<id6>",
-        "seq": 125,
+        "seq": 124,
         "started_at": "<time>",
         "state": "completed"
       },
       "event": "runs",
-      "id": "125"
+      "id": "124"
     },
     {
       "data": {
@@ -1443,11 +1443,11 @@
         "at": "<time>",
         "kind": "bot_status",
         "root_id": "<conversation>",
-        "seq": 126,
+        "seq": 125,
         "thread_id": "<conversation>"
       },
       "event": "threads",
-      "id": "126"
+      "id": "125"
     },
     {
       "data": {
@@ -1458,18 +1458,18 @@
         "job_id": "<chat_message>",
         "message_id": "<chat_message>",
         "run_id": "<id6>",
-        "seq": 127,
+        "seq": 126,
         "state": "completed"
       },
       "event": "runs",
-      "id": "127"
+      "id": "126"
     },
     {
       "data": {
         "actor": "runner:<id23>",
         "at": "<time>",
         "bot": "ops",
-        "seq": 128,
+        "seq": 127,
         "status": {
           "bot": "ops",
           "bot_state": "active",
@@ -1487,17 +1487,17 @@
         }
       },
       "event": "bots",
-      "id": "128"
+      "id": "127"
     },
     {
       "data": {
         "actor": "human:ana",
         "area": "goals",
         "at": "<time>",
-        "seq": 129
+        "seq": 128
       },
       "event": "setup",
-      "id": "129"
+      "id": "128"
     }
   ],
   "request": "GET /api/v2/events?after=0",
