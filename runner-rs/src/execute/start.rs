@@ -206,6 +206,21 @@ impl Runner {
         Ok(())
     }
 
+    /// Long work before the turn's start, given up as soon as the turn may no longer start.
+    pub(super) async fn while_may_start<T>(
+        &self,
+        flags: &Flags,
+        work: impl Future<Output = T>,
+    ) -> Result<T, Fail> {
+        let mut work = std::pin::pin!(work);
+        loop {
+            self.may_start(flags)?;
+            if let Ok(done) = tokio::time::timeout(ASK_AGAIN, work.as_mut()).await {
+                return Ok(done);
+            }
+        }
+    }
+
     /// Ask the hub something the turn's start depends on, and ask again while it does not answer: a hub that is
     /// restarting says nothing about this turn, whose lease outlives the restart. Every ask of `started` has the same
     /// `key` and body, so a start the hub took without its answer arriving is answered again rather than refused.

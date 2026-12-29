@@ -733,7 +733,10 @@ impl Runner {
                 if resumed && !voice_call && !other && truthy(config.get("compact_first")) && !truthy(refs.get("command")) {
                     let th = thread.clone().unwrap_or_default();
                     self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
-                    match self.compact_saved(&aid, h, &th, effort.as_deref(), &runtime, rx, segments.last_mut().map(|s| &mut s.meter)).await {
+                    // It can take minutes. A turn that ends meanwhile keeps its session: the host is stopped with it, and the
+                    // server asks the next turn to compact.
+                    let compacted = self.compact_saved(&aid, h, &th, effort.as_deref(), &runtime, rx, segments.last_mut().map(|s| &mut s.meter));
+                    match self.during_drain(&aid, self.while_may_start(&flags, compacted)).await? {
                         Ok(()) => session = Some(crate::continuity::Session::compacted()),
                         Err(error) => {
                             resumed = false;

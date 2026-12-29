@@ -30,8 +30,19 @@ thread_local! {
     pub(super) static KILL_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The next turn panics once its harness is up.
     static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The recording server answers 503 to this many more requests whose path ends so: a hub that is restarting.
-    static HUB_AWAY: RefCell<Option<(&'static str, usize)>> = const { RefCell::new(None) };
+    /// What the recording server answers next to a request whose path ends so, in order, in place of its own answer.
+    static HUB_SAYS: RefCell<Vec<(&'static str, &'static str, Value)>> = const { RefCell::new(vec![]) };
+}
+
+fn hub_says(route: &'static str, status: &'static str, answer: Value) {
+    HUB_SAYS.with(|says| says.borrow_mut().push((route, status, answer)));
+}
+
+/// The hub is restarting for the next `requests` whose path ends in `route`.
+fn hub_away(route: &'static str, requests: usize) {
+    for _ in 0..requests {
+        hub_says(route, "503 Service Unavailable", Value::Null);
+    }
 }
 
 /// Kill the kept app-server `h` went on in, and wait until it has gone, when KILL_KEPT says so. Panic when PANICS does.
@@ -68,7 +79,7 @@ impl Drop for RunControls {
         HOST_CODEX.with(|env| env.borrow_mut().take());
         KILL_KEPT.with(|at| at.set(false));
         PANICS.with(|panics| panics.set(false));
-        HUB_AWAY.with(|away| away.borrow_mut().take());
+        HUB_SAYS.with(|says| says.borrow_mut().clear());
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
         hosts::TEST_STARTS.with(|starts| starts.set(0));
@@ -1734,18 +1745,16 @@ async fn recording_server_start_window(
                     first.next().unwrap_or_default().to_string(),
                 );
                 let body = serde_json::from_slice(&request[head + 4..]).unwrap_or(Value::Null);
-                let away = HUB_AWAY.with(|away| {
-                    away.borrow_mut()
-                        .as_mut()
-                        .filter(|away| path.ends_with(away.0) && away.1 > 0)
-                        .map(|away| away.1 -= 1)
-                        .is_some()
+                let said = HUB_SAYS.with(|says| {
+                    let mut says = says.borrow_mut();
+                    let next = says.iter().position(|(route, _, _)| path.ends_with(*route));
+                    next.map(|at| says.remove(at))
                 });
-                if away {
+                if let Some((_, status, answer)) = said {
                     kept.lock().unwrap().push((method, path, body));
-                    let _ = socket
-                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
+                    let answer = answer.to_string();
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
                     let _ = socket.shutdown().await;
                     return;
                 }
@@ -4563,6 +4572,8 @@ for line in sys.stdin:
     elif method == "thread/compact/start":
         tid = params["threadId"]
         say({"id": i, "result": {}})
+        if m.get("compact") == "hang":
+            continue
         if m.get("compact") == "fail":
             say({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "c1", "status": "failed", "error": {"message": "compaction failed: context too large"}}}})
         else:
@@ -5505,6 +5516,43 @@ async fn compact_first_compacts_a_codex_thread_before_its_turn_and_a_failed_comp
         session_of(&done),
         ("resumed".to_string(), Value::Null, Value::Null)
     );
+}
+
+/// A compaction can take minutes. It ends with a turn that is stopped, loses its lease or is handed back, and the
+/// session is still there for the turn that is asked to compact it next.
+#[tokio::test]
+async fn a_compaction_ends_with_its_turn_and_leaves_the_session() {
+    for end in ["stop", "lost lease", "drain"] {
+        let rig = CodexRig::new().await;
+        rig.turn(0, json!({}), json!({})).await;
+        let first = rig.saved();
+        RENEW_EVERY.with(|v| *v.borrow_mut() = Some(Duration::from_millis(20)));
+        let meanwhile = async {
+            while !rig.methods().iter().any(|m| m == "thread/compact/start") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let stop = json!({"lease_seconds": 90, "stop": true});
+            let lost = json!({"error": {"code": "stale_lease", "detail": "Lease expired"}});
+            match end {
+                "stop" => hub_says("/renew", "200 OK", stop),
+                "lost lease" => hub_says("/renew", "409 Conflict", lost),
+                _ => rig.runner.drain.begin(Instant::now()),
+            }
+        };
+        let config = json!({"compact_first": true});
+        let turn = rig.turn(1, json!({"compact": "hang"}), config);
+        let (done, ()) = tokio::join!(turn, meanwhile);
+        assert_eq!(done["outcome"], "interrupted", "{end}: {done}");
+        assert_eq!(rig.saved(), first, "{end}");
+        // No new session took its place, and the prompt never went out.
+        let methods = rig.methods();
+        let calls = |method: &str| methods.iter().filter(|m| *m == method).count();
+        assert_eq!(
+            (calls("thread/start"), calls("turn/start")),
+            (1, 1),
+            "{end}: {methods:?}"
+        );
+    }
 }
 
 #[test]
@@ -6869,7 +6917,7 @@ async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
 #[tokio::test]
 async fn a_hub_restart_before_a_turn_starts_does_not_move_it_to_its_fallback() {
     for route in ["/start-place", "/started"] {
-        HUB_AWAY.with(|away| *away.borrow_mut() = Some((route, 4)));
+        hub_away(route, 4);
         let (_threads, prompts, completions, _injected, seen, dir) = claude_rig_kept(
             &[json!({"fallback": {"harness": "claude", "model": "synthetic-fallback"}})],
             &[],
@@ -6891,7 +6939,7 @@ async fn a_hub_restart_before_a_turn_starts_does_not_move_it_to_its_fallback() {
 /// Recovery sends a saved result and nothing more, so the turn itself has to outwait a hub that restarts as it ends.
 #[tokio::test]
 async fn a_turn_that_ends_while_the_hub_restarts_still_pushes_its_commits() {
-    HUB_AWAY.with(|away| *away.borrow_mut() = Some(("/complete", 4)));
+    hub_away("/complete", 4);
     let (completion, pushed, offers) = main_lane_memory_pushed().await;
     assert_eq!(completion["outcome"], "completed");
     assert_eq!(pushed, "rewritten");
