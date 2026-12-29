@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from backend import models, performance, scheduler, source_outages, turn_fixer
+from backend import models, org_turns, performance, scheduler, source_outages, start_places, turn_fixer
 from backend.store import H
 from backend.tests.helpers.statement_scope import measuring, recorder
 
@@ -64,8 +64,31 @@ def test_quiet_fleet_statement_count(company, path):
                     assert not result["waits"]
             counts.append(len(sql))
             assert not incidents(c)
-        print(path, counts)
         assert counts[0] == counts[1] > 0
+
+
+def test_finding_reuses_snapshot_summaries_under_writer(company):
+    with company.transaction() as c:
+        add_runners(c, ["b", "a"])
+        turns = org_turns.snapshot(c, company.settings)
+        with trace(c) as sql:
+            found = turn_fixer.finding(c, company.settings, turns)
+        assert [x["label"] for x in found["computers"]] == ["A", "B"]
+        assert not [q for q in sql if "FROM runners_with_state" in q]
+        assert len([q for q in sql if "FROM runner_load_samples" in q]) == 1
+
+
+def test_finding_batches_only_missing_summaries_after_a_write(company):
+    with company.transaction() as c:
+        add_runners(c, ["a", "b"])
+        turns = org_turns.snapshot(c, company.settings)
+        add_runners(c, ["c"])
+        start_places.summary(c, "a", company.settings)
+        with trace(c) as sql:
+            found = turn_fixer.finding(c, company.settings, turns)
+        assert [x["label"] for x in found["computers"]] == ["A", "B", "C"]
+        (batch,) = [q for q in sql if "FROM runners_with_state" in q]
+        assert "'a'" not in batch and "'b'" in batch and "'c'" in batch
 
 
 def incidents(c):

@@ -147,20 +147,25 @@ def free(c, execution):
 
 def finding(c, settings, value):
     """The incident's one finding, from what the server already knows. Bounded: no task, message or login text."""
-    from . import usage_limits
+    from . import read_cache, usage_limits
     from .performance import load_statuses
 
     reasons, oldest, computers = {}, {}, []
     runners = c.execute('SELECT id,label FROM runners WHERE revoked_at IS NULL ORDER BY id').fetchall()
     runner_ids = [r['id'] for r in runners]
     loads = load_statuses(c, runner_ids) if runners else {}
-    default = usage_limits.company(c)
-    # A single computer can reuse its cached summary. For a fleet, batch the summary's own load reads too.
-    if len(runner_ids) == 1:
-        rid = runner_ids[0]
-        summaries = {rid: start_places.summary(c, rid, settings, default)}
-    else:
-        summaries = start_places.summaries(c, runner_ids, settings, default)
+    # org_turns.snapshot caches individual summaries. Reuse them while the writer holds the same snapshot.
+    cached = read_cache.cache(c) or {}
+    summaries = {}
+    missing = []
+    for rid in runner_ids:
+        key = ("start_summary", rid, True)
+        if key in cached:
+            summaries[rid] = cached[key]
+        else:
+            missing.append(rid)
+    if missing:
+        summaries.update(start_places.summaries(c, missing, settings, usage_limits.company(c)))
     for runner in runners:
         here = summaries[runner['id']]
         for wait in here['waits']:
