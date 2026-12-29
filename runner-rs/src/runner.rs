@@ -677,6 +677,8 @@ impl Runner {
                         "Tico runner: could not recover {} (OperationalError); will retry",
                         row.id
                     ));
+                } else if e.status == 401 {
+                    return; // the hub does not know this computer now, which says nothing about its results
                 } else if e.refused() {
                     let bot = serde_json::from_str::<Value>(&row.payload)
                         .ok()
@@ -775,6 +777,15 @@ impl Runner {
     /// Readiness and the heartbeat. `full` re-reads this computer's bots from the server; without it the last
     /// answer stands and the heartbeat goes only when `forced`, changed, or HEARTBEAT_LIVE_S has passed.
     pub async fn maintain(self: &Arc<Self>, full: bool, forced: bool) -> Result<(), ApiError> {
+        let checked_in = self.check_in(full, forced).await;
+        // A hub that refuses this computer's heartbeat still takes its saved results. One that is down takes neither.
+        if !checked_in.as_ref().is_err_and(is_hub_down) {
+            self.recover_output().await;
+        }
+        checked_in
+    }
+
+    async fn check_in(self: &Arc<Self>, full: bool, forced: bool) -> Result<(), ApiError> {
         // First, so a panic later in this pass (or one that keeps recurring here) is still sent.
         crate::panics::report(&self.client).await;
         let repository_rows = if full {
@@ -1191,7 +1202,6 @@ impl Runner {
             dir.join("runtimes.json"),
             Value::Object(runtimes).to_string(),
         );
-        self.recover_output().await;
         Ok(())
     }
 }
@@ -2298,6 +2308,66 @@ pub(crate) mod tests {
             "{}",
             seen[0]
         );
+    }
+
+    /// What a refused heartbeat does to a result an outage left here: the requests the hub got, and what is still saved.
+    async fn heartbeat_refused(status: &'static str, taken: bool) -> (Vec<String>, usize) {
+        // A pass sends the panics another test noted for itself.
+        let _one = crate::panics::TEST_LOCK.lock().await;
+        let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
+            if path.contains("/attempts/") && taken {
+                crate::drive::tests::events_taken(body)
+            } else if path.ends_with("/runners/heartbeat") || path.contains("/attempts/") {
+                let error = json!({"code": "synthetic", "detail": "Synthetic refusal"});
+                (status, json!({ "error": error }))
+            } else {
+                ("200 OK", json!({}))
+            }
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!(
+            "tico-refused-heartbeat-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = Config::load(&path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let state = State::open(&dir.join("state")).unwrap();
+        let runner = Arc::new(Runner::new(config, client, state));
+        let attempt = json!({"id": "a1", "bot": "ops"});
+        runner.state.record(&attempt).unwrap();
+        runner.state.phase("a1", "running").unwrap();
+        let done = json!({"outcome": "completed", "text": "Done."});
+        runner
+            .state
+            .finish("a1", done.as_object().unwrap())
+            .unwrap();
+        let checked_in = runner.maintain(false, true).await;
+        assert!(checked_in.is_err(), "the heartbeat was refused");
+        let left = runner.state.unfinished().unwrap().len();
+        std::fs::remove_dir_all(dir).unwrap();
+        let seen = seen.lock().unwrap().clone();
+        (seen, left)
+    }
+
+    #[tokio::test]
+    async fn a_saved_result_goes_to_a_hub_that_refuses_the_heartbeat() {
+        let (seen, left) = heartbeat_refused("400 Bad Request", true).await;
+        assert!(
+            seen.iter()
+                .any(|r| r.contains("/attempts/a1/complete") && r.contains("Done.")),
+            "{seen:?}"
+        );
+        assert_eq!(left, 0);
+    }
+
+    /// A hub that does not know this computer's credential refuses everything it sends, not this result.
+    #[tokio::test]
+    async fn a_saved_result_outlasts_a_hub_that_does_not_know_this_computer() {
+        let (seen, left) = heartbeat_refused("401 Unauthorized", false).await;
+        assert_eq!(left, 1, "{seen:?}");
     }
 
     #[test]
