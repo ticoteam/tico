@@ -65,7 +65,7 @@ def wait(c, rid, row, server, kind):
 
 
 def heartbeat(c, rid, release):
-    from . import runner_versions as versions
+    from . import events, runner_versions as versions
 
     server = releases.version()
     if not releases.parse(release) or not versions.outdated(release, server) or versions.incompatible(release, server):
@@ -103,8 +103,11 @@ def heartbeat(c, rid, release):
     if not restarting and (not since or H.shift(since, seconds=versions.NUDGE_AFTER_S) > H.now()):
         if _busy(c, rid):
             return
-    c.execute(
+    changed = c.execute(
         """INSERT INTO registry_metadata(key,value) VALUES(?,?)
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value""",
         ("pool-update:" + place["pool_id"], _grant(rid, release)),
     )
+    if changed.rowcount:
+        # A sync makes even a connected runner ask for desired again instead of trusting its stream's old release.
+        events.tell_runners(c, "assignments", "SELECT ? AS rid", (rid,))

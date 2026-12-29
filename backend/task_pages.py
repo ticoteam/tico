@@ -200,17 +200,40 @@ def newest_for_task(conn: "sqlite3.Connection", task_id: str, stage_id: str) -> 
     )
 
 
-def earlier(conn: "sqlite3.Connection", task_id: str, visit_id: str) -> Row | None:
-    """The page that counted last on an earlier visit of the task, any stage: the newest current page of a visit
-    other than `visit_id`, with that visit's `stage_id`. What an OK that names nothing to show shows (the QA page at
-    OK release, #3784). None when no earlier visit had one."""
-    return _one(
-        conn,
-        "SELECT p.file_id, p.version, p.requirement_id, v.stage_id FROM requirement_pages p "
-        "JOIN visits v ON v.id = p.visit_id WHERE v.task_id=? AND v.id<>? AND p.replaced_at IS NULL "
-        "ORDER BY v.entered_at DESC, p.created_at DESC, p.id DESC LIMIT 1",
-        (task_id, visit_id),
+_EARLIER = (
+    " FROM requirement_pages p JOIN visits v ON v.id=p.visit_id "
+    "WHERE v.task_id=%s AND v.id<>%s AND p.replaced_at IS NULL "
+    "ORDER BY v.entered_at DESC, p.created_at DESC, p.id DESC LIMIT 1"
+)
+
+
+def prime_earlier(conn: "sqlite3.Connection", pairs: "Iterable[tuple[str, str]]") -> list[Row]:
+    """Seed earlier() for these task and open visit pairs, including misses. Only the winning page crosses into Python."""
+    values = _snapshot(conn)
+    if values is None:
+        return []
+    wanted = sorted({pair for pair in pairs if ("earlier", *pair) not in values})
+    if not wanted:
+        return []
+    sql = (
+        "SELECT j.key,p.file_id,p.version,p.requirement_id,v.stage_id FROM json_each(?) j "
+        "JOIN requirement_pages p ON p.id=(SELECT p.id" + _EARLIER % ("j.value->>0", "j.value->>1") + ") "
+        "JOIN visits v ON v.id=p.visit_id"
     )
+    found: dict[tuple[str, str], Row] = {}
+    for index, fid, version, requirement, stage in conn.execute(sql, (json.dumps(wanted),)):
+        found[wanted[index]] = {"file_id": fid, "version": version, "requirement_id": requirement, "stage_id": stage}
+    for pair in wanted:
+        values[("earlier", *pair)] = found.get(pair)
+    return [dict(row) for row in found.values()]
+
+
+def earlier(conn: "sqlite3.Connection", task_id: str, visit_id: str) -> Row | None:
+    """The newest current page on another visit, with its stage, for an OK that names nothing to show."""
+    from . import read_cache
+
+    sql = "SELECT p.file_id,p.version,p.requirement_id,v.stage_id" + _EARLIER % ("?", "?")
+    return read_cache.value(conn, ("earlier", task_id, visit_id), lambda: _one(conn, sql, (task_id, visit_id)))
 
 
 def _refuse(conn: "sqlite3.Connection", by: str, rule: str, detail: str, task_id: str | None = None) -> NoReturn:

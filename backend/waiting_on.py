@@ -1024,20 +1024,16 @@ def prime(
     visits = sorted({str(row["visit"]["id"]) for row in rows if row.get("visit")})
     from . import task_asks
 
-    # Each OK's grant on them (task_asks.bound, which `of` asks of every OK, and task_asks.grant, which a reader's
-    # view of each asks): one statement for them all.
-    oks = [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT id FROM requirements WHERE kind='ok' AND visit_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(visits),),
-        )
-    ]
+    # The requirements are already in the snapshot. Include stage OKs too, so earlier_page and about
+    # need no individual grant lookups, even for a stage with no grant.
+    stages = {str(row["stage_id"]) for row in rows if row.get("visit")}
+    oks = {str(req["id"]) for stage in stages for req in R.on_stage(conn, stage) if req["kind"] == "ok"}
+    oks.update(str(req["id"]) for visit in visits for req in R.on_visit(conn, visit) if req["kind"] == "ok")
     grants = {
         str(row["requirement_id"]): row
         for row in conn.execute(
             task_asks.GRANT_SQL.replace("requirement_id=?", "requirement_id IN (SELECT value FROM json_each(?))"),
-            (json.dumps(oks),),
+            (json.dumps(sorted(oks)),),
         )
     }
     read_cache.prime(conn, task_asks.BOUND_SQL, {(rid,): (1,) if rid in grants else None for rid in oks})
@@ -1631,6 +1627,21 @@ def _pinned(conn: "sqlite3.Connection", ask: Row) -> list[str] | None:
     return out
 
 
+def prime_earlier_pages(conn: "sqlite3.Connection", rows: Iterable[Row]) -> None:
+    """Batch the earlier pages and their audience rows for stage OKs that name no page of their own."""
+    from . import files, task_pages
+
+    pairs = [
+        (str(row["id"]), str(row["visit"]["id"]))
+        for row in rows
+        if row.get("visit") and any(r["kind"] == "ok" and not r.get("shows") for r in R.on_stage(conn, row["stage_id"]))
+    ]
+    pages = task_pages.prime_earlier(conn, pairs)
+    if pages:
+        files.restricted_page_rows(conn, {p["file_id"] for p in pages})
+        E.prime_parts(conn, (p["stage_id"] for p in pages), ())
+
+
 def _earlier(conn: "sqlite3.Connection", item: Row, requirement: Row) -> Row | None:
     """The page a stage's OK that names nothing to show shows from an earlier stage (task_calls.earlier_page): only a
     page with no audience of its own, which reads as its task does, so the version is one for everyone it asks."""
@@ -1724,6 +1735,9 @@ def _lists(
     # and title, read beside them in one statement. `reviews`: what the linked PRs' reviews covered, which a page's ask
     # reads (task_requirements._new_heads); a pass that reads no page would pay for it.
     read = prime(conn, task_ids, slim=True, reviews=True)
+    if snoozes:
+        snoozed_visits = {ref.partition(":")[0] for _, ref in snoozes}
+        prime_earlier_pages(conn, (row for row in read.values() if _visit_id(row) in snoozed_visits))
     names = _numbers_and_titles(conn, task_ids)
     # Each Paused entry's bots and tasks, as sets beside its ordered lists: a cause many tasks share is looked up once.
     members: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
