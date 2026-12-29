@@ -8,7 +8,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 
 use crate::hosts::Events;
-use crate::redact::{self, Redactor};
+use crate::redact::{self, Merged, Redactor};
 
 const BYTES: usize = 64 * 1024;
 const LINES: usize = 200;
@@ -145,6 +145,7 @@ impl Stderr {
             let mut pending = Vec::new();
             let mut oversized = false;
             let mut dirty = false;
+            let mut every = Merged::default();
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
                 tokio::select! {
@@ -156,7 +157,7 @@ impl Stderr {
                         if n == 0 {
                             if !pending.is_empty() || oversized {
                                 kept.push(if oversized { "[oversized stderr line omitted]".into() } else {
-                                    kept.scrubbed(&pending, &scrub)
+                                    kept.scrubbed(&pending, &scrub, &mut every)
                                 });
                                 dirty = true;
                             }
@@ -168,7 +169,7 @@ impl Stderr {
                         for b in &buf[..n] {
                             if *b == b'\n' {
                                 let line = if oversized { "[oversized stderr line omitted]".into() } else {
-                                    kept.scrubbed(&pending, &scrub)
+                                    kept.scrubbed(&pending, &scrub, &mut every)
                                 };
                                 kept.push(line);
                                 pending.clear();
@@ -191,13 +192,13 @@ impl Stderr {
     }
 
     /// `line` with the process's own secrets (`scrub`, its environment's) and every lent attempt's taken out, all
-    /// matched at once (Redactor::merged): one secret that begins another never leaves the other's rest behind.
-    fn scrubbed(&self, line: &[u8], scrub: &Redactor) -> String {
+    /// matched at once (`every`): one secret that begins another never leaves the other's rest behind.
+    fn scrubbed(&self, line: &[u8], scrub: &Redactor, every: &mut Merged) -> String {
         let lent = self.4.lock().unwrap().clone();
         let mut all = vec![scrub];
         all.extend(lent.iter().map(|r| r.as_ref()));
-        let every = Redactor::merged(&all);
-        safe(&String::from_utf8_lossy(&every.scrub_bytes(line)), &every)
+        let every = every.of(&all);
+        safe(&String::from_utf8_lossy(&every.scrub_bytes(line)), every)
     }
 
     /// The process runs for an attempt whose secrets `redactor` holds, those added later too: what it says from now on
@@ -398,6 +399,31 @@ mod tests {
                 "{lent} {shown:?}"
             );
         }
+    }
+
+    #[test]
+    fn stderr_lines_share_one_masker_until_there_is_more_to_hide() {
+        let own = Redactor::new(&["synthetic-own-value".to_string()]);
+        let first = Arc::new(Redactor::new(&["synthetic-first-turn".to_string()]));
+        let tail = Stderr::default();
+        tail.lend(Some(first.clone()));
+        let mut every = Merged::default();
+        let mut say = |line: &str| tail.scrubbed(line.as_bytes(), &own, &mut every);
+        let before = redact::builds();
+        for _ in 0..50 {
+            assert_eq!(say("synthetic-own-value synthetic-first-turn"), "•••• ••••");
+        }
+        // One, and any a turn of another test needs: masking looks at every turn running.
+        assert!(redact::builds() - before < 10);
+        // A value, a code and a redactor that come later are hidden from the next line on.
+        first.add(&["synthetic-later-value".to_string()]);
+        assert_eq!(say("synthetic-later-value"), "••••");
+        first.add_codes(&["135791".to_string()]);
+        assert_eq!(say("code 135791"), "code ••••");
+        tail.lend(Some(Arc::new(Redactor::new(&[
+            "synthetic-second-turn".to_string()
+        ]))));
+        assert_eq!(say("synthetic-second-turn"), "••••");
     }
 
     #[tokio::test]

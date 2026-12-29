@@ -10,6 +10,7 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, Input, MatchKind};
@@ -228,6 +229,12 @@ fn login_values(secrets: &[String]) -> BTreeSet<String> {
     found
 }
 
+/// How many matchers this thread has built.
+#[cfg(test)]
+pub(crate) fn builds() -> usize {
+    BUILDS.with(std::cell::Cell::get)
+}
+
 fn build(secrets: &[String]) -> Built {
     build_values(values(secrets))
 }
@@ -372,6 +379,32 @@ pub struct Redactor {
     /// Authenticator codes the browser typed: too short to mask inside other text, so only a whole run of digits
     /// equal to one is; the newest few are kept.
     codes: RwLock<Vec<String>>,
+    /// How many times it was given something new to hide (`Merged`).
+    learned: AtomicU64,
+}
+
+/// `Redactor::merged` kept between texts: a process's stderr is masked a line at a time, and a build for each line is
+/// milliseconds of one core.
+#[derive(Default)]
+pub struct Merged(Option<(Vec<u64>, Redactor)>);
+
+impl Merged {
+    /// Every value of `all` in one redactor, built again only once one was added to `all` or learned something new.
+    /// `all` only ever grows.
+    pub fn of(&mut self, all: &[&Redactor]) -> &Redactor {
+        // Read before the values are: one learned in between is built in at the next text at the latest.
+        let learned: Vec<u64> = all
+            .iter()
+            .map(|r| r.learned.load(Ordering::SeqCst))
+            .collect();
+        if self.0.as_ref().is_some_and(|(had, _)| *had != learned) {
+            self.0 = None;
+        }
+        &self
+            .0
+            .get_or_insert_with(|| (learned, Redactor::merged(all)))
+            .1
+    }
 }
 
 /// `data` with every whole run of digits that equals one of `codes` masked, or None when there is none.
@@ -543,6 +576,7 @@ impl Redactor {
         Redactor {
             inner: RwLock::new(build(secrets)),
             codes: RwLock::new(vec![]),
+            learned: AtomicU64::new(0),
         }
     }
 
@@ -557,8 +591,8 @@ impl Redactor {
     fn hide(&self, chosen: BTreeSet<String>) {
         let mut inner = self.inner.write().unwrap();
         for value in chosen {
-            if !inner.values.contains(&value) {
-                inner.fresh.insert(value);
+            if !inner.values.contains(&value) && inner.fresh.insert(value) {
+                self.learned.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -589,6 +623,9 @@ impl Redactor {
             .map(|c| c.trim())
             .filter(|c| c.len() >= 6 && c.bytes().all(|b| b.is_ascii_digit()))
         {
+            if !kept.iter().any(|k| k == c) {
+                self.learned.fetch_add(1, Ordering::SeqCst);
+            }
             kept.retain(|k| k != c);
             kept.push(c.to_string());
         }
@@ -638,6 +675,7 @@ impl Redactor {
         Redactor {
             inner: RwLock::new(build_values(values)),
             codes: RwLock::new(codes),
+            learned: AtomicU64::new(0),
         }
     }
 
