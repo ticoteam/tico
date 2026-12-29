@@ -543,15 +543,24 @@ impl Runner {
     }
 
     async fn stop_host(&self, host: &Host, aid: &str) {
-        if let Host::Codex(codex) = host {
-            for report in codex.finish_turn().await {
-                let _ = self
-                    .state
-                    .append_off(aid, "diagnostic", report.clone())
-                    .await;
+        let reports = match host {
+            Host::Codex(codex) => codex.finish_turn().await,
+            Host::Pi(pi) => {
+                pi.stop().await;
+                pi.take_reports()
             }
-        } else {
-            host.stop().await;
+            _ => {
+                host.stop().await;
+                vec![]
+            }
+        };
+        self.leftovers(aid, reports).await;
+    }
+
+    /// Keeps what a harness says of the commands it left running with the run (crate::turn_sweep).
+    async fn leftovers(&self, aid: &str, reports: Vec<Value>) {
+        for report in reports {
+            let _ = self.state.append_off(aid, "diagnostic", report).await;
         }
     }
 

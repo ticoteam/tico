@@ -1375,7 +1375,8 @@ impl Host {
         match self {
             Host::Claude(h) => h.set_attempt(aid),
             Host::Codex(h) => h.set_attempt(redactor),
-            _ => (),
+            Host::Pi(h) => h.set_attempt(redactor),
+            Host::Antigravity(_) => (),
         }
     }
 

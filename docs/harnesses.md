@@ -160,7 +160,9 @@ stops it after 15 minutes unused, when the runner stops, or when its turn did no
 token file of its own (`tico-file:`), which holds the running attempt's token and is blanked between attempts. A turn
 that would start pi differently starts it again on the same session: a different model, a changed environment or granted
 secret (a new GitHub token too), a different agent folder (MCP servers, Compact at). A new effort is pi's
-`set_thinking_level`. A pi that exits fails its turn (`process_exit`); the next turn starts it again on the same
+`set_thinking_level`. Programs pi's commands leave running stay
+with a kept pi and are stopped with it (`turn_sweep.rs`), those in a session of their own included; a turn whose pi is
+stopped at its end names them in its diagnostics. A pi that exits fails its turn (`process_exit`); the next turn starts it again on the same
 session. A message sent while a turn runs is pi's `steer` (`steer`): pi writes it in after the turn's current tool
 calls, before its next model call. One steered in after the turn's last model call is sent as a new prompt within the
 same turn. One pi had not yet read when the turn ended is taken back out of its queue and waits for the next turn. A

@@ -1972,6 +1972,7 @@ impl Runner {
                     Default::default()
                 };
                 let back = pi.release(kept, &owner, held).await;
+                self.leftovers(&aid, pi.take_reports()).await;
                 vault.turn_user = vault.turn_user.take().or(back.user);
                 vault.relay = vault.relay.take().or(back.relay);
             }
