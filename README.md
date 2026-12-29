@@ -8,11 +8,19 @@ The open-source operating system for a team of humans and AI agents. Free foreve
 [![Release](https://img.shields.io/github/v/release/ticoteam/tico)](https://github.com/ticoteam/tico/releases/latest)
 [![Discussions](https://img.shields.io/github/discussions/ticoteam/tico)](https://github.com/ticoteam/tico/discussions)
 
-[Website](https://tico.dev) · [Download](https://tico.dev/download) · [Docs](docs/README.md) · [Tico Cloud](https://tico.dev) · [Discussions](https://github.com/ticoteam/tico/discussions)
+[Website](https://tico.dev) · [Download](https://tico.dev/download) · [Docs](docs/README.md) · [llms.txt](llms.txt) · [Tico Cloud](https://tico.dev) · [Discussions](https://github.com/ticoteam/tico/discussions)
 
 ![Tico Company overview in the Acme Lights demo](docs/images/company-overview.png)
 
 *(The app refers to AI teammates as agents; older docs and the [glossary](docs/glossary.md) also call them bots.)*
+
+## About Tico
+
+Tico is not an agent harness — it is a **company harness**.
+
+I built Tico to run AI agents across several real companies where we use them every day. It includes features for building software factories, but its primary focus is **go-to-market and the rest of the business** — sales, marketing, support, operations, inbox, meetings, finance, and research.
+
+Today, Tico runs in production across **7 companies representing over $100M in combined revenue**. We are sharing it under Apache-2.0 to see what is helpful to the community. Everything is free to self-host; the same team running Tico in production also offers optional services to make implementation easier, including Tico Cloud, Support, Advisory, and full implementation services ([read more](docs/about.md) · [pricing](https://tico.dev/pricing)).
 
 ## A backend with two open edges
 

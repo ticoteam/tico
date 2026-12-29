@@ -141,7 +141,7 @@ Background refresh preserves your draft, focus and scroll position.
 ### Talk to a person on tico.team/setup
 
 A visitor planning their team on the public setup page, with no Tico yet, can press **Talk to a person**. The page files a
-ticket of kind `setup-website` at HQ, from `https://tico.team` only, whether or not the page's assistant is connected:
+ticket of kind `setup-website` at HQ, from `https://tico.dev` (and legacy `https://tico.team`) only, whether or not the page's assistant is connected:
 their email, the tab they were on, the mode (`browser` when the page plans on its own, `server` when the assistant is
 connected), how many messages they had sent, a note if they wrote one, and their plan only if they ticked to send it.
 Never the chat. The ticket's text is fixed ("A visitor on tico.team/setup asked to talk to a person." and those fields);
