@@ -612,7 +612,7 @@ def move(c: Connection, entry: Row, generation: int) -> bool:
     bot, runner, base = entry["bot"], entry["runner_id"], entry["base_runner"]
     # An install that never stored its inbox-only computers seeds them from who sits where: stored before the move, so
     # Base left holding only inbox bots is not taken for an inbox-only computer its guest may not come back to.
-    isolation.inbox_only(c, people.roster(c), save=True)
+    isolation.inbox_only(c, people.roster(c, shared=True), save=True)
     if not c.execute(
         "UPDATE assignments SET runner_id=?,generation=?,updated_at=?,updated_by=? "
         "WHERE bot=? AND runner_id=? AND generation=?",
@@ -819,7 +819,7 @@ def placement_allowed(c: Connection, base: str, runner_id: str) -> bool:
     isolation: Any = inbox_isolation
     people: Any = views
     return browser_commands.host_id(c) not in (base, runner_id) and not (
-        {base, runner_id} & isolation.inbox_only(c, people.roster(c))
+        {base, runner_id} & isolation.inbox_only(c, people.roster(c, shared=True))
     )
 
 
@@ -879,7 +879,7 @@ def may_host(c: Connection, bot: str, runner_id: str) -> bool:
     isolation: Any = inbox_isolation
     people: Any = views
     try:
-        isolation.check(c, bot, runner_id, people.roster(c))
+        isolation.check(c, bot, runner_id, people.roster(c, shared=True))
         browser_commands.check_placement(c, bot, runner_id)
     except Problem:
         return False

@@ -1148,6 +1148,8 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
         with deps.store.read() as c:
             return request.app.state.execution.plan_claim(c, request.state.identity, body, failed=failed, skip=stale)
 
+    # Only a pick from _idle_claim proves the notice sweep was empty. plan() skips that check.
+    notices_checked = bool(selected)
     # A job whose checks raised on this snapshot is held by the write below, which takes the next candidate.
     if not selected and not failed:
         selected.append(plan())
@@ -1167,6 +1169,7 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
             request.state.identity,
             body,
             **chosen,
+            notices_checked=notices_checked,
             maintained=True,
             failed=failed,
             finance_for=finance_for,

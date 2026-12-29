@@ -437,7 +437,7 @@ def _bot_rows(c):
 
 
 _CTX_PARTS = {
-    "roster": lambda ctx: G._roster(ctx.c),
+    "roster": lambda ctx: G._roster(ctx.c, shared=True),
     "configs": lambda ctx: G._configs(ctx.c),
     "people": lambda ctx: ctx["roster"].get("people") or [],
     # Reversed: the first of two entries with one id names it.
@@ -653,8 +653,13 @@ def _active_data(c):
     return row_clock.active_rules(c, ACTIVE_SQL, _build_active)
 
 
+def active_shared(c):
+    """Active rules in order. The tuple and everything in its rows are shared for read-only use."""
+    return _active_data(c)[0]
+
+
 def _active(c):
-    return [deepcopy(row) for row in _active_data(c)[0]]
+    return [deepcopy(row) for row in active_shared(c)]
 
 
 def any_active(c, ask=False):
