@@ -13,7 +13,9 @@ manager (the nudge in backend/stranded_resume.py). Release, PR, queue and other 
 dispatched without a permit is recorded as unpermitted and counted, not blocked.
 
 A bot's token cannot start a workflow, so Tico starts its permitted run (`ci_start`): remote-run.yml on main and nothing
-else, once per permit, at the size and time limit the permit was given, for a bot that may write to the repository.
+else, once per permit, at the size and time limit the permit was given, for a bot that may write to the repository. It
+cancels that run too while GitHub has no runner for it (`ci_cancel`), so remote.py can start it again on the CI pool. A
+start GitHub clearly refused and a cancelled run cost the ticket nothing.
 
 Today's share is the CI budget's amount in the window of today (Finance's in_window); no amount means no daily gate.
 Its spend is what posted to 6150 today plus the holds placed on it (source "ci") that have not posted yet.
@@ -56,6 +58,7 @@ SWEEP_SECONDS = 30.0  # a pass reads jobs no longer than this; the rest wait for
 SWEEP_FAILURES = 3  # after this many failed job reads GitHub is in trouble: the rest wait for the next pass
 WORKFLOW = "remote-run.yml"  # the one workflow Tico starts for a bot; it holds no secrets
 STARTED = "started by Tico"  # the reason of a permitted run Tico has started, so one permit starts one run
+WAITING = ("queued", "waiting", "pending", "requested")  # a run no runner has picked up yet
 REMOTE_TITLE = re.compile(r"Remote run ([0-9a-f]{12})")
 REMOTE_ID = re.compile(r"[0-9a-f]{12}")
 CPU_LABEL = re.compile(r"(\d+)cpu")
@@ -89,6 +92,13 @@ class Start(Contract):
     ref: str = Field(pattern=r"^[0-9a-f]{40}$")
     command: str = Field(min_length=1, max_length=20_000)
     setup: Literal["python", "browser", "rust", "all"]
+
+
+class Cancel(Contract):
+    """A started run that still waits for a runner: remote.py's id and GitHub's, which must name the same run."""
+
+    remote_id: str
+    github_run_id: int = Field(gt=0)
 
 
 class Extension(Contract):
@@ -302,6 +312,15 @@ def may_ask(c: sqlite3.Connection, who: Any, auth: Any, task: dict[str, Any]) ->
     )
 
 
+def over_share(c: sqlite3.Connection, cents: int, at: str) -> int | None:
+    """Today's CI share when `cents` more would pass it; None when they fit, or there is no daily gate."""
+    found, share = area_hooks.finance().ci_day_share(c, at)
+    book = area_hooks.finance().ci_book(c)
+    if share is None or found is None or book is None:
+        return None
+    return share if area_hooks.finance().ci_day_spent(c, book, found, at) + cents > share else None
+
+
 def permit(
     c: sqlite3.Connection, who: str, body: Permit, rate: float, minutes_per_ticket: int, at: str
 ) -> dict[str, Any]:
@@ -329,12 +348,12 @@ def permit(
     if used >= cap:
         why = f"ticket {task['number'] or task['id']} has used its {cap} VM-minutes"
         return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
+    full = over_share(c, reserve, at)
+    if full is not None:
+        why = f"today's CI share (${full / 100:,.2f}) has no room for this run"
+        return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
     found, share = area_hooks.finance().ci_day_share(c, at)
     book = area_hooks.finance().ci_book(c)
-    if share is not None and found is not None and book is not None:
-        if area_hooks.finance().ci_day_spent(c, book, found, at) + reserve > share:
-            why = f"today's CI share (${share / 100:,.2f}) has no room for this run"
-            return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
     hold_id = ""
     if share is not None and found is not None and book is not None and reserve > 0:
         allowed, hold_id = area_hooks.finance().ci_reserve(
@@ -364,6 +383,30 @@ def claim(c: sqlite3.Connection, who: str, remote_id: str, at: str) -> tuple[int
     return int(row["cpus"]), int(row["requested_minutes"])
 
 
+def give_back(c: sqlite3.Connection, remote_id: str, at: str) -> None:
+    """A run that never ran frees its ticket's minutes and its estimate. Its permit stays spent, and a run that shows up
+    after all is still priced by the sweep."""
+    row = c.execute(
+        "SELECT id, hold_id FROM ci_runs WHERE remote_id=? AND kind='builder' AND seen_at=''", (remote_id,)
+    ).fetchone()
+    if row is None:
+        return
+    c.execute("UPDATE ci_runs SET requested_minutes=0 WHERE id=?", (row["id"],))
+    if row["hold_id"]:
+        area_hooks.finance().ci_release(c, str(row["hold_id"]), at)
+
+
+def movable(c: sqlite3.Connection, who: str, remote_id: str, rate: float, at: str) -> None:
+    """Refuse unless `remote_id` is the asker's own permitted run and the CI pool's machine that replaces it fits today's
+    share: a free run that would be refused there keeps its place in GitHub's queue."""
+    row = c.execute("SELECT * FROM ci_runs WHERE remote_id=? AND kind='builder'", (remote_id,)).fetchone()
+    if row is None or row["bot"] != who or row["status"] != "permitted" or row["seen_at"]:
+        raise Problem("ci_permit", "You have no waiting run with this id", 409)
+    extra = cents_for(int(row["requested_minutes"]), CPUS[-1], rate) - int(row["reserve_cents"])
+    if over_share(c, extra, at) is not None:
+        raise Problem("ci_no_room", "Today's CI share has no room for this run on Tico's own machines", 409)
+
+
 def may_write(c: sqlite3.Connection, settings: "Settings", github_app: "GitHubApp", who: Any, repo: str) -> bool:
     """Whether the asker is a bot whose own GitHub token could write to `repo` this turn."""
     from . import github_app as G
@@ -376,7 +419,7 @@ def may_write(c: sqlite3.Connection, settings: "Settings", github_app: "GitHubAp
 
 
 def start_token(github_app: "GitHubApp", repo: str) -> str:
-    """A token that may start workflows on `repo`. It stays on the server: the asker never gets it."""
+    """A token that may start and cancel workflow runs on `repo`. It stays on the server: the asker never gets it."""
     try:
         return cast(str, cast(Any, github_app).mint([repo], {"actions": "write", "metadata": "read"})[0])
     except Problem as problem:
@@ -387,8 +430,8 @@ def _unavailable() -> Problem:
     return Problem("ci_start_unavailable", "Tico cannot start this bot's test runs on this repository", 409)
 
 
-def dispatch(github_app: "GitHubApp", repo: str, token: str, body: Start, cpus: int, minutes: int) -> None:
-    """Start the run. The workflow comes from main, so a branch can't change what a remote run may do."""
+def dispatch(github_app: "GitHubApp", repo: str, token: str, body: Start, cpus: int, minutes: int) -> int:
+    """Ask GitHub to start the run: its HTTP status. The workflow comes from main, so a branch can't change what a remote run may do."""
     inputs = {"id": body.remote_id, "ref": body.ref, "command": body.command, "setup": body.setup}
     response = cast(Any, github_app)._call(
         "POST",
@@ -396,8 +439,23 @@ def dispatch(github_app: "GitHubApp", repo: str, token: str, body: Start, cpus: 
         headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"},
         json={"ref": "main", "inputs": {**inputs, "cpus": str(cpus), "minutes": str(minutes)}},
     )
-    if response.status_code not in (200, 204):
-        raise Problem("ci_start_failed", f"GitHub did not start the run (HTTP {response.status_code})", 502)
+    return int(response.status_code)
+
+
+def cancel_waiting(github_app: "GitHubApp", repo: str, token: str, body: Cancel) -> None:
+    """Cancel the run on GitHub, once GitHub says it is this very remote run and no runner has picked it up."""
+    path = f"/repos/{quote(repo, safe='/')}/actions/runs/{body.github_run_id}"
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
+    found = cast(Any, github_app)._call("GET", path, headers=headers)
+    run: dict[str, Any] = found.json() if found.status_code == 200 else {}
+    title = REMOTE_TITLE.fullmatch(str(run.get("display_title") or ""))
+    if kind_of(run) != "remote" or title is None or title.group(1) != body.remote_id:
+        raise Problem("ci_run_unknown", "GitHub does not show this run as your test run", 409)
+    if run.get("status") not in WAITING:
+        raise Problem("ci_run_started", "This run is not waiting for a runner", 409)
+    response = cast(Any, github_app)._call("POST", path + "/cancel", headers=headers)
+    if response.status_code != 202:
+        raise Problem("ci_cancel_failed", f"GitHub did not cancel the run (HTTP {response.status_code})", 502)
 
 
 def extend(c: sqlite3.Connection, who: str, task_id: str, minutes_per_ticket: int, at: str) -> dict[str, Any]:
@@ -647,9 +705,8 @@ def ci_permit(request: Request, body: Permit, deps: Injected) -> Any:
     return mutate(request, body, work, check=asker)
 
 
-@router.post("/api/v2/ci/runs")
-def ci_start(request: Request, body: Start, deps: Injected) -> Any:
-    """Start a permitted remote run for its asker (scripts/remote.py), so no bot needs a token that can start workflows."""
+def _may_run(request: Request, deps: "Deps") -> tuple["GitHubApp", str]:
+    """The GitHub App and the repository, for a bot that may have Tico start or cancel its test runs there."""
     who = request.state.identity
     cast(Any, deps.auth).domain(who)
     github_app = request.app.state.github_app
@@ -658,6 +715,14 @@ def ci_start(request: Request, body: Start, deps: Injected) -> Any:
     with _read(deps.store) as c:
         if not repo or github_app is None or not may_write(c, settings, github_app, who, repo):
             raise _unavailable()
+    return github_app, repo
+
+
+@router.post("/api/v2/ci/runs")
+def ci_start(request: Request, body: Start, deps: Injected) -> Any:
+    """Start a permitted remote run for its asker (scripts/remote.py), so no bot needs a token that can start workflows."""
+    who = request.state.identity
+    github_app, repo = _may_run(request, deps)
     token = start_token(github_app, repo)
     claimed: list[tuple[int, int]] = []
 
@@ -668,8 +733,30 @@ def ci_start(request: Request, body: Start, deps: Injected) -> Any:
     deps.mutate(request, body, work)
     if not claimed:  # a replayed key: whether its run started is not known here, and it starts no second one
         raise Problem("ci_permit", "This permit has already been used", 409)
-    dispatch(github_app, repo, token, body, *claimed[0])
-    return {"started": True}
+    status = dispatch(github_app, repo, token, body, *claimed[0])
+    if status in (200, 204):
+        return {"started": True}
+    if 400 <= status < 500 and status != 408:  # a clear no; after anything else the run may have started
+        with _write(deps.store) as c:
+            give_back(c, body.remote_id, _now())
+    raise Problem("ci_start_failed", f"GitHub did not start the run (HTTP {status})", 502)
+
+
+@router.post("/api/v2/ci/runs/cancel")
+def ci_cancel(request: Request, body: Cancel, deps: Injected) -> Any:
+    """Cancel the asker's own test run that GitHub has no runner for, so scripts/remote.py can start it on the CI pool: a
+    bot's token cannot cancel a run."""
+    who = request.state.identity
+    github_app, repo = _may_run(request, deps)
+    with _read(deps.store) as c:
+        movable(c, who.actor, body.remote_id, _current_settings(deps.store).ci_rate_per_job_minute, _now())
+    cancel_waiting(github_app, repo, start_token(github_app, repo), body)
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        give_back(c, body.remote_id, _now())
+        return {"cancelled": True}
+
+    return deps.mutate(request, body, work)
 
 
 @router.post("/api/v2/ci/extensions")

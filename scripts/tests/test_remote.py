@@ -580,12 +580,13 @@ def test_a_start_that_fails_is_never_retried_with_gh(monkeypatch, tmp_path, answ
 
 def queued_builder_run(monkeypatch, tmp_path, cancels):
     """A bot's 4-CPU run GitHub leaves queued for ten minutes, on a token GitHub lets neither read the pool's variable nor
-    cancel. `cancels` answers the ask to cancel it (a body, or an error). Returns the starts and cancels Tico was asked."""
+    cancel. `cancels` answers the ask to cancel it (a body, or an error). Returns the permits and cancels Tico was asked for,
+    and the tries with `gh`."""
     stub_remote(monkeypatch, tmp_path, artifact='0', conclusion='success')
     builder_turn(monkeypatch, b'{"started": true}')
     monkeypatch.setattr(remote, 'find_run', lambda run_id, deadline: {'databaseId': 99, 'url': 'https://x/99'})
     answered, stubbed = remote.urllib.request.urlopen, remote.subprocess.run
-    permits, cancelled = [], []
+    permits, cancelled, by_gh = [], [], []
 
     def urlopen(request, timeout):
         body = json.loads(request.data)
@@ -600,6 +601,7 @@ def queued_builder_run(monkeypatch, tmp_path, cancels):
 
     def run(argv, **kwargs):
         if argv[:3] in (['gh', 'variable', 'get'], ['gh', 'run', 'cancel']):
+            by_gh.append(argv)
             return SimpleNamespace(returncode=1, stdout='', stderr='HTTP 403')
         if argv[:3] == ['gh', 'run', 'view'] and permits[-1]['cpus'] == 4 and remote._monotonic() < 600:
             return reply(json.dumps({'status': 'queued', 'conclusion': ''}))
@@ -607,21 +609,23 @@ def queued_builder_run(monkeypatch, tmp_path, cancels):
 
     monkeypatch.setattr(remote.urllib.request, 'urlopen', urlopen)
     monkeypatch.setattr(remote.subprocess, 'run', run)
-    return permits, cancelled
+    return permits, cancelled, by_gh
 
 
 def test_a_builders_stuck_run_moves_to_the_pool_through_tico(monkeypatch, tmp_path):
-    permits, cancelled = queued_builder_run(monkeypatch, tmp_path, b'{"cancelled": true}')
+    permits, cancelled, _ = queued_builder_run(monkeypatch, tmp_path, b'{"cancelled": true}')
     assert remote.main(COMMAND) == 0
     assert [ask['cpus'] for ask in permits] == [4, 8]
     assert cancelled == [{'remote_id': permits[0]['remote_id'], 'github_run_id': 99}]
 
 
-@pytest.mark.parametrize('answer', [refusal(409, 'ci_no_room'), refusal(404, 'x'), TimeoutError()])
-def test_a_builders_run_tico_does_not_cancel_keeps_waiting(monkeypatch, tmp_path, answer):
-    permits, cancelled = queued_builder_run(monkeypatch, tmp_path, answer)
+@pytest.mark.parametrize(
+    'answer, tries_gh', [(refusal(409, 'ci_no_room'), False), (TimeoutError(), False), (refusal(404, 'x'), True)]
+)
+def test_a_builders_run_tico_does_not_cancel_keeps_waiting(monkeypatch, tmp_path, answer, tries_gh):
+    permits, cancelled, by_gh = queued_builder_run(monkeypatch, tmp_path, answer)
     assert remote.main(COMMAND) == 0
-    assert [ask['cpus'] for ask in permits] == [4] and len(cancelled) == 1
+    assert [ask['cpus'] for ask in permits] == [4] and len(cancelled) == 1 and bool(by_gh) is tries_gh
 
 
 def test_a_default_above_8_vcpus_from_the_environment_is_refused_too(monkeypatch):
