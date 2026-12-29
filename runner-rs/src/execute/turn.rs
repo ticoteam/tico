@@ -2018,24 +2018,6 @@ impl Runner {
         }
         // A stopped harness may leave detached descendants. Revoke the relay, kill the whole leased UID,
         // and hand workspace ownership back before bot-user scrubbing, history and publication.
-        if let Some(relay) = &mut vault.relay {
-            relay.stop().await;
-        }
-        if let Some(mut exit) = vault.model_exit.take() {
-            exit.stop().await;
-        }
-        // The turn's tool stand-ins open nothing from here: scrubbing, publishing and a kept harness hold dead ones.
-        vault.tool_leases.clear();
-        if let Some(user) = &mut vault.turn_user {
-            user.permit_reuse();
-        }
-        vault.remove_files();
-        // An Antigravity plan's usage is read from a copy of its sign-in, taken while the turn still holds it.
-        crate::agy_usage::after_turn(&self.config.state_dir(), &vault.subscriptions, &aid);
-        // The subscription homes' sign-in files go now; a login Codex refreshed is masked in all that follows (the
-        // reply, the changes, the result) before it is sent back.
-        let refreshed = crate::model_subscriptions::finish(&mut vault.subscriptions);
-        mask(&aid, &mut redactor, &mut vault, refreshed);
         let scratch = if relationship {
             place
                 .as_mut()
@@ -2043,8 +2025,11 @@ impl Runner {
         } else {
             None
         };
-        let cleanup = (scratch, vault.turn_user.take());
-        let _ = tokio::task::spawn_blocking(move || drop(cleanup)).await;
+        let refreshed = vault
+            .finish_turn(self.config.state_dir(), &aid, scratch)
+            .await;
+        // A login Codex refreshed is masked in the reply, changes and result before it is sent back.
+        mask(&aid, &mut redactor, &mut vault, refreshed);
         // What the next turn on the primary session is told: that this one was cut off, or that a side session ran.
         if host.is_some() && (side_run || fallback.is_some() || drove.outcome == "interrupted") {
             let kept = if side_run || fallback.is_some() {
@@ -2480,7 +2465,6 @@ impl Runner {
         redact::release(&aid);
         // Worktree maintenance scrubs a closed task's snapshot with what this bot was last granted.
         self.lanes.keep_vault(&bot, vault.values.clone());
-        vault.remove_files();
         crate::harness_tools::turn_done(&aid);
         // A turn that never started still drops its skills receipt's handle.
         crate::company_skills::receipt_landed(&aid).await;

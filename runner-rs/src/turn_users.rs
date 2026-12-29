@@ -32,6 +32,8 @@ fn parse(value: &str) -> Result<Vec<u32>, String> {
 
 struct Pool {
     available: Mutex<BTreeSet<u32>>,
+    #[cfg(all(test, target_os = "linux"))]
+    before_clean: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     gid: u32,
     bot: u32,
     home: PathBuf,
@@ -70,6 +72,8 @@ fn pool() -> Result<Option<Arc<Pool>>, String> {
             .map_err(|e| e.to_string())?;
         let pool = Arc::new(Pool {
             available: Mutex::new(BTreeSet::new()),
+            #[cfg(all(test, target_os = "linux"))]
+            before_clean: Mutex::default(),
             gid,
             bot,
             home,
@@ -156,9 +160,15 @@ pub struct Lease {
     pool: Arc<Pool>,
     pub uid: u32,
     pub dir: PathBuf,
-    reusable: bool,
+    reuse: Reuse,
     /// The turn's own credential socket at a fixed path in `dir`, closed first when the lease ends.
     socket: Option<crate::gitcred::TurnSocket>,
+}
+
+enum Reuse {
+    Quarantine,
+    Allowed,
+    WhileWaiting(std::sync::Weak<()>),
 }
 
 impl Lease {
@@ -179,7 +189,7 @@ impl Lease {
             pool,
             uid,
             dir,
-            reusable: false,
+            reuse: Reuse::Quarantine,
             socket: None,
         })
     }
@@ -235,7 +245,29 @@ impl Lease {
 
     /// Called only after the relay listener and all in-flight model calls have actually stopped.
     pub fn permit_reuse(&mut self) {
-        self.reusable = true;
+        self.reuse = Reuse::Allowed;
+    }
+
+    /// A blocking sweep can outlive the turn awaiting it. Cancellation drops the turn's
+    /// permit immediately, so the sweep still runs but cannot return the UID.
+    pub(crate) fn permit_while_waiting(&mut self) -> Arc<()> {
+        let permit = Arc::new(());
+        self.reuse = Reuse::WhileWaiting(Arc::downgrade(&permit));
+        permit
+    }
+
+    fn reusable(&self) -> bool {
+        match &self.reuse {
+            Reuse::Quarantine => false,
+            Reuse::Allowed => true,
+            Reuse::WhileWaiting(permit) => !std::thread::panicking() && permit.upgrade().is_some(),
+        }
+    }
+
+    /// The credential socket and checkout grants must not stay live while a sweep is queued.
+    pub(crate) fn revoke(&mut self) {
+        self.socket.take();
+        crate::checkout_groups::revoke(self.uid);
     }
 
     /// Only the Gateway hop gets the relay environment and private files. Subscription hosts stay unchanged.
@@ -299,10 +331,9 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.socket.take();
-        crate::checkout_groups::revoke(self.uid);
+        self.revoke();
         match self.pool.clean(self.uid) {
-            Ok(()) if self.reusable => {
+            Ok(()) if self.reusable() => {
                 self.pool.available.lock().unwrap().insert(self.uid);
             }
             Ok(()) => crate::util::log(&format!(
@@ -319,6 +350,10 @@ impl Drop for Lease {
 
 impl Pool {
     fn clean(&self, uid: u32) -> Result<(), String> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(hook) = self.before_clean.lock().unwrap().take() {
+            hook();
+        }
         stop_processes(uid, self.gid)?;
         let private = Path::new(PRIVATE).join(uid.to_string());
         // A lease creates this supervisor-parented marker before doing anything as its UID, and removes
@@ -652,6 +687,7 @@ impl TestPool {
         let (bot, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
         Self(Arc::new(Pool {
             available: Mutex::new(BTreeSet::new()),
+            before_clean: Mutex::default(),
             gid,
             bot,
             home: "/nonexistent".into(),
@@ -664,13 +700,28 @@ impl TestPool {
             pool: self.0.clone(),
             uid: LAST,
             dir: Path::new(PRIVATE).join(LAST.to_string()),
-            reusable: false,
+            reuse: Reuse::Quarantine,
             socket: None,
         }
     }
 
     pub(crate) fn returned(&self) -> bool {
         self.0.available.lock().unwrap().contains(&LAST)
+    }
+
+    pub(crate) fn before_clean(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.0.before_clean.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(crate) async fn wait_for_cleanup(&self) {
+        // The lease holds the only other pool reference until its destructor has finished.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while Arc::strong_count(&self.0) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the lease did not finish cleanup");
     }
 
     /// Hold up every return to the pool until the sender is used, for five seconds at most. The thread answers

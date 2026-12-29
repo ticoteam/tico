@@ -399,24 +399,130 @@ impl Vault {
     }
 
     pub fn remove_files(&mut self) {
-        for f in self.files.drain(..) {
-            let _ = std::fs::remove_file(f);
+        remove_files(&mut self.files);
+    }
+
+    fn take_cleanup(&mut self, scratch: Option<crate::sessions::TurnScratch>) -> Cleanup {
+        // Revoke access now, even when the blocking pool is busy. Dropping the relay aborts
+        // its listener, but its configuration directory belongs to the blocking cleanup.
+        self.tool_leases.clear();
+        self.browser_exit.take();
+        let relay_dir = self.relay.take().and_then(|mut relay| relay.dir.take());
+        self.model_exit.take();
+        if let Some(display) = &self.turn_display {
+            display.disconnect();
         }
+        if let Some(user) = &mut self.turn_user {
+            user.revoke();
+        }
+        Cleanup {
+            files: std::mem::take(&mut self.files),
+            subscriptions: std::mem::take(&mut self.subscriptions),
+            model_exit_home: self.model_exit_home.take(),
+            turn_display: self.turn_display.take(),
+            relay_dir,
+            scratch,
+            turn_user: self.turn_user.take(),
+        }
+    }
+
+    /// Only an orderly shutdown drains in-flight calls and permits the UID to be reused.
+    pub(crate) async fn finish_turn(
+        &mut self,
+        state: PathBuf,
+        aid: &str,
+        scratch: Option<crate::sessions::TurnScratch>,
+    ) -> Vec<String> {
+        if let Some(relay) = &mut self.relay {
+            relay.stop().await;
+        }
+        if let Some(exit) = &mut self.model_exit {
+            exit.stop().await;
+        }
+        let mut cleanup = self.take_cleanup(scratch);
+        let _permit = cleanup
+            .turn_user
+            .as_mut()
+            .map(crate::turn_users::Lease::permit_while_waiting);
+        let aid = aid.to_owned();
+        let (subscriptions, refreshed) =
+            tokio::task::spawn_blocking(move || cleanup.finish(&state, &aid))
+                .await
+                .expect("turn cleanup failed before refreshed credentials could be masked");
+        self.subscriptions = subscriptions;
+        refreshed
+    }
+}
+
+fn remove_files(files: &mut Vec<PathBuf>) {
+    for file in files.drain(..) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+struct Cleanup {
+    files: Vec<PathBuf>,
+    subscriptions: Vec<crate::model_subscriptions::Delivered>,
+    model_exit_home: Option<crate::model_subscriptions::ClaudeConfig>,
+    turn_display: Option<crate::screen::TurnDisplay>,
+    relay_dir: Option<PathBuf>,
+    scratch: Option<crate::sessions::TurnScratch>,
+    turn_user: Option<crate::turn_users::Lease>,
+}
+
+impl Cleanup {
+    fn has_work(&self) -> bool {
+        !self.files.is_empty()
+            || self.subscriptions.iter().any(|d| d.held)
+            || self.model_exit_home.is_some()
+            || self.turn_display.is_some()
+            || self.relay_dir.is_some()
+            || self.scratch.is_some()
+            || self.turn_user.is_some()
+    }
+
+    fn finish(
+        mut self,
+        state: &Path,
+        aid: &str,
+    ) -> (Vec<crate::model_subscriptions::Delivered>, Vec<String>) {
+        remove_files(&mut self.files);
+        // The usage probe copies the sign-in while this turn still holds it.
+        crate::agy_usage::after_turn(state, &self.subscriptions, aid);
+        let refreshed = crate::model_subscriptions::finish(&mut self.subscriptions);
+        (std::mem::take(&mut self.subscriptions), refreshed)
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        // Also covers a queued job dropped during runtime shutdown. An orderly finish
+        // already took the subscriptions for masking and sending refreshed logins back.
+        remove_files(&mut self.files);
+        if self.subscriptions.iter().any(|d| d.held) {
+            crate::model_subscriptions::finish(&mut self.subscriptions);
+        }
+        self.model_exit_home.take();
+        self.turn_display.take();
+        if let Some(dir) = self.relay_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        self.scratch.take();
+        self.turn_user.take();
     }
 }
 
 impl Drop for Vault {
     fn drop(&mut self) {
-        // Revoke the connection and the tool stand-ins before a cleaned UID can be lent to another turn.
-        self.tool_leases.clear();
-        self.relay.take();
-        self.model_exit.take();
-        self.model_exit_home.take();
-        self.turn_display.take();
-        self.remove_files();
-        // A turn that ended before its own `finish` (an error, a panic) still lets go of its subscription homes.
-        crate::model_subscriptions::finish(&mut self.subscriptions);
-        self.turn_user.take();
+        let cleanup = self.take_cleanup(None);
+        if !cleanup.has_work() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || drop(cleanup));
+        } else {
+            drop(cleanup);
+        }
     }
 }
 
@@ -994,6 +1100,88 @@ async fn environment_from(
 pub(crate) mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn vault_drop_revokes_tools_without_blocking_the_runtime_on_the_sweep() {
+        let pool = crate::turn_users::TestPool::new();
+        let (started, sweeping) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        pool.before_clean(move || {
+            started.send(std::thread::current().id()).unwrap();
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+        });
+        let relay = crate::tool_relay::shared().unwrap();
+        let lend = || {
+            relay.lend(
+                "vault-drop",
+                "ACME_KEY",
+                "synthetic",
+                "https://acme.example",
+            )
+        };
+        let mut vault = Vault::default();
+        vault.turn_user = Some(pool.lease());
+        vault.tool_leases.push(lend());
+        let stand_in = vault.tool_leases[0].stand_in().to_owned();
+
+        drop(vault);
+        // A second loan gets a different stand-in while the first one is still live.
+        assert_eq!(lend().stand_in(), stand_in);
+        assert_ne!(
+            sweeping.await.unwrap(),
+            std::thread::current().id(),
+            "the sweep ran on the only Tokio worker"
+        );
+        tokio::spawn(async move { release.send(()).expect("the runtime was stalled") })
+            .await
+            .unwrap();
+        pool.wait_for_cleanup().await;
+        assert!(
+            !pool.returned(),
+            "an interrupted turn must quarantine its UID"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelling_during_the_sweep_quarantines_the_uid() {
+        let pool = crate::turn_users::TestPool::new();
+        let (started, sweeping) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        pool.before_clean(move || {
+            started.send(()).unwrap();
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+        });
+        let mut vault = Vault::default();
+        vault.turn_user = Some(pool.lease());
+        let turn = tokio::spawn(async move {
+            vault.finish_turn(std::env::temp_dir(), "att", None).await;
+        });
+        sweeping.await.unwrap();
+        assert!(!pool.returned());
+        turn.abort();
+        assert!(turn.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
+        pool.wait_for_cleanup().await;
+        assert!(!pool.returned());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn vault_drop_without_a_runtime_finishes_cleanup_inline() {
+        let pool = crate::turn_users::TestPool::new();
+        let mut vault = Vault::default();
+        let mut user = pool.lease();
+        user.permit_reuse();
+        vault.turn_user = Some(user);
+        let path = std::env::temp_dir().join(format!("tico-vault-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "synthetic").unwrap();
+        vault.files.push(path.clone());
+        drop(vault);
+        assert!(!path.exists());
+        assert!(pool.returned());
+    }
+
     #[tokio::test]
     async fn a_relayed_mcp_tool_goes_through_the_relay_beside_a_proxied_file_key_that_does_not() {
         use crate::tool_relay::tests::attempt_token_for;
@@ -1130,7 +1318,7 @@ pub(crate) mod tests {
         let config = PathBuf::from(&env["CLAUDE_CONFIG_DIR"]);
         assert!(!config.join(".credentials.json").exists());
         assert!(config.join("projects/session.jsonl").is_file());
-        drop(vault);
+        vault.finish_turn(root.clone(), "att-1", None).await;
         assert!(!config.exists());
         assert!(projects.join("session.jsonl").is_file());
         std::fs::remove_dir_all(root).unwrap();
@@ -1188,8 +1376,9 @@ pub(crate) mod tests {
         assert!(tokio::net::TcpStream::connect(address).await.is_ok());
         // stop() awaits the task that owns the listener. A connect afterwards can't prove it closed: a parallel
         // test may already have bound the freed port.
-        vault.model_exit.take().unwrap().stop().await;
-        drop(vault);
+        vault
+            .finish_turn(root.clone(), "routed-attempt", None)
+            .await;
         assert!(!config.exists());
         assert!(own.join("projects/transcript.jsonl").is_file());
         std::fs::remove_dir_all(root).unwrap();

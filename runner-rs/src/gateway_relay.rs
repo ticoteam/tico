@@ -159,6 +159,7 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        self.shared.active.store(false, Ordering::SeqCst);
         self.task.abort();
         if let Some(dir) = &self.dir {
             let _ = std::fs::remove_dir_all(dir);
@@ -1390,7 +1391,7 @@ mod tests {
             (url.as_str(), token.as_str())
         );
         assert_eq!(next_env[DIR_ENV], dir.display().to_string());
-        drop((vault, next));
+        next.finish_turn(ws.clone(), "att-2", None).await;
         assert!(
             !dir.exists(),
             "the turn's configuration goes with its relay"
@@ -1526,7 +1527,9 @@ mod tests {
             assert!(out.starts_with("HTTP/1.1 200"), "{out}");
             assert_eq!(seen.lock().unwrap().len(), 1); // its own Gateway, not the other turn's
         }
-        drop(turns);
+        for (_, mut vault, _) in turns {
+            vault.finish_turn(ws.clone(), "att", None).await;
+        }
         assert!(dirs.iter().all(|d| !d.exists()), "{dirs:?}");
         let _ = std::fs::remove_dir_all(&ws);
     }
