@@ -403,7 +403,8 @@ mod tests {
     /// How many of the runner's newest capabilities the older server below does not know.
     const UNKNOWN_TO_OLDER: usize = 5;
 
-    /// The current server, and one from before the runner's newest capabilities, with room for no more than it knows.
+    /// The current server, and one from before the runner's newest capabilities, with room for all of
+    /// today's: each one it does not know is refused by name, not dropped for the count.
     /// What each published release takes is compared in scripts/check_wire_contract.py.
     fn servers() -> Vec<(&'static str, Vec<String>, usize)> {
         let (current, max) = takes(&contract().join("requests.json"));
@@ -411,7 +412,7 @@ mod tests {
         older.retain(|c| !NEWEST_FIRST[..UNKNOWN_TO_OLDER].contains(&c.as_str()));
         vec![
             ("current", current, max),
-            ("older", older, sendable().len() - UNKNOWN_TO_OLDER),
+            ("older", older, sendable().len()),
         ]
     }
 

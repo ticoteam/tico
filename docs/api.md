@@ -145,19 +145,21 @@ generates the same bytes twice.
 
 An operation leaves v2 only after at least 60 days' notice:
 
-1. The spec marks it `deprecated: true` with its last day, `x-tico-sunset: YYYY-MM-DD`, at least 60 days after the
-   change that adds it. Its answers carry `Deprecation: true` and `Sunset` headers (00:00 UTC of that day).
-2. Once a release has that date, it never moves earlier. It may move later, or the deprecation may be cancelled; if it
-   comes back, the 60 days start again.
+1. The spec marks it `deprecated: true` with the day that began, `x-tico-deprecated-at: YYYY-MM-DD`, and its last day,
+   `x-tico-sunset: YYYY-MM-DD`, at least 60 days after the change that adds it. Its answers carry both, as 00:00 UTC of
+   the day: `Deprecation: @1806537600` (Unix seconds, RFC 9745) and `Sunset: Wed, 30 Jun 2027 00:00:00 GMT` (RFC 8594).
+2. Once a release has the last day, it never moves earlier. It may move later, or the deprecation may be cancelled; if
+   it comes back, the 60 days start again, even when the latest release still has the old date.
 3. After that day a release may remove the operation or have it answer `410`. `contracts/api-v2/retired.json` lists
    each one.
 
-An operation marked `deprecated` without a date still works and has no end planned.
+An operation marked `deprecated` without a last day still works, has no end planned and sends no `Sunset`.
 
 `python3 scripts/check_api_contract.py` holds each pull request to this. It compares the spec with the latest release's
 `openapi-v2.json` and refuses a removed operation, answer or field, a newly required parameter or field, and a type or
-limit that no longer takes what it took. On a route, set `deprecated=True` and
-`**api_v2(..., openapi_extra={SUNSET: "2027-06-30"})` (`backend/api_contract.py`).
+limit that no longer takes what it took. It refuses any new or changed `pattern` or `not` on a request, without working
+out whether the new one takes more. On a route, set `deprecated=True` and
+`**api_v2(..., openapi_extra={DEPRECATED_AT: "2027-04-01", SUNSET: "2027-06-30"})` (`backend/api_contract.py`).
 
 ## History
 

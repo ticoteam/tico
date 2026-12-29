@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import fast_json
 from .api_answers._base import HAND_WRITTEN
-from .api_contract import MARK, SUNSET, error, ref
+from .api_contract import DEPRECATED_AT, MARK, SUNSET, error, ref
 from .api_schemas import SCHEMAS
 
 VERSION = "2.0.0"
@@ -541,21 +541,29 @@ def bucket_problems(document, wire):
     ]
 
 
-def sunset_problems(document):
-    """Every x-tico-sunset is a date on a deprecated operation. How far ahead is scripts/check_api_contract.py's."""
+def _is_day(text):
+    try:
+        return datetime.date.fromisoformat(text).isoformat() == text
+    except (TypeError, ValueError):
+        return False
+
+
+def deprecation_problems(document):
+    """Every deprecated operation says since when (x-tico-deprecated-at), which its Deprecation header carries, and both
+    of its dates are dates in order. How far ahead the sunset is is scripts/check_api_contract.py's."""
     problems = []
     for path, ops in document["paths"].items():
         for method, op in ops.items():
-            if SUNSET not in op:
-                continue
+            label = f"{method.upper()} {path}"
+            dates = {key: op[key] for key in (DEPRECATED_AT, SUNSET) if key in op}
+            if op.get("deprecated") and DEPRECATED_AT not in dates:
+                problems.append(f"deprecated without {DEPRECATED_AT}: {label}")
             if not op.get("deprecated"):
-                problems.append(f"{SUNSET} without deprecated: {method.upper()} {path}")
-            try:
-                written = datetime.date.fromisoformat(op[SUNSET]).isoformat()
-            except (TypeError, ValueError):
-                written = None
-            if written != op[SUNSET]:
-                problems.append(f"{SUNSET} is not a date (YYYY-MM-DD): {method.upper()} {path}")
+                problems += [f"{key} without deprecated: {label}" for key in dates]
+            wrong = [f"{key} is not a date (YYYY-MM-DD): {label}" for key, day in dates.items() if not _is_day(day)]
+            problems += wrong
+            if len(dates) == 2 and not wrong and dates[SUNSET] < dates[DEPRECATED_AT]:
+                problems.append(f"{SUNSET} is before {DEPRECATED_AT}: {label}")
     return problems
 
 
@@ -608,7 +616,7 @@ def contract_problems(app, document):
     if undocumented:
         listed = ", ".join(f"{m.upper()} {p}" for m, p in undocumented)
         problems.append(f"served route(s) missing api_v2(...) declaration: {listed}")
-    problems += sunset_problems(document)
+    problems += deprecation_problems(document)
     return problems + bucket_problems(document, json.loads(RUNNER_WIRE.read_text()))
 
 

@@ -45,6 +45,12 @@ METHODS = ("get", "put", "post", "delete", "patch", "head", "options", "trace")
 SHOWN = 60  # lines printed; one changed schema can break a hundred operations
 
 
+# What _variants combines, what narrows no value, and the limits, by which way is narrower.
+COMBINED = ("$ref", "allOf", "anyOf", "oneOf")
+NOTES = ("$comment", "default", "deprecated", "description", "example", "examples", "readOnly", "title", "writeOnly")
+MOST = ("maxLength", "maxItems", "maximum", "exclusiveMaximum", "maxProperties")
+LEAST = ("minLength", "minItems", "minimum", "exclusiveMinimum")
+
 # --- comparing schemas ---------------------------------------------------------------------------------------------
 
 
@@ -54,10 +60,11 @@ class Schemas:
 
     def __init__(self, old, new):
         self.old, self.new = old, new
-        self.known, self.split = {}, {}
+        self.known, self.split, self.joined = {}, {}, {}
 
     @staticmethod
-    def resolve(schema, document):
+    def resolve(schema, document, once=False):
+        """What a `$ref` leads to; with `once`, the next schema only, which may hold more beside its own `$ref`."""
         for _ in range(50):
             if not isinstance(schema, dict) or "$ref" not in schema:
                 return schema
@@ -65,45 +72,111 @@ class Schemas:
             for part in schema["$ref"].removeprefix("#/").split("/"):
                 node = node[part.replace("~1", "/").replace("~0", "~")]
             schema = node
+            if once:
+                return schema
         raise ValueError("a $ref loop at " + schema["$ref"])
 
     def variants(self, schema, document):
-        """The schemas a value matches one of: each `anyOf` or `oneOf` option, each type of a type list, `allOf`
-        merged. Kept by the identity of the schema, whose documents outlive this object."""
-        schema = self.resolve(schema, document)
+        """The schemas a value matches one of, each without `$ref`, `allOf`, `anyOf`, `oneOf` or a type list: what stands
+        beside one of those holds together with it. Kept by the identity of the schema, whose documents outlive this
+        object."""
         if schema is True or schema is None:
             schema = {}
         if not isinstance(schema, dict):
             return []  # `false`: no value
         if id(schema) not in self.split:
+            self.split[id(schema)] = (schema, None)
             self.split[id(schema)] = (schema, self._variants(schema, document))
-        return self.split[id(schema)][1]
+        found = self.split[id(schema)][1]
+        if found is None:
+            raise ValueError("a schema that is only itself: %s" % json.dumps(schema)[:200])
+        return found
 
     def _variants(self, schema, document):
-        if "allOf" in schema:
-            own = {k: v for k, v in schema.items() if k != "allOf"}
-            for piece in schema["allOf"]:
-                piece = self.resolve(piece, document)
-                own = {
-                    **piece,
-                    **own,
-                    "properties": {**piece.get("properties", {}), **own.get("properties", {})},
-                    "required": [*piece.get("required", []), *own.get("required", [])],
-                }
-            return self._variants(own, document)
+        groups = []
+        if "$ref" in schema:
+            target = self.resolve({"$ref": schema["$ref"]}, document, once=True)
+            groups.append(self.variants(target, document))
+        groups += [self.variants(piece, document) for piece in schema.get("allOf", ())]
         for key in ("anyOf", "oneOf"):
             if key in schema:
-                beside = {k: v for k, v in schema.items() if k != key}
-                found = []
-                for option in schema[key]:
-                    option = self.resolve(option, document)
-                    if isinstance(option, dict):
-                        found += self._variants({**beside, **option}, document)
-                return found
-        kinds = schema.get("type")
-        if isinstance(kinds, list):
-            return [{**schema, "type": kind} for kind in kinds]
-        return [schema]
+                groups.append([found for option in schema[key] for found in self.variants(option, document)])
+        own = {key: value for key, value in schema.items() if key not in COMBINED}
+        if not groups or any(key not in NOTES and not key.startswith("x-") for key in own):
+            kinds = own.get("type")
+            groups.append([{**own, "type": k} for k in kinds] if isinstance(kinds, list) else [own])
+        found = groups[0]
+        for group in groups[1:]:
+            pairs = [self.conjoin(a, b, document) for a in found for b in group]
+            found = [schema for schema in pairs if schema is not None]
+        return found
+
+    def conjoin(self, a, b, document):
+        """The schema of the values that match both variants; None when none can."""
+        found = {**a, **b}
+        kinds = {schema["type"] for schema in (a, b) if "type" in schema}
+        if len(kinds) == 2:
+            if kinds != {"integer", "number"}:
+                return None
+            found["type"] = "integer"
+        if values(a) is not None and values(b) is not None:
+            found.pop("const", None)
+            found["enum"] = [v for v in values(a) if v in values(b)]
+            if not found["enum"]:
+                return None
+        if "properties" in a or "properties" in b:
+            sides = (a, b)
+            names = [
+                *a.get("properties", {}),
+                *(n for n in b.get("properties", {}) if n not in a.get("properties", {})),
+            ]
+            found["properties"] = {
+                name: self.both([s.get("properties", {}).get(name, extra(s)) for s in sides], document)
+                for name in names
+            }
+        for key in ("additionalProperties", "items"):
+            if key in a and key in b:
+                found[key] = self.both([a[key], b[key]], document)
+        if "required" in a and "required" in b:
+            found["required"] = list(dict.fromkeys([*a["required"], *b["required"]]))
+        for keys, tighter in ((MOST, min), (LEAST, max)):
+            for key in keys:
+                if key in a and key in b:
+                    found[key] = tighter(a[key], b[key])
+        for key in ("pattern", "not"):
+            if key in a and key in b:
+                found[key] = Every([*every(a, key), *every(b, key)])
+        return found
+
+    def both(self, schemas, document):
+        """One schema for a value that must match all of `schemas`. The same parts always give the same object, so a
+        schema that holds itself is still recognised."""
+        parts = {}
+        for schema in schemas:
+            if schema is False:
+                return False
+            if schema is True or not schema:
+                continue
+            for part in schema["allOf"] if set(schema) == {"allOf"} else [schema]:
+                parts[json.dumps(part, sort_keys=True)] = part
+        if len(parts) < 2:
+            return next(iter(parts.values()), {})
+        return self.joined.setdefault((id(document), *sorted(parts)), {"allOf": [parts[key] for key in sorted(parts)]})
+
+    def written(self, schema, document, inside=()):
+        """`schema` as text with its `$ref`s written out, to tell whether a constraint is the same in both documents."""
+        if isinstance(schema, list):
+            return [self.written(item, document, inside) for item in schema]
+        if not isinstance(schema, dict):
+            return schema
+        found = {key: self.written(value, document, inside) for key, value in schema.items() if key != "$ref"}
+        if "$ref" in schema:
+            name = schema["$ref"]
+            target = name
+            if name not in inside:
+                target = self.written(self.resolve({"$ref": name}, document, once=True), document, (*inside, name))
+            found["$ref"] = target
+        return found
 
     def compare(self, old, new, side):
         """The problems of `new` for a client that knows `old`."""
@@ -121,13 +194,66 @@ class Schemas:
                     pair = (writer, reader) if side == "request" else (reader, writer)
                     self.known[key] = self.pair(*pair, side)
                 tries.append(self.known[key])
-                if not tries[-1]:
-                    break
             if not tries:
                 found.append(("", "no value is allowed any more"))
             elif all(tries):
                 found += min(tries, key=len)
+            elif side == "response":
+                found += self.misread(writer, readers, tries)
+        if side == "response":
+            found += self.renamed(writers, readers)
         return found
+
+    def tags(self, schema, document):
+        """{property: the values it can have, as JSON} for the properties that list them (`redacted: false`): what a
+        client tells the variants of an answer apart by."""
+        found = {}
+        for name, value in schema.get("properties", {}).items():
+            known = set()
+            for option in self.variants(value, document):
+                listed = values(option)
+                if listed is None:
+                    listed = {"boolean": [False, True], "null": [None]}.get(kind(option))
+                if listed is None:
+                    break
+                known.update(json.dumps(v) for v in listed)
+            else:
+                found[name] = known
+        return found
+
+    def misread(self, writer, readers, tries):
+        """What is wrong with an answer that fits a variant a client knows, but not the one its tags name. A value of a
+        tag no known variant has is an addition."""
+        tags = self.tags(writer, self.new)
+        known = [self.tags(reader, self.old) for reader in readers]
+        for reader, problems, mine in zip(readers, tries, known, strict=True):
+            if not problems or not may_be(writer, reader, tags, mine):
+                continue
+            for name, listed in mine.items():
+                left = listed & tags.get(name, listed)
+                for other, wrong, theirs in zip(readers, tries, known, strict=True):
+                    if not wrong and kind(other) == kind(reader):
+                        left = left - theirs.get(name, left)
+                if left:
+                    return problems
+        return []
+
+    def renamed(self, writers, readers):
+        """The variants of an answer whose tag no longer has any value a client knows while another took their place. A
+        variant that only stops being sent is no problem."""
+        if len(readers) < 2:
+            return []
+        known = [(reader, self.tags(reader, self.old)) for reader in readers]
+        sent = [(writer, self.tags(writer, self.new)) for writer in writers]
+        if all(any(may_be(w, r, new, old) for r, old in known) for w, new in sent):
+            return []
+        return [
+            (name, "no longer answers %s" % ", ".join(sorted(old[name])))
+            for r, old in known
+            if not any(may_be(w, r, new, old) for w, new in sent)
+            for name in old
+            if any(name in new and not new[name] & old[name] for _, new in sent)
+        ]
 
     def pair(self, old, new, side):
         """compare() for two schemas without options."""
@@ -138,6 +264,15 @@ class Schemas:
         found = []
         if side == "request":
             found += narrower(old, new)
+            for key in ("pattern", "not"):
+                had, has = (
+                    {json.dumps(self.written(part, document), sort_keys=True) for part in every(schema, key)}
+                    for schema, document in ((old, self.old), (new, self.new))
+                )
+                # Whether another pattern or `not` still takes every value the old one took is not worked out.
+                for part in sorted(has - had):
+                    was = " and ".join(sorted(had)) or "none"
+                    found.append(("", "%s is %s, was %s" % (key, part, was)))
         if "properties" in old or "properties" in new or "object" in (was, now):
             found += self.objects(old, new, side)
         if "array" in (was, now):
@@ -166,6 +301,25 @@ class Schemas:
         return found
 
 
+class Every(list):
+    """The values of a keyword (`pattern`, `not`) that hold together, where JSON Schema has room for one."""
+
+
+def every(schema, key):
+    value = schema.get(key)
+    return value if isinstance(value, Every) else [value] if key in schema else []
+
+
+def values(schema):
+    """The values a schema lists, or None when it lists none."""
+    return [schema["const"]] if "const" in schema else schema.get("enum")
+
+
+def may_be(writer, reader, tags, known):
+    """Whether an answer of the variant `writer` can be one of `reader`, by their types and tags."""
+    return kind(writer) == kind(reader) and all(tags[name] & known[name] for name in tags.keys() & known.keys())
+
+
 def extra(schema):
     value = schema.get("additionalProperties", True)
     return {} if value is True else value
@@ -175,10 +329,9 @@ def kind(schema):
     """The one type a schema without options allows, or None for any."""
     if "type" in schema:
         return schema["type"]
-    values = [schema["const"]] if "const" in schema else schema.get("enum")
     kinds = {
         {bool: "boolean", int: "integer", float: "number", str: "string", type(None): "null"}.get(type(v), "object")
-        for v in values or ()
+        for v in values(schema) or ()
     }
     return kinds.pop() if len(kinds) == 1 else None
 
@@ -186,21 +339,19 @@ def kind(schema):
 def narrower(old, new):
     """What a request value may no longer be."""
     found = []
-    was, now = (([s["const"]] if "const" in s else s.get("enum")) for s in (old, new))
+    was, now = values(old), values(new)
     if now is not None:
         gone = None if was is None else [v for v in was if v not in now]
         if gone is None or gone:
             found.append(("", "takes only %s" % json.dumps(now) if gone is None else "no longer takes %s" % gone))
     if was is None and now is None:
-        for key in ("maxLength", "maxItems", "maximum", "exclusiveMaximum", "maxProperties"):
+        for key in MOST:
             if key in new and (key not in old or new[key] < old[key]):
                 found.append(("", "%s is %s, was %s" % (key, new[key], old.get(key, "none"))))
         for key, least in (("minLength", 0), ("minItems", 0), ("minimum", None), ("exclusiveMinimum", None)):
             least = old.get(key, least)
             if key in new and (least is None or new[key] > least):
                 found.append(("", "%s is %s, was %s" % (key, new[key], old.get(key, "none"))))
-        if "pattern" in new and "pattern" not in old:
-            found.append(("", "must now match %s" % new["pattern"]))
     return found
 
 
@@ -356,15 +507,13 @@ def standing(new, retired):
     return found
 
 
-def unannounced(new, old, retired, today):
-    """[(name, label, problem)] of the deprecations neither the release `old` (None: nothing released) nor enough
-    notice accounts for. Each is a problem unless the change's base already had it."""
-    before = operations(old) if old else {}
+def unannounced(new, retired, today):
+    """[(name, label, problem)] of the deprecations without a date or enough notice from today. Each is a problem unless
+    the change's base already had it. The latest release does not settle that: main may have cancelled a deprecation the
+    release still has, and adding it back is new notice."""
     found = []
     for name, (operation, path) in operations(new).items():
         if not operation.get("deprecated") or name in retired:
-            continue
-        if announced(operation, before.get(name, (None,))[0]):
             continue
         date, earliest = sunset(operation), today + datetime.timedelta(NOTICE_DAYS)
         label = "%s %s" % (name.split(" ")[0], path)
@@ -427,7 +576,7 @@ def main(argv=None, new=None, today=None):
         released = release_baselines.latest_api(release_baselines.source(args.baselines_dir))
         old = None if released.bootstrap else released.baselines[0].document
         problems = standing(new, retired) + (breaks(new, old, retired, today) if old else [])
-        late = unannounced(new, old, retired, today)
+        late = unannounced(new, retired, today)
         if late and (args.base_sha or args.base_spec):
             # Generated only when a deprecation needs it: it takes a few seconds.
             at = json.loads(Path(args.base_spec).read_text()) if args.base_spec else generated_at(args.base_sha)

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from backend import api_deprecation, api_routing, openapi_v2
-from backend.api_contract import SUNSET, api_v2
+from backend.api_contract import DEPRECATED_AT, SUNSET, api_v2
 from scripts import check_api_contract as A
 from scripts import release_baselines as RB
 
@@ -199,6 +199,130 @@ def test_a_change_that_breaks_a_client_fails(gate, edit, says):
     assert code == 1 and says in out
 
 
+def tagged(field, value, **more):
+    """An object variant told apart by `field`, as LetterOut's are by `redacted`."""
+    properties = {"id": {"type": "string"}, field: {"enum": [value]}, **more}
+    return {"type": "object", "required": sorted(properties), "properties": properties, "additionalProperties": False}
+
+
+def answering(*variants):
+    return edited(lambda _, schemas: schemas.update(Thing={"oneOf": [*variants, {"type": "null"}]}))
+
+
+def taking(schema):
+    return edited(lambda _, schemas: schemas.update(NewThing=schema))
+
+
+TEXT = {"type": "string"}
+
+
+def test_an_answer_variant_is_held_to_the_variant_its_tag_names(gate):
+    """A letter without its recipient has the shape of a redacted letter, but does not say it is one."""
+    metadata = tagged("redacted", True)
+    released = answering(tagged("redacted", False, recipient=TEXT), metadata)
+    code, out = gate(answering(tagged("redacted", False), metadata), released)
+    assert code == 1 and "200 answer recipient: was removed" in out
+    # Nor does it by taking both values, or by no longer saying which it is.
+    both = tagged("redacted", False)
+    for value in ({"enum": [False, True]}, {"type": "boolean"}):
+        both["properties"]["redacted"] = value
+        code, out = gate(answering(both, metadata), released)
+        assert code == 1 and "recipient: was removed" in out
+    code, out = gate(answering(tagged("redacted", "partly"), metadata), released)
+    assert code == 1 and "redacted: no longer answers false" in out
+
+
+def test_a_new_value_or_variant_of_a_tagged_answer_is_an_addition(gate):
+    a, b = (tagged("kind", kind, state={"enum": ["open"]}) for kind in "ab")
+    b["properties"]["state"] = {"enum": ["shut"]}
+    released = answering(a, b)
+    more = copy.deepcopy(a)
+    more["properties"]["state"]["enum"].append("shut")  # b's value, still on a letter that says it is an a
+    assert gate(answering(more, b), released)[0] == 0
+    assert gate(answering(a, b, tagged("kind", "c", state={"enum": ["open"]})), released)[0] == 0
+    assert gate(answering(a), released)[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("keyword", "was", "now"),
+    [
+        ("pattern", "^(all|pages|files)$", "^(pages|files)$"),
+        ("not", {"required": ["ids"]}, {"anyOf": [{"required": ["ids"]}, {"required": ["label"]}]}),
+    ],
+)
+def test_a_new_or_changed_request_pattern_or_not_fails(gate, keyword, was, now):
+    plain = {"type": "string"} if keyword == "pattern" else {"type": "object", "properties": {"label": TEXT}}
+    old, new = {**plain, keyword: was}, {**plain, keyword: now}
+    for before, after in ((old, new), (plain, new)):
+        code, out = gate(taking(after), taking(before))
+        assert code == 1 and "request body: %s is " % keyword in out
+    assert gate(taking(old), taking(old))[0] == 0
+    assert gate(taking(plain), taking(old))[0] == 0  # refuses less
+
+    def query(schema):
+        return edited(lambda paths, _: paths[THINGS]["get"]["parameters"][0].update(schema=schema))
+
+    assert gate(query(new), query(old))[0] == 1
+
+
+def test_a_not_is_compared_with_what_its_references_say(gate):
+    def refused(*fields):
+        def edit(_, schemas):
+            schemas.update(Refused={"required": [*fields]}, NewThing={"type": "object", "not": ref("Refused")})
+
+        return edited(edit)
+
+    code, out = gate(refused("label"), refused("ids"))
+    assert code == 1 and "request body: not is" in out
+
+
+def test_what_stands_beside_a_reference_counts_with_it(gate):
+    def body(**beside):
+        return edited(
+            lambda paths, _: paths[THINGS]["post"]["requestBody"]["content"]["application/json"].update(
+                schema={**ref("NewThing"), **beside}
+            )
+        )
+
+    for beside, says in (
+        ({"required": ["kind"]}, "request body kind: is newly required"),
+        ({"properties": {"title": {"maxLength": 10}}}, "request body title: maxLength is 10, was 200"),
+        ({"properties": {"kind": {"enum": ["task"]}}}, "request body kind: no longer takes ['note']"),
+        ({"not": {"required": ["kind"]}}, "request body: not is"),
+        ({"allOf": [{"required": ["kind"]}]}, "request body kind: is newly required"),
+    ):
+        code, out = gate(body(**beside), document())
+        assert code == 1 and says in out
+        assert gate(document(), body(**beside))[0] == 0
+    assert gate(body(description="A thing to make", default={}), document())[0] == 0
+
+    # On an answer it is a promise, so taking it away breaks.
+    def answer(**beside):
+        return edited(lambda paths, _: paths[THING]["get"].update(responses=answers({**ref("Thing"), **beside})))
+
+    code, out = gate(document(), answer(required=["note"]))
+    assert code == 1 and "200 answer note: is no longer always there" in out
+    # A reference to a reference keeps what each says.
+    chain = edited(lambda _, schemas: schemas.update(Made=schemas["NewThing"], NewThing={**ref("Made")}))
+    assert gate(chain, document())[0] == 0
+    chain["components"]["schemas"]["NewThing"]["required"] = ["kind"]
+    assert gate(chain, document())[0] == 1
+
+
+def test_a_schema_that_holds_itself_beside_a_reference_is_compared(gate):
+    def nested(kind):
+        def edit(_, schemas):
+            child = {"properties": {"child": {**ref("Thing"), "required": ["child"]}, "kind": {"type": kind}}}
+            schemas["Thing"] = {"allOf": [ref("Base"), child]}
+            schemas["Base"] = {"type": "object", "properties": {"child": ref("Base"), "id": TEXT}}
+
+        return edited(edit)
+
+    assert gate(nested("string"), nested("string"))[0] == 0
+    code, out = gate(nested("integer"), nested("string"))
+    assert code == 1 and "kind: was string, is integer" in out
+
+
 def test_only_the_change_that_adds_a_short_notice_fails(gate):
     """The 60 days are counted once, when a change adds the date. The day after it merges the notice is 59 days, and
     every other pull request still passes, before and after the release that carries it."""
@@ -226,6 +350,14 @@ def test_a_released_sunset_never_moves_earlier(gate):
     # Cancelled, then added again: the notice starts over.
     assert gate(document(), released=released, base=released)[0] == 0
     assert gate(deprecated(day(30)), released=document(), base=document())[0] == 1
+
+
+def test_a_deprecation_cancelled_on_main_starts_its_notice_again_whatever_was_released(gate):
+    for again, says in ((day(4), "less than 60 days away"), (None, "without a x-tico-sunset")):
+        code, out = gate(deprecated(again), released=deprecated(again), base=document())
+        assert code == 1 and says in out
+        assert gate(deprecated(again), released=deprecated(again), base=deprecated(again))[0] == 0
+    assert gate(deprecated(day(60)), released=deprecated(day(4)), base=document())[0] == 0
 
 
 @pytest.mark.parametrize("edit", [drop, gone])
@@ -260,11 +392,26 @@ def test_a_route_is_never_both_public_and_the_runners():
     assert openapi_v2.bucket_problems(renew, wire) == []
 
 
-def test_a_sunset_is_a_date_on_a_deprecated_operation():
-    bad = edited(lambda paths, _: paths[THING]["get"].update({SUNSET: "next spring"}))
-    problems = openapi_v2.sunset_problems(bad)
-    assert len(problems) == 2 and all("GET " + THING in problem for problem in problems)
-    assert openapi_v2.sunset_problems(deprecated(day(90))) == []
+@pytest.mark.parametrize(
+    ("said", "problems"),
+    [
+        ({"deprecated": True, DEPRECATED_AT: "2027-04-01", SUNSET: "2027-06-30"}, []),
+        ({"deprecated": True, DEPRECATED_AT: "2027-04-01"}, []),
+        ({"deprecated": True, SUNSET: "2027-06-30"}, ["deprecated without x-tico-deprecated-at"]),
+        ({DEPRECATED_AT: "2027-04-01"}, ["x-tico-deprecated-at without deprecated"]),
+        (
+            {"deprecated": True, DEPRECATED_AT: "2027-04-01", SUNSET: "next spring"},
+            ["x-tico-sunset is not a date (YYYY-MM-DD)"],
+        ),
+        (
+            {"deprecated": True, DEPRECATED_AT: "2027-04-01", SUNSET: "2027-03-01"},
+            ["x-tico-sunset is before x-tico-deprecated-at"],
+        ),
+    ],
+)
+def test_a_deprecated_operation_declares_its_dates(said, problems):
+    declared = edited(lambda paths, _: paths[THING]["get"].update(said))
+    assert openapi_v2.deprecation_problems(declared) == ["%s: GET %s" % (problem, THING) for problem in problems]
 
 
 def test_a_deprecated_operation_says_so_on_its_answers():
@@ -273,7 +420,13 @@ def test_a_deprecated_operation_says_so_on_its_answers():
     @router.get(
         THING,
         deprecated=True,
-        **api_v2("Tasks", "getThing", "One thing", "Thing", openapi_extra={SUNSET: "2027-06-30"}),
+        **api_v2(
+            "Tasks",
+            "getThing",
+            "One thing",
+            "Thing",
+            openapi_extra={DEPRECATED_AT: "2027-04-01", SUNSET: "2027-06-30"},
+        ),
     )
     def thing(thing: str):
         return {"id": thing}
@@ -281,6 +434,14 @@ def test_a_deprecated_operation_says_so_on_its_answers():
     @router.get(THINGS, **api_v2("Tasks", "listThings", "Every thing", "Things"))
     def things():
         return {"things": []}
+
+    @router.get(
+        "/api/v2/old",
+        deprecated=True,
+        **api_v2("Tasks", "getOld", "An old thing", "Thing", openapi_extra={DEPRECATED_AT: "2027-04-01"}),
+    )
+    def old():
+        return {}
 
     @router.get("/api/internal", deprecated=True)
     def internal():
@@ -292,8 +453,10 @@ def test_a_deprecated_operation_says_so_on_its_answers():
     with TestClient(app) as client:
         found = client.get("/api/v2/things/one")
         assert found.json() == {"id": "one"}
-        assert found.headers["Deprecation"] == "true"
+        assert found.headers["Deprecation"] == "@1806537600"  # RFC 9745: a Structured Fields Date
         assert found.headers["Sunset"] == "Wed, 30 Jun 2027 00:00:00 GMT"
+        undated = client.get("/api/v2/old").headers
+        assert undated["Deprecation"] == "@1806537600" and "Sunset" not in undated
         for path in (THINGS, "/api/internal", "/api/v2/none"):
             headers = client.get(path).headers
             assert "Deprecation" not in headers and "Sunset" not in headers, path
