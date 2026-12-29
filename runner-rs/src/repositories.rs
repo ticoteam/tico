@@ -3271,12 +3271,12 @@ pub async fn base_kept(path: &Path) -> Result<Option<String>, String> {
     if !status.stdout.trim().is_empty() {
         return Ok(Some("kept: uncommitted or untracked files".into()));
     }
-    let flagged = g(&gitrun::FLAGGED, 30)
+    let flagged = g(crate::worktrees::INDEX_STATES, 30)
         .await
         .ok_or("Could not inspect base clone changes; repair without deleting local work")?;
-    if gitrun::hides_files(path, &flagged.raw) {
+    if crate::worktrees::hides_files(path, &flagged.raw) {
         return Ok(Some(
-            "kept: files marked skip-worktree or assume-unchanged, whose edits git does not show"
+            "kept: files marked assume-unchanged or skip-worktree, whose edits Git does not show"
                 .into(),
         ));
     }

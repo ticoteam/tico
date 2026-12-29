@@ -1387,6 +1387,8 @@ async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
         "detached",
         "done",
         "done-changed",
+        "hidden",
+        "done-hidden",
         "running",
     ];
     for task in tasks {
@@ -1404,6 +1406,14 @@ async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
     // A change, a commit no remote has, or a file a turn kept out of Git comes back with the task's next turn.
     for task in ["changed", "done-changed"] {
         std::fs::write(make(task).join("AGENT.md"), "# edited\n").unwrap();
+    }
+    // An edit Git is told not to show is in no snapshot: it stays.
+    for (task, mark) in [
+        ("hidden", "--skip-worktree"),
+        ("done-hidden", "--assume-unchanged"),
+    ] {
+        sh(&make(task), &["update-index", mark, "AGENT.md"]);
+        std::fs::write(make(task).join("AGENT.md"), "# local\n").unwrap();
     }
     std::fs::write(make("ahead").join("work.md"), "w\n").unwrap();
     sh(&make("ahead"), &["add", "work.md"]);
@@ -1431,6 +1441,8 @@ async fn a_low_disk_takes_idle_worktrees_and_keeps_what_is_unsaved_in_them() {
         ("detached", false),
         ("done", true),
         ("done-changed", true),
+        ("hidden", false),
+        ("done-hidden", false),
     ] {
         let done = task.starts_with("done");
         let path = make(task);
@@ -2924,7 +2936,8 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
     let folder = workspace.join("tasks/abcd1234");
     let suite = folder.join("suite-1");
     let dirty = folder.join("suite-2");
-    for tree in [&suite, &dirty] {
+    let hidden = folder.join("suite-3");
+    for tree in [&suite, &dirty, &hidden] {
         sh(
             &base,
             &[
@@ -2938,6 +2951,8 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
         );
     }
     std::fs::write(dirty.join("draft.txt"), "not saved\n").unwrap();
+    sh(&hidden, &["update-index", "--skip-worktree", "AGENT.md"]);
+    std::fs::write(hidden.join("AGENT.md"), "local edit\n").unwrap();
     let venv = folder.join("venv");
     let target = folder.join("validation/target");
     let pytest = folder.join("tmp-pytest");
@@ -2973,6 +2988,10 @@ async fn a_finished_tasks_rebuildable_scratch_goes_and_its_notes_and_unsaved_che
     assert_eq!(
         std::fs::read_to_string(dirty.join("draft.txt")).unwrap(),
         "not saved\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(hidden.join("AGENT.md")).unwrap(),
+        "local edit\n"
     );
     assert!(
         folder.join("validation").is_dir() && folder.join("linked-venv").symlink_metadata().is_ok()
