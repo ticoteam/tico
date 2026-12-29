@@ -148,6 +148,35 @@ fn worth(value: &str) -> bool {
     value.chars().collect::<BTreeSet<_>>().len() >= 3
 }
 
+/// How many of one value's lines are hidden by themselves: a private key has about fifty.
+const LINES_KEPT: usize = 200;
+
+/// The lines of a private key or another encoded value, each hidden by itself too: a program can print them indented,
+/// numbered or one at a time. The breaks may be written `\n`, as in a variable or a JSON key file. Only a line that
+/// looks encoded counts: a file credential has ordinary lines too, which a repository may hold rightly.
+fn encoded_lines(value: &str) -> Vec<String> {
+    let encoded = |line: &str| {
+        line.len() >= 16
+            && line
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=-_".contains(&b))
+            && line.bytes().any(|b| b.is_ascii_digit())
+            && line.bytes().any(|b| b.is_ascii_uppercase())
+            && line.bytes().any(|b| b.is_ascii_lowercase())
+    };
+    let value = value.replace("\\n", "\n").replace("\\r", "");
+    if !value.contains('\n') {
+        return vec![];
+    }
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|l| encoded(l))
+        .take(LINES_KEPT)
+        .map(String::from)
+        .collect()
+}
+
 fn values(secrets: &[String]) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for value in secrets {
@@ -156,6 +185,7 @@ fn values(secrets: &[String]) -> BTreeSet<String> {
             continue;
         }
         found.insert(value.to_string());
+        found.extend(encoded_lines(value));
         if let Some((_, tail)) = value.split_once(':') {
             if !value.contains('\n') && worth(tail) {
                 found.insert(tail.to_string());
@@ -1962,6 +1992,42 @@ mod tests {
         assert_eq!(settled("code 28"), "code ");
         assert_eq!(settled("code 287082"), "code ");
         assert_eq!(settled("code 287082."), "code 287082.");
+    }
+
+    #[test]
+    fn a_keys_lines_are_masked_one_by_one_and_a_files_ordinary_lines_are_not() {
+        let lines = [
+            "MIIEsyntheticKeyLine0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH",
+            "Zm9v/synthetic+Line2/0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+            "shortLastLine0123456789==",
+        ];
+        let body = lines.join("\n");
+        let key = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+        let file = serde_json::to_string_pretty(&serde_json::json!({
+            "type": "service_account",
+            "token_uri": "https://oauth2.example.com/token",
+            "private_key": key,
+        }))
+        .unwrap();
+        // As a variable holds it, with its breaks written out, and inside a JSON key file.
+        for value in [key.clone(), key.replace('\n', "\\n"), file.clone()] {
+            let r = Redactor::new(&[value]);
+            let shown = [
+                r.scrub_text(&key.replace('\n', "\n    ")).into_owned(),
+                r.scrub_text(&key.replace('\n', "\r\n")).into_owned(),
+                lines.map(|l| r.scrub_text(l).into_owned()).join("\n"),
+            ];
+            for text in shown {
+                assert!(!lines.iter().any(|l| text.contains(&l[..12])), "{text}");
+            }
+            let ordinary = "\"type\": \"service_account\", \"token_uri\": \"https://oauth2.example.com/token\"";
+            assert_eq!(r.scrub_text(ordinary), ordinary);
+        }
+        let plain = Redactor::new(&["first line of prose\nproduction-us-east-1\n".into()]);
+        assert_eq!(
+            plain.scrub_text("production-us-east-1"),
+            "production-us-east-1"
+        );
     }
 
     #[test]
