@@ -3891,6 +3891,8 @@ mod tests {
         let proc = Proc {
             key: String::new(),
             unit: None,
+            mark: String::new(),
+            pid: None,
             stdin,
             stopper: super::super::Stopper(mpsc::unbounded_channel().0),
             exited: watch::channel(true).1,
