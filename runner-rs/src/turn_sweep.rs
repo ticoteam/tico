@@ -171,6 +171,70 @@ fn table() -> HashMap<u32, Proc> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+fn parent_of(pid: u32) -> Option<u32> {
+    process(pid).map(|p| p.ppid)
+}
+
+/// Answers for another user's process too, which `process` does not: a terminal's `login` runs as root, and what is
+/// above it is still this runner's ancestor.
+#[cfg(target_os = "macos")]
+fn parent_of(pid: u32) -> Option<u32> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as i32;
+    // SAFETY: libproc writes at most the given buffer size. Only use a complete result.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid as i32,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    (got == size).then(|| unsafe { info.assume_init() }.pbsi_ppid)
+}
+
+/// What no sweep may take for a turn's: this runner, the processes it was started from, and its own group and session.
+/// A harness leads a session of its own (hosts::new_group), so nothing of a turn is known by sharing these. What does
+/// share them is a user's shell and its other jobs or, for a runner launchd started, other services: many are in
+/// session 1 together.
+struct Own {
+    /// This runner and its ancestors.
+    line: HashSet<u32>,
+    pgid: u32,
+    sid: Option<u32>,
+}
+
+impl Own {
+    fn now() -> Self {
+        let mut line = HashSet::new();
+        let mut at = Some(std::process::id());
+        // A pid seen twice ends it: parents read one by one while pids are reused can make a circle.
+        while let Some(pid) = at.filter(|&pid| pid > 1 && line.insert(pid)) {
+            at = parent_of(pid);
+        }
+        // SAFETY: neither call has preconditions.
+        let (pgid, sid) = unsafe { (libc::getpgrp(), libc::getsid(0)) };
+        Self {
+            line,
+            pgid: pgid as u32,
+            sid: u32::try_from(sid).ok(),
+        }
+    }
+
+    /// Whether a group's or session's number says nothing of whose a process is.
+    fn shares(&self, number: u32) -> bool {
+        number <= 1 || number == self.pgid || self.sid == Some(number)
+    }
+
+    /// In this runner's own group or session.
+    #[cfg(target_os = "macos")]
+    fn beside(&self, p: &Proc) -> bool {
+        p.pgid == self.pgid || p.sid == self.sid
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 async fn read_mark_output(
     mut child: tokio::process::Child,
@@ -346,8 +410,8 @@ fn held(pid: u32) -> u64 {
     unsafe { info.assume_init() }.pti_resident_size
 }
 
-/// A group or session needs a verified member, or its original leader still held by the reaper.
-/// Make a fresh tracker for every app-server incarnation.
+/// A group or session needs a verified member, or its original leader still held by the reaper, and is never this
+/// runner's own (`Own`). Make a fresh tracker for every app-server incarnation.
 #[derive(Debug, Default)]
 pub struct Tracking {
     members: HashSet<Process>,
@@ -355,6 +419,9 @@ pub struct Tracking {
     unique_ids: HashSet<u64>,
     #[cfg(target_os = "macos")]
     root_session: Option<u32>,
+    /// Read from a killed runner's file (`recorded`).
+    #[cfg(target_os = "macos")]
+    from_file: bool,
     /// Where the unique ids go as they are learned, while a turn runs (`Running`).
     #[cfg(target_os = "macos")]
     record: Option<(PathBuf, std::fs::File)>,
@@ -363,11 +430,12 @@ pub struct Tracking {
 impl Tracking {
     pub fn new(pid: u32) -> Arc<Mutex<Self>> {
         let mut tracking = Self::default();
-        if let Some(root) = process(pid) {
+        let own = Own::now();
+        if let Some(root) = process(pid).filter(|_| !own.line.contains(&pid)) {
             tracking.remember(&root);
             #[cfg(target_os = "macos")]
             {
-                tracking.root_session = root.sid.filter(|&sid| sid == pid);
+                tracking.root_session = root.sid.filter(|&sid| sid == pid && !own.shares(sid));
             }
         }
         Arc::new(Mutex::new(tracking))
@@ -384,7 +452,8 @@ impl Tracking {
         }
     }
 
-    /// The processes a killed runner's `Running` file names, and what those started.
+    /// The processes a killed runner's `Running` file names, and what those started. What this runner was started from
+    /// or beside is not among them, whatever the file says: a harness and what it runs are in sessions of their own.
     #[cfg(target_os = "macos")]
     fn recorded(text: &str) -> Self {
         let mut tracking = Self::default();
@@ -396,9 +465,17 @@ impl Tracking {
         if lines.next().is_none_or(|boot| boot != boot_id()) {
             return tracking;
         }
-        tracking.unique_ids = lines.filter_map(|l| l.parse().ok()).collect();
+        tracking.from_file = true;
+        // 0 and 1 are the kernel and launchd, whose children are every service.
+        tracking.unique_ids = lines
+            .filter_map(|l| l.parse().ok())
+            .filter(|&id| id > 1)
+            .collect();
+        let own = Own::now();
         for p in table().values() {
-            if tracking.unique_ids.contains(&p.id.unique_id) {
+            if own.line.contains(&p.id.pid) || own.beside(p) {
+                tracking.unique_ids.remove(&p.id.unique_id);
+            } else if tracking.unique_ids.contains(&p.id.unique_id) {
                 tracking.remember(p);
             }
         }
@@ -410,7 +487,7 @@ impl Tracking {
         Self::default()
     }
 
-    fn observe(&mut self, procs: &HashMap<u32, Proc>) {
+    fn observe(&mut self, procs: &HashMap<u32, Proc>, own: &Own) {
         loop {
             let mut new = Vec::new();
             let mut groups = HashSet::new();
@@ -422,11 +499,18 @@ impl Tracking {
                 if process(p.id.pid).is_some_and(|now| {
                     now.id == p.id && now.pgid == p.pgid && now.sid == p.sid && !now.zombie
                 }) {
-                    groups.insert(p.pgid);
-                    sessions.extend(p.sid);
+                    groups.extend(Some(p.pgid).filter(|&g| !own.shares(g)));
+                    sessions.extend(p.sid.filter(|&s| !own.shares(s)));
                 }
             }
-            for p in procs.values().filter(|p| !self.members.contains(&p.id)) {
+            for p in procs
+                .values()
+                .filter(|p| !self.members.contains(&p.id) && !own.line.contains(&p.id.pid))
+            {
+                #[cfg(target_os = "macos")]
+                if self.from_file && own.beside(p) {
+                    continue;
+                }
                 #[cfg(target_os = "linux")]
                 let descendant = procs.get(&p.ppid).is_some_and(|parent| {
                     parent.id.start <= p.id.start && self.members.contains(&parent.id)
@@ -451,7 +535,7 @@ impl Tracking {
 
     pub fn sample(tracking: &Mutex<Self>) {
         let procs = table();
-        tracking.lock().unwrap().observe(&procs);
+        tracking.lock().unwrap().observe(&procs, &Own::now());
     }
 
     /// The bytes its processes hold now, those they started included. Linux leaves out pages shared with other
@@ -479,7 +563,7 @@ impl Tracking {
                 }
             }
         }
-        tracking.observe(&procs);
+        tracking.observe(&procs, &Own::now());
     }
 
     #[cfg(target_os = "macos")]
@@ -748,16 +832,16 @@ fn leftovers(
     procs: &HashMap<u32, Proc>,
     marks: &HashMap<Process, bool>,
 ) -> Vec<Process> {
+    let own = Own::now();
     let tracked = turn.tracking.as_ref().map(|tracking| {
         let mut tracking = tracking.lock().unwrap();
-        tracking.observe(procs);
+        tracking.observe(procs, &own);
         tracking
     });
     let mut cgrouped = HashSet::new();
     for dir in &turn.cgroups {
         cgroup_pids(dir, &mut cgrouped);
     }
-    let me = std::process::id();
     // A group's number stays its own while one member is left. Once none is, it can go to a new process, which may
     // lead a group of its own (another turn's harness): a group whose leader's pid is taken by some process other than
     // a spared one names no leftover of this turn.
@@ -765,7 +849,7 @@ fn leftovers(
         .groups
         .iter()
         .copied()
-        .filter(|g| turn.keep.contains(g) || !procs.contains_key(g))
+        .filter(|g| !own.shares(*g) && (turn.keep.contains(g) || !procs.contains_key(g)))
         .collect();
     let spared_tree = |pid: u32| {
         let mut at = pid;
@@ -784,7 +868,8 @@ fn leftovers(
     let mut found: Vec<Process> = procs
         .iter()
         .filter(|(&pid, p)| {
-            if pid <= 1 || pid == me || p.zombie || turn.keep.contains(&pid) {
+            // Whatever says it is the turn's: a runner started from a turn has the turn's mark, as have its ancestors.
+            if pid <= 1 || own.line.contains(&pid) || p.zombie || turn.keep.contains(&pid) {
                 return false;
             }
             let ours = marks.get(&p.id).copied().unwrap_or_else(|| {
@@ -1033,7 +1118,8 @@ mod tests {
         for turn in ["cut", "over"] {
             let pid = dir.join(format!("{turn}.pid"));
             let mark = uuid::Uuid::new_v4().to_string();
-            let mut harness = tokio::process::Command::new("python3")
+            let mut harness = tokio::process::Command::new("python3");
+            let mut harness = crate::hosts::new_group(&mut harness)
                 .args([
                     "-c",
                     "import subprocess, sys, time\n\
@@ -1063,15 +1149,173 @@ mod tests {
         assert_eq!((alive_after, left), ((false, true), 0));
     }
 
-    #[test]
+    #[tokio::test]
     #[cfg(target_os = "macos")]
-    fn a_record_of_another_boot_or_a_line_cut_short_names_no_process() {
-        let me = process(std::process::id()).unwrap().id;
-        let named = |text: &str| Tracking::recorded(text).members.contains(&me);
+    async fn a_record_of_another_boot_or_a_line_cut_short_names_no_process() {
+        let mut job = tokio::process::Command::new("/bin/sleep");
+        let job = crate::hosts::new_group(&mut job)
+            .arg("60")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let id = process(job.id().unwrap()).unwrap().id;
+        let named = |text: &str| Tracking::recorded(text).members.contains(&id);
         let boot = boot_id();
-        assert!(named(&format!("{boot}\n{}\n", me.unique_id)));
-        assert!(!named(&format!("{boot}\n{}", me.unique_id)));
-        assert!(!named(&format!("another\n{}\n", me.unique_id)));
+        assert!(named(&format!("{boot}\n{}\n", id.unique_id)));
+        assert!(!named(&format!("{boot}\n{}", id.unique_id)));
+        assert!(!named(&format!("another\n{}\n", id.unique_id)));
+    }
+
+    /// Only reads the record: nothing here signals a process.
+    #[tokio::test]
+    #[cfg(target_os = "macos")]
+    async fn a_record_never_names_the_runner_what_it_was_started_from_or_what_is_beside_it() {
+        let beside = tokio::process::Command::new("/bin/sleep")
+            .arg("60")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        let mut text = boot_id() + "\n0\n1\n";
+        for pid in [me, parent_of(me).unwrap(), beside.id().unwrap()] {
+            text += &format!("{}\n", process(pid).unwrap().id.unique_id);
+        }
+        let mut tracking = Tracking::recorded(&text);
+        tracking.observe(&table(), &Own::now());
+        assert!(tracking.members.is_empty(), "{:?}", tracking.members);
+        assert!(tracking.unique_ids.is_empty(), "{:?}", tracking.unique_ids);
+    }
+
+    /// The folder `as_a_runner_beside_its_harness` works in, set by the test that starts it.
+    const BESIDE: &str = "TICO_TURN_SWEEP_TEST_BESIDE";
+
+    /// No harness is started like this, but were one to share the runner's session, its sweeps must end what it
+    /// started and nothing else there. The runner of this test is a copy of the test program leading a session of its
+    /// own, so a sweep that takes the whole session reaches neither the test run nor what started it.
+    #[tokio::test]
+    async fn a_harness_beside_the_runner_costs_nothing_else_of_their_session() {
+        let dir =
+            std::env::temp_dir().join(format!("turn-beside-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut runner = tokio::process::Command::new(std::env::current_exe().unwrap());
+        let runner = crate::hosts::new_group(&mut runner)
+            .args([
+                "turn_sweep::tests::as_a_runner_beside_its_harness",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(BESIDE, &dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let out = tokio::time::timeout(Duration::from_secs(50), runner.wait_with_output()).await;
+        let done = dir.join("done").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out.expect("the runner did not finish").unwrap();
+        assert!(
+            out.status.success() && done,
+            "{}\n{}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn as_a_runner_beside_its_harness() {
+        let Some(dir) = std::env::var_os(BESIDE).map(PathBuf::from) else {
+            return;
+        };
+        let me = std::process::id();
+        assert_eq!(process(me).unwrap().sid, Some(me), "no session of its own");
+        // What a user's shell runs next to the runner: in its group, and in another group of its session. Every
+        // process here ends by itself within a minute, should a failure leave it.
+        let mut bystanders = vec![];
+        for own_group in [false, true] {
+            let mut c = tokio::process::Command::new("/bin/sleep");
+            if own_group {
+                c.process_group(0);
+            }
+            bystanders.push(c.arg("60").kill_on_drop(true).spawn().unwrap());
+        }
+        let bystanders_up = |when: &str| {
+            for b in &bystanders {
+                assert!(alive(b.id().unwrap()), "a bystander was stopped {when}");
+            }
+        };
+        let marks = dir.join("running");
+        std::fs::create_dir_all(&marks).unwrap();
+        for turn in ["over", "cut"] {
+            let paths = ["near", "far"].map(|job| dir.join(format!("{turn}.{job}")));
+            let mark = uuid::Uuid::new_v4().to_string();
+            let mut harness = tokio::process::Command::new("python3")
+                .args([
+                    "-c",
+                    "import subprocess, sys, time\n\
+                     for path, apart in zip(sys.argv[1:], (False, True)):\n\
+                     \x20   p = subprocess.Popen(['/bin/sleep', '60'], start_new_session=apart)\n\
+                     \x20   open(path, 'w').write(str(p.pid))\n\
+                     time.sleep(60)",
+                ])
+                .args(&paths)
+                .env(MARK_ENV, &mark)
+                .stdin(std::process::Stdio::null())
+                // A job left over would hold the output the test above reads to its end.
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let harness_pid = harness.id().unwrap();
+            let tracking = Tracking::new(harness_pid);
+            let running = Running::within(&marks, &mark, Some(tracking.clone())).unwrap();
+            let jobs = wait_for(&paths);
+            let beside = process(jobs[0]).unwrap().id;
+            Tracking::sample(&tracking);
+
+            // Nothing is signalled until what would be is known to be the harness's alone.
+            let target = Turn {
+                mark: mark.clone(),
+                tracking: Some(tracking.clone()),
+                ..Default::default()
+            };
+            let mut its_own = vec![harness_pid, jobs[0], jobs[1]];
+            its_own.sort_unstable();
+            assert_eq!(pids(&target), its_own, "what a sweep would stop");
+            #[cfg(target_os = "macos")]
+            {
+                let text = std::fs::read_to_string(&running.file).unwrap();
+                let named = Turn {
+                    tracking: Some(Arc::new(Mutex::new(Tracking::recorded(&text)))),
+                    ..Default::default()
+                };
+                assert_eq!(pids(&named), [jobs[1]], "what the next runner would stop");
+            }
+
+            harness.kill().await.unwrap();
+            if turn == "over" {
+                tokio::task::spawn_blocking(move || sweep(&target, None))
+                    .await
+                    .unwrap();
+                drop(running);
+                assert!(!alive(jobs[0]), "a job beside the runner outlived its turn");
+            } else {
+                std::mem::forget(running); // a killed runner drops nothing
+                end_left(&marks).await;
+                // On macOS its mark cannot be read, and nothing beside the runner is stopped on a file's word.
+                signal(beside, libc::SIGKILL);
+            }
+            assert!(
+                !alive(jobs[1]),
+                "a job in its own session outlived its turn"
+            );
+            bystanders_up(turn);
+        }
+        std::fs::write(dir.join("done"), "").unwrap();
     }
 
     /// A long-lived harness with a tool server it started before the turn, and the turn's own processes: a background
