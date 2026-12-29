@@ -32,6 +32,18 @@ use super::{
 #[cfg(test)]
 use super::tests;
 
+/// How often a completed turn offers its result again to a hub that does not answer: about ten minutes, longer than a
+/// hub's restart or update. Then it is left to recovery (`recover_output`), so an outage does not hold the lane for ever.
+const SETTLE_TRIES: u32 = 32;
+
+/// The wait after the `tries`-th unanswered offer: 1, 2, 4, 8 and 16 seconds, then 20.
+fn settle_pause(tries: u32) -> Duration {
+    if cfg!(test) {
+        return Duration::from_millis(10);
+    }
+    Duration::from_secs((1 << tries.min(5)).min(20))
+}
+
 impl Runner {
     /// One turn, start to result. Err only when the result could not be settled; the loop then saves an
     /// interrupted result for recovery.
@@ -2301,19 +2313,34 @@ impl Runner {
             }
             let completion = self.state.off(move |s| s.finish(&id, &completion)).await?;
             mark("saved", &aid);
-            let sent: Result<(), ApiError> = async {
-                self.flush(&aid).await?;
-                mark("flushed", &aid);
-                if let Some(stream) = capture.take().and_then(|c| c.finish()) {
-                    // Before completion, while the attempt is still this runner's; a capture is never worth a turn.
-                    if let Err(e) = self.client.post(&format!("attempts/{aid}/capture"), &stream, Some(&format!("capture:{aid}"))).await {
-                        log(&format!("Tico runner: {bot}: the stream capture for {aid} was not kept ({})", describe(&e)));
+            let mut tries = 0;
+            let sent: Result<(), ApiError> = loop {
+                let sent: Result<(), ApiError> = async {
+                    self.flush(&aid).await?;
+                    mark("flushed", &aid);
+                    if let Some(stream) = capture.take().and_then(|c| c.finish()) {
+                        // Before completion, while the attempt is still this runner's; a capture is never worth a turn.
+                        if let Err(e) = self.client.post(&format!("attempts/{aid}/capture"), &stream, Some(&format!("capture:{aid}"))).await {
+                            log(&format!("Tico runner: {bot}: the stream capture for {aid} was not kept ({})", describe(&e)));
+                        }
                     }
+                    self.complete(&aid, &completion).await?;
+                    Ok(())
                 }
-                self.complete(&aid, &completion).await?;
-                Ok(())
-            }
-            .await;
+                .await;
+                // Recovery sends a saved result but does none of the steps below, so a completed turn waits here for a
+                // hub that is restarting: its commits, its files and its place in the room depend on them.
+                match &sent {
+                    Err(e) if !e.refused() && drove.outcome == "completed" && tries < SETTLE_TRIES && !self.stopping() => {
+                        if tries == 0 {
+                            log(&format!("Tico runner: {bot}: the result for {aid} is waiting for the hub ({})", describe(e)));
+                        }
+                        tokio::time::sleep(settle_pause(tries)).await;
+                        tries += 1;
+                    }
+                    _ => break sent,
+                }
+            };
             match sent {
                 Ok(()) => {
                     if drove.outcome == "completed" && burst_checkout.is_none() {

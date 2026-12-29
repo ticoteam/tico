@@ -27,6 +27,8 @@ thread_local! {
     pub(super) static HOST_CODEX: RefCell<Option<Env>> = const { RefCell::new(None) };
     /// A turn that went on in a kept Codex app-server kills it once the hub has started the turn.
     pub(super) static KILL_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The recording server answers 503 to this many more requests whose path ends so: a hub that is restarting.
+    static HUB_AWAY: RefCell<Option<(&'static str, usize)>> = const { RefCell::new(None) };
 }
 
 /// Kill the kept app-server `h` went on in, and wait until it has gone, when KILL_KEPT says so.
@@ -61,6 +63,7 @@ impl Drop for RunControls {
         RUN_SESSION.with(|on| on.set(None));
         HOST_CODEX.with(|env| env.borrow_mut().take());
         KILL_KEPT.with(|at| at.set(false));
+        HUB_AWAY.with(|away| away.borrow_mut().take());
         MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.set(false));
         MEMORY_OVERRIDE.with(|reading| reading.set(None));
         hosts::TEST_STARTS.with(|starts| starts.set(0));
@@ -1676,6 +1679,21 @@ async fn recording_server_start_window(
                     first.next().unwrap_or_default().to_string(),
                 );
                 let body = serde_json::from_slice(&request[head + 4..]).unwrap_or(Value::Null);
+                let away = HUB_AWAY.with(|away| {
+                    away.borrow_mut()
+                        .as_mut()
+                        .filter(|away| path.ends_with(away.0) && away.1 > 0)
+                        .map(|away| away.1 -= 1)
+                        .is_some()
+                });
+                if away {
+                    kept.lock().unwrap().push((method, path, body));
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
                 let model = window
                     .as_ref()
                     .and_then(|w| w.lock().unwrap().answer(&path, &body));
@@ -6740,9 +6758,10 @@ async fn a_failed_local_write_does_not_end_a_turn_or_drop_its_result() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[tokio::test]
-async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
-    let (_threads, _prompts, completions, _injected, _seen, dir) = claude_rig_kept(
+/// A turn on the main lane that commits to its memory, its checkout having a remote of its own: what the remote holds
+/// after it, and how often the turn offered its result.
+async fn main_lane_memory_pushed() -> (Value, String, usize) {
+    let (_threads, _prompts, completions, _injected, seen, dir) = claude_rig_kept(
         &[json!({"session": "task"})],
         &[],
         &[],
@@ -6771,15 +6790,34 @@ async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
         },
     )
     .await;
-    assert_eq!(completions[0]["outcome"], "completed");
-    assert_eq!(
-        repo_git(
-            &dir.join("remote.git"),
-            &["show", "main:memory/learnings.md"]
-        ),
-        "rewritten"
+    let pushed = repo_git(
+        &dir.join("remote.git"),
+        &["show", "main:memory/learnings.md"],
     );
+    let offers = seen
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/complete"))
+        .count();
     std::fs::remove_dir_all(dir).unwrap();
+    (completions[0].clone(), pushed, offers)
+}
+
+#[tokio::test]
+async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
+    let (completion, pushed, offers) = main_lane_memory_pushed().await;
+    assert_eq!(completion["outcome"], "completed");
+    assert_eq!(pushed, "rewritten");
+    assert_eq!(offers, 1);
+}
+
+/// Recovery sends a saved result and nothing more, so the turn itself has to outwait a hub that restarts as it ends.
+#[tokio::test]
+async fn a_turn_that_ends_while_the_hub_restarts_still_pushes_its_commits() {
+    HUB_AWAY.with(|away| *away.borrow_mut() = Some(("/complete", 4)));
+    let (completion, pushed, offers) = main_lane_memory_pushed().await;
+    assert_eq!(completion["outcome"], "completed");
+    assert_eq!(pushed, "rewritten");
+    assert_eq!(offers, 5, "offered until the hub took it");
 }
 
 #[tokio::test]
