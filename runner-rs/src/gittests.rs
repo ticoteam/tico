@@ -5659,6 +5659,30 @@ async fn a_whole_checkout_left_locked_initializing_is_unlocked_and_removed_when_
     assert!(!sessions::remove(&main, &session, "t1", &env).await);
     assert_eq!(std::fs::read_to_string(&draft).unwrap(), "unsaved draft");
     std::fs::remove_file(draft).unwrap();
+    // Git status says nothing of an edit to a file marked this way, and a snapshot would leave it out.
+    let client = crate::client::Client::new("http://127.0.0.1:9", "t", 1, 0).unwrap();
+    let lanes = sessions::Lanes::new(std::sync::Arc::new(crate::repositories::Repositories::new(
+        &tmp.0, &tmp.0, client,
+    )));
+    let state = crate::state::State::open(&tmp.0.join("state")).unwrap();
+    for (mark, clear) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        let agent = session.join("AGENT.md");
+        let whole = std::fs::read_to_string(&agent).unwrap();
+        sh(&session, &["update-index", mark, "AGENT.md"]);
+        std::fs::write(&agent, "hidden edit").unwrap();
+        assert_eq!(sh(&session, &["status", "--porcelain"]), "");
+        assert!(!sessions::remove(&main, &session, "t1", &env).await);
+        let freed = sessions::evict_one(
+            &lanes, &state, &main, &session, "ops", "t1", false, &projects, &env,
+        );
+        assert_eq!(freed.await, None, "{mark}");
+        assert_eq!(std::fs::read_to_string(&agent).unwrap(), "hidden edit");
+        std::fs::write(&agent, whole).unwrap();
+        sh(&session, &["update-index", clear, "AGENT.md"]);
+    }
     // Git wrote the whole checkout and was stopped before it dropped its lock.
     let admin = PathBuf::from(sh(&session, &["rev-parse", "--absolute-git-dir"]));
     std::fs::write(admin.join("locked"), "initializing").unwrap();
@@ -6124,6 +6148,34 @@ async fn a_left_behind_checkout_that_cannot_be_saved_keeps_its_ignored_files() {
     .await;
     assert!(removed.is_err());
     assert!(tree.join("schema.d.ts").exists() && tree.join("two.txt").exists());
+}
+
+#[tokio::test]
+async fn a_finished_checkout_holding_edits_git_status_leaves_out_is_kept() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (_, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    commit(&tree, "one.txt");
+    sh(&tree, &["push", "-q", "origin", "tico/feature"]);
+    sh(&tree, &["update-index", "--skip-worktree", "one.txt"]);
+    std::fs::write(tree.join("one.txt"), "hidden edit\n").unwrap();
+    // A left-behind tree's work is copied away before it goes; this edit would be in no copy.
+    let mut finished = row.as_object().unwrap().clone();
+    finished.insert("task_status".into(), json!("done"));
+    finished.insert("task_closed".into(), json!(true));
+    finished.insert("full_name".into(), json!("org/product"));
+    for mut action_row in [finished, left_behind(&row)] {
+        let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+            true
+        })
+        .await;
+        let why = removed.err().map(|e| e.text()).unwrap_or_default();
+        assert!(why.starts_with("kept: files marked"), "{why}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(tree.join("one.txt")).unwrap(),
+        "hidden edit\n"
+    );
 }
 
 #[tokio::test]

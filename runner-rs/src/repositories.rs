@@ -3259,6 +3259,15 @@ pub async fn base_kept(path: &Path) -> Result<Option<String>, String> {
     if !status.stdout.trim().is_empty() {
         return Ok(Some("kept: uncommitted or untracked files".into()));
     }
+    let flagged = g(&gitrun::FLAGGED, 30)
+        .await
+        .ok_or("Could not inspect base clone changes; repair without deleting local work")?;
+    if gitrun::hides_files(path, &flagged.raw) {
+        return Ok(Some(
+            "kept: files marked skip-worktree or assume-unchanged, whose edits git does not show"
+                .into(),
+        ));
+    }
     let branches = g(
         &[
             "rev-list",
@@ -4045,6 +4054,20 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with("tico-config-backup-")));
+    }
+
+    #[tokio::test]
+    async fn a_base_clone_holding_edits_git_status_leaves_out_is_kept() {
+        let f = RepoFixture::new().await;
+        assert_eq!(base_kept(&f.base).await.unwrap(), None);
+        sh(
+            &f.base,
+            &["update-index", "--assume-unchanged", "CLAUDE.md"],
+        );
+        std::fs::write(f.base.join("CLAUDE.md"), "edited\n").unwrap();
+        assert_eq!(sh(&f.base, &["status", "--porcelain"]), "");
+        let kept = base_kept(&f.base).await.unwrap().unwrap_or_default();
+        assert!(kept.starts_with("kept: files marked"), "{kept}");
     }
 
     #[tokio::test]

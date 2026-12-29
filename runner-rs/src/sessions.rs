@@ -1175,6 +1175,10 @@ async fn remove_at_cap(main: &Path, path: &Path, task: &str, env: &Env) -> Resul
     {
         return Ok(false); // A superproject snapshot cannot preserve a submodule's working tree.
     }
+    let flagged = checked_git(path, env, &gitrun::FLAGGED, 60).await?;
+    if gitrun::hides_files(path, &flagged.raw) {
+        return Ok(false); // The snapshot would leave its edits out.
+    }
     save_session_wip(path, &admin, task, env).await?;
     if let Err(e) = park_session(main, path) {
         restore_evicted(path, task, env).await?;
@@ -1702,6 +1706,10 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
             || !status.stdout.trim().is_empty()
             || !only_ignored_build_files(path, &env).await
         {
+            return Ok(false);
+        }
+        let flagged = g(path, &env, &gitrun::FLAGGED, 60).await?;
+        if !flagged.ok() || gitrun::hides_files(path, &flagged.raw) {
             return Ok(false);
         }
         // Reachable from a remote-tracking ref, not just the upstream: a commit only this branch has stays.

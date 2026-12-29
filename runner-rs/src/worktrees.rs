@@ -2522,8 +2522,12 @@ pub async fn clear_task_scratch(workspace: &Path, removed: &str, env: &Env) {
         .await;
         let only_build =
             ignored.is_ok_and(|o| o.stdout.split('\0').all(|n| n.is_empty() || build_file(n)));
+        let shown = git(&tree, env, &gitrun::FLAGGED, true)
+            .await
+            .is_ok_and(|o| !gitrun::hides_files(&tree, &o.raw));
         if clean
             && only_build
+            && shown
             && count(
                 &tree,
                 env,
@@ -3049,6 +3053,12 @@ where
         let kept_ignored = work_among(&ignored);
         if !moved_away && !kept_ignored.is_empty() {
             return Err(WtErr::msg("kept: ignored files"));
+        }
+        let flagged = git(&path, env, &gitrun::FLAGGED, true).await?.raw;
+        if gitrun::hides_files(&path, &flagged) {
+            return Err(WtErr::msg(
+                "kept: files marked skip-worktree or assume-unchanged, whose edits git does not show; clear the mark to free this worktree",
+            ));
         }
         catch_up_moved_branch(&path, &own(row, "id"), env).await?;
         let dirty = !git(&path, env, &["status", "--porcelain"], true)

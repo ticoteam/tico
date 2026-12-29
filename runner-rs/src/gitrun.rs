@@ -350,6 +350,26 @@ pub async fn bare_as_bot(env: &Env, args: &[&str], timeout_s: u64) -> Ran {
     run_as_bot(&argv, env, None, timeout_s).await
 }
 
+/// What `hides_files` reads.
+pub const FLAGGED: [&str; 3] = ["ls-files", "-v", "-z"];
+
+/// Whether the checkout at `path` holds a file marked assume-unchanged or skip-worktree, from what git answers
+/// `FLAGGED`. `git status` leaves out such a file's edits and `git worktree remove` deletes them without a word. One that
+/// is not on disk, as in a sparse checkout, has nothing to lose.
+pub fn hides_files(path: &Path, listed: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    listed.split(|b| *b == 0).any(|entry| {
+        let [tag, b' ', name @ ..] = entry else {
+            return false;
+        };
+        (*tag == b'S' || tag.is_ascii_lowercase())
+            && path
+                .join(std::ffi::OsStr::from_bytes(name))
+                .symlink_metadata()
+                .is_ok()
+    })
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
