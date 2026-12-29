@@ -52,6 +52,7 @@ use super::{
     shell_reads_only, tool_summary, Events, HostError, Settings,
 };
 use crate::keeper::{Held, Inputs, Keeper, Session};
+use crate::run_diagnostics::clip_command;
 use crate::util::{iso, log, py_dumps, text_of};
 
 pub mod listed;
@@ -3756,10 +3757,10 @@ impl ClaudeHost {
             }
             let command: Option<String> = input["command"]
                 .as_str()
-                .map(|c| c.chars().take(COMMAND_CHARS).collect());
+                .map(|c| clip_command(c, COMMAND_CHARS).to_string());
             let shown = match &command {
                 Some(c) => c.clone(),
-                None => input.to_string().chars().take(COMMAND_CHARS).collect(),
+                None => clip_command(&input.to_string(), COMMAND_CHARS).to_string(),
             };
             let mut call = ToolCall {
                 name: name.into(),

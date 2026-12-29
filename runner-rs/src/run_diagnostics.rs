@@ -49,6 +49,16 @@ fn failed_tail(text: &str) -> String {
     tail
 }
 
+/// The start of a command or a tool's JSON input, at most `chars` of it. The word or quoted value the cut falls in is
+/// left out whole: half a secret no longer looks like one, nor matches the turn's redactor, which reads it later.
+pub(crate) fn clip_command(text: &str, chars: usize) -> &str {
+    let Some((at, _)) = text.char_indices().nth(chars) else {
+        return text;
+    };
+    let end = text[..at].rfind(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+    &text[..end.unwrap_or(0)]
+}
+
 /// A failed tool call (a non-zero exit, an error or a timeout) as the runner keeps it for the run's capture: which
 /// call, what it ran (its command, or its input when it has none) and the end of what it printed, all scrubbed.
 /// It is a `diagnostic` the runner moves to its own capped row (Runner::attempt_events), never a `tool` event:
@@ -61,11 +71,10 @@ pub fn failed_tool(
     exit_code: Option<i64>,
 ) -> serde_json::Value {
     let none = Redactor::new(&[]);
-    let command: String = command.trim().chars().take(FAILED_COMMAND_CHARS).collect();
     json!({"kind": "diagnostic", "failed_tool": {
         "item_id": item_id,
         "tool": tool,
-        "command": safe(&command, &none),
+        "command": safe(clip_command(command.trim(), FAILED_COMMAND_CHARS), &none),
         "exit_code": exit_code,
         // Scrubbed whole before it is cut: a token cut in half no longer looks like one.
         "output_tail": failed_tail(&safe(output, &none)),
@@ -279,6 +288,31 @@ mod tests {
             process_reason(-9, "out of memory"),
             "Process exited (signal 9)"
         );
+    }
+
+    #[test]
+    fn a_secret_across_the_end_of_a_long_command_leaves_no_part_of_it() {
+        let granted = "granted.value.of.acme";
+        // The token has a known shape. The granted value has none: only the turn's redactor knows it.
+        for secret in ["ghp_0123456789abcdefghij", granted] {
+            let start = format!("deploy {} ", "a.b ".repeat(FAILED_COMMAND_CHARS / 4 - 4));
+            assert!(start.len() < FAILED_COMMAND_CHARS);
+            assert!(start.len() + secret.len() > FAILED_COMMAND_CHARS);
+            let kept = failed_tool("c1", "shell", &format!("{start}{secret} now"), "", Some(1));
+            let kept = scrub_failed_tool(
+                &kept["failed_tool"],
+                Some(&Redactor::new(&[granted.to_string()])),
+            );
+            let command = kept["command"].as_str().unwrap();
+            assert!(command.starts_with("deploy a.b"), "{command}");
+            assert!(!command.contains(&secret[..4]), "{command}");
+        }
+        assert_eq!(clip_command("cargo build", 11), "cargo build");
+        assert_eq!(
+            clip_command(r#"{"path":"a.md","key":"granted.value"}"#, 28),
+            r#"{"path":"a.md","key":"#
+        );
+        assert_eq!(clip_command("granted.value.of.acme", 7), "");
     }
 
     #[tokio::test]
