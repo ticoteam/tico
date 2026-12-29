@@ -16,6 +16,10 @@ from typing import Any, cast
 
 # The openapi_extra key that marks a stable route and carries what api_v2 says about it; spec() removes it.
 MARK = "x-tico-v2"
+# The last day of a deprecated operation (YYYY-MM-DD), on its route: `deprecated=True` and
+# `**api_v2(..., openapi_extra={SUNSET: "2027-06-30"})`. docs/api.md has the rules, scripts/check_api_contract.py keeps
+# them and backend/api_deprecation.py tells callers.
+SUNSET = "x-tico-sunset"
 
 
 def ref(name: str) -> dict[str, str]:

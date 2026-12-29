@@ -69,6 +69,7 @@ CHECK_ALSO = {
     "backend/modules/demo/*/*": ("backend/tests/test_demo_coverage.py",),
     "backend/sql.py": ("backend/tests/test_sql_parity.py",),
     "backend/task_delete.py": ("backend/tests/test_task_delete.py",),
+    "contracts/api-v2/*.json": ("backend/tests/test_api_contract_gate.py",),
 }
 
 

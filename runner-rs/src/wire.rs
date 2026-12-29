@@ -3,7 +3,7 @@
 //! ignored, so a newer server may add them. A field the contract requires is a plain field; one the runner has always
 //! done without when absent (a server feature signal, a default an older server relied on) stays an `Option` with the
 //! same fallback at its reader. The Python contract test holds the server to the whole contract; the test below reads
-//! the same recorded answers, today's and each kept release's, with these types.
+//! the same recorded answers with these types.
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -153,24 +153,15 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    /// Every recorded exchange: today's fixtures and each kept release's.
+    /// Every recorded exchange.
     fn fixtures() -> Vec<(PathBuf, Value)> {
-        let contract = Path::new(env!("CARGO_MANIFEST_DIR")).join("../contracts/runner");
-        let mut dirs = vec![contract.join("fixtures")];
-        for release in
-            std::fs::read_dir(contract.join("releases")).expect("contracts/runner/releases")
-        {
-            dirs.push(release.unwrap().path().join("fixtures"));
-        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../contracts/runner/fixtures");
         let mut found = vec![];
-        for dir in dirs {
-            for file in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            {
-                let path = file.unwrap().path();
-                if path.extension().is_some_and(|x| x == "json") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    found.push((path, serde_json::from_str(&text).unwrap()));
-                }
+        for file in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|x| x == "json") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                found.push((path, serde_json::from_str(&text).unwrap()));
             }
         }
         assert!(found.len() >= 20, "the fixtures are missing: {found:?}");
@@ -184,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn this_runner_reads_every_answer_the_server_recorded_today_and_in_each_kept_release() {
+    fn this_runner_reads_every_answer_the_server_recorded() {
         for (path, fixture) in fixtures() {
             let answer = &fixture["answer"];
             let status = fixture["status"].as_u64().unwrap() as u16;

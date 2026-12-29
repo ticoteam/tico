@@ -34,8 +34,8 @@ to change selected AI tools. Send a `subscriptions` map keyed by runtime. Each v
 by `person`, a plan or key by `subscription_id`, or `null` to clear the choice.
 Add `?last_turn=true` to the GET for the recorded payers of the latest visible turn or the current visible payer wait.
 
-As an exception to v2 compatibility, `PUT /api/v2/computer-subscriptions` returns 410. Its GET remains
-for one release as a read-only view of the agents on each computer. For a mixed selection it returns
+As an exception to v2 compatibility, `PUT /api/v2/computer-subscriptions` returns 410
+(`contracts/api-v2/retired.json`). Its GET remains as a read-only view of the agents on each computer. For a mixed selection it returns
 `mixed: true` with empty `subscription_id` and `person` and a null `set`.
 
 ## What the spec covers
@@ -124,9 +124,9 @@ with their places (`positions`), to mend a held copy after a live `needs` event.
 
 Tico's own app uses more of the API than the spec lists. The line:
 
-- **Stable.** Operations in the spec. Within v2 they only grow: a field may be added to an answer, an optional
-  field to a request, a new route to the spec. Nothing is removed or renamed, and a request that worked keeps working.
-  A breaking change would be a new version (`/api/v3`) with `/api/v2` kept alongside for a release cycle.
+- **Stable.** Operations in the spec. Within v2 they only grow: a field may be added to an answer, a value to an
+  answer's enum, an optional field to a request, a new route to the spec. Nothing is removed or renamed, and a request
+  that worked keeps working. The one way out is [deprecation](#deprecation).
 - **Internal.** Everything else: the `/api/...` routes without `v2` (the web app's own: `/api/me`, `/api/employees`,
   `/api/meetings`, `/api/status` and others; a custom frontend uses `GET /api/v2/bots/{bot}` and
   `GET /api/v2/bots` where the web app uses `/api/employees`), runner and bot endpoints (`/api/v2/runners`,
@@ -140,6 +140,24 @@ Tico's own app uses more of the API than the spec lists. The line:
 The spec describes answers with the fields a frontend relies on (`required`) and leaves the rest open. A test in this
 repository checks those against live responses, and `python3 -m backend.openapi_v2 --check` checks that the spec
 generates the same bytes twice.
+
+### Deprecation
+
+An operation leaves v2 only after at least 60 days' notice:
+
+1. The spec marks it `deprecated: true` with its last day, `x-tico-sunset: YYYY-MM-DD`, at least 60 days after the
+   change that adds it. Its answers carry `Deprecation: true` and `Sunset` headers (00:00 UTC of that day).
+2. Once a release has that date, it never moves earlier. It may move later, or the deprecation may be cancelled; if it
+   comes back, the 60 days start again.
+3. After that day a release may remove the operation or have it answer `410`. `contracts/api-v2/retired.json` lists
+   each one.
+
+An operation marked `deprecated` without a date still works and has no end planned.
+
+`python3 scripts/check_api_contract.py` holds each pull request to this. It compares the spec with the latest release's
+`openapi-v2.json` and refuses a removed operation, answer or field, a newly required parameter or field, and a type or
+limit that no longer takes what it took. On a route, set `deprecated=True` and
+`**api_v2(..., openapi_extra={SUNSET: "2027-06-30"})` (`backend/api_contract.py`).
 
 ## History
 
