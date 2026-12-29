@@ -4,6 +4,7 @@ import logging
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
+from itertools import batched
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -562,10 +563,11 @@ def _updates_due(c, at, build):
             open_ = {r[0] for r in c.execute("SELECT DISTINCT bot FROM update_queue WHERE state IN ('queued','sent')")}
             if any(bot not in open_ for bot in due):
                 return True
-    if c.execute("SELECT 1 FROM update_queue WHERE state='sent' LIMIT 1").fetchone():
+    # SQLite needs the IN term from update_queue_open even when the equality implies it.
+    if c.execute("SELECT 1 FROM update_queue WHERE state IN ('queued','sent') AND state='sent' LIMIT 1").fetchone():
         return True
     if c.execute(
-        "SELECT 1 FROM update_queue WHERE state='queued' AND (day<=? OR redo=1) LIMIT 1",
+        "SELECT 1 FROM update_queue WHERE state IN ('queued','sent') AND state='queued' AND (day<=? OR redo=1) LIMIT 1",
         (day,),
     ).fetchone():
         return True
@@ -621,7 +623,10 @@ def step_go_live_expiry(ctx):
     # A go-live waiting for a computer that never reports still ends, with its notice (backend/go_live.py).
     from . import go_live
 
-    with ctx.store.transaction() as c:
+    with ctx.store.read() as c:
+        if not any(not record.get("failed") and go_live.expired(record, ctx.at) for _, _, record in go_live.rows(c)):
+            return "Nothing to end", True
+    with ctx.locked("go_live_expiry") as c:
         ended = go_live.expire(c, ctx.at)
     return SR.words_of(ended, "go-live ended", "Nothing to end", "go-lives ended"), SR.nothing(ended)
 
@@ -629,16 +634,24 @@ def step_go_live_expiry(ctx):
 def step_drop_unreadable(ctx: "Context") -> tuple[str, bool]:
     # Every minute: queued jobs whose message their bot may no longer read, which no claim would ever take, are dropped.
     # The privacy scan is a read and does not need the writer lock; each drop is its own short write.
-    from . import task_privacy
+    from . import execution, task_privacy
 
     with ctx.store.read_transaction() as c:
-        job_ids = [
-            row["job_id"]
-            for row in c.execute(
-                "SELECT j.id AS job_id,j.bot_id,m.* FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued'"
+        queued = c.execute(
+            "SELECT j.id AS job_id,j.bot_id,m.* FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued'"
+        ).fetchall()
+        job_ids = []
+        for part in batched(queued, execution.PRIME_QUEUED):
+            # prime_queued strips job_id and caches the rest as a stored message. bot_id belongs to the job too.
+            messages = [dict(row) for row in part]
+            for message in messages:
+                del message["bot_id"]
+            task_privacy.prime_queued(c, messages)
+            job_ids.extend(
+                row["job_id"]
+                for row in part
+                if not task_privacy.message_readable(c, "bot:" + row["bot_id"], row, current=True)
             )
-            if not task_privacy.message_readable(c, "bot:" + row["bot_id"], row, current=True)
-        ]
     for job_id in job_ids:
         with ctx.locked("drop_unreadable:" + job_id) as c:
             ctx.execution.drop_unreadable(c, job_ids=[job_id])

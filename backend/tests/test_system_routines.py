@@ -119,6 +119,12 @@ def test_a_failed_run_shows_a_plain_reason_and_each_wrapped_block_reports_its_ol
     def broken(conn, at=None):
         raise RuntimeError("Ana's private note text")
 
+    # Both passes need a due record to reach the failing expiry write.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,json_object('requested_at',?))",
+            (go_live.PREFIX + "ops", H.shift(H.now(), days=-go_live.EXPIRY_DAYS)),
+        )
     monkeypatch.setattr(go_live, "expire", broken)
     result = Scheduler(store, api.app.state.execution).tick()
     assert {"go_live": "RuntimeError"} in result["failures"]
