@@ -18,6 +18,7 @@ from backend.auth import Identity
 from backend.org_routes import bots as list_bots
 from backend.store import H, encode
 from backend.tests.helpers import engine as X
+from backend.tests.helpers import statement_scope
 from backend.tests.helpers.api import get, post, restrict
 from backend.tests.helpers.check_models import company
 from backend.tests.helpers.task_privacy_reads import traced
@@ -34,9 +35,10 @@ KEPT_READ = "SELECT key,dep FROM read_deps"
 def statements(c):
     """The statements `c` runs, each with its values written in."""
     seen = []
-    c.set_trace_callback(seen.append)
+    c.set_trace_callback(statement_scope.recorder(seen))
     try:
-        yield seen
+        with statement_scope.measuring(seen):
+            yield seen
     finally:
         c.set_trace_callback(None)
 

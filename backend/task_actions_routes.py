@@ -562,8 +562,9 @@ def core(
             body = body.model_copy(update={"pipeline": routing.support_pipeline(c)})
         requester_actor = None
         if who.role == "bot" and owner == who.actor and not unassigned and not parent_id and who.attempt_id and private:
+            # Its id and sender are all that is used here: message_readable reads the stored row itself.
             origin = c.execute(
-                "SELECT m.* FROM attempts a JOIN jobs j ON j.id=a.job_id "
+                "SELECT m.id,m.sender_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
                 "JOIN messages m ON m.id=j.message_id WHERE a.id=? AND a.bot_id=?",
                 (who.attempt_id, H.actor_id(who.actor)),
             ).fetchone()

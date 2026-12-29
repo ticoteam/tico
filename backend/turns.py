@@ -594,7 +594,7 @@ def _step_counts(c, reader, turns):
 
     cache, values = getattr(c, "row_cache", None), read_cache.cache(c)
     # settled: {run: what its kept counts must match}; kept: {run: _Kept}
-    settled, kept, hits, counts, refs = {}, OrderedDict(), {}, {}, None
+    settled, kept, hits, counts, refs = {}, OrderedDict(), {}, {}, 0
     if cache is not None and values is not None and not row_clock._written(c):
         clocks = row_clock.counters(c, values)
         moved, refs = (clocks["page_identities"], clocks.get("step_edits", 0)), clocks["refs"]
