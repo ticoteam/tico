@@ -19,6 +19,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::client::Client;
 use crate::env::{Env, EnvContext, Vault};
+use crate::redact::Redactor;
 use crate::util::{log, text_of};
 
 pub const FIELDS: &[&str] = &["enabled", "every", "name", "run", "timeout"];
@@ -294,15 +295,16 @@ fn check(event: &Map<String, Value>) -> Option<Value> {
     Some(Value::Object(clean))
 }
 
-/// (events, log) from a watcher's output. A line with the prefix that is not a valid event stays in the log.
-pub fn events(output: &str) -> (Vec<Value>, String) {
+/// (events, log) from a watcher's output. A line with the prefix that is not a valid event stays in the log. An event is
+/// masked again once parsed, before its fields are cut: JSON can escape a value in ways its text does not show.
+pub fn events(output: &str, scrub: &Redactor) -> (Vec<Value>, String) {
     let mut found = vec![];
     let mut lines = vec![];
     for line in splitlines(output) {
         if let Some(rest) = line.strip_prefix(EVENT_PREFIX) {
             let clean = serde_json::from_str::<Value>(rest)
                 .ok()
-                .and_then(|e| e.as_object().and_then(check));
+                .and_then(|e| scrub.scrub_json(&e).as_object().and_then(check));
             if let Some(c) = clean {
                 if found.len() < MAX_EVENTS {
                     found.push(c);
@@ -412,13 +414,15 @@ pub fn secret_values(env: &Env) -> Vec<String> {
     out
 }
 
-fn redact(text: &str, values: &[String]) -> String {
-    values
-        .iter()
-        .fold(text.to_string(), |t, v| t.replace(v.as_str(), "[redacted]"))
+/// The masker for one run's secrets, in every form a program prints them: a value inside an event's JSON is escaped.
+/// `secret_values` picks values shorter than a turn's masker takes, so they are given as login values too.
+fn masker(values: &[String]) -> Redactor {
+    let r = Redactor::new(values);
+    r.add_login(values);
+    r
 }
 
-/// `output` without the start of a secret that OUTPUT_CAP cut: half a value is not one `redact` knows.
+/// `output` without the start of a secret that OUTPUT_CAP cut: half a value is not one the masker knows.
 fn drop_cut_secret(output: &mut Vec<u8>, values: &[String]) {
     if output.len() < OUTPUT_CAP {
         return;
@@ -438,7 +442,7 @@ fn drop_cut_secret(output: &mut Vec<u8>, values: &[String]) {
         .map(|v| v.len())
         .max()
         .unwrap_or(0);
-    // A whole value that ends as one begins stays whole, for `redact` to find.
+    // A whole value that ends as one begins stays whole, for the masker to find.
     if cut >= whole {
         output.truncate(output.len() - cut);
     }
@@ -771,8 +775,9 @@ impl Watchers {
             run_program(&argv, path, &env, Duration::from_secs(spec.timeout as u64)).await?;
         vault.remove_files();
         drop_cut_secret(&mut output, &secrets);
-        let text = redact(&String::from_utf8_lossy(&output), &secrets);
-        let (found, log_text) = events(&text);
+        let scrub = masker(&secrets);
+        let text = String::from_utf8_lossy(&output);
+        let (found, log_text) = events(&scrub.scrub_text(&text), &scrub);
         let trimmed = log_text.trim();
         let tail = |n: usize| -> String {
             let count = trimmed.chars().count();
@@ -889,7 +894,7 @@ mod tests {
         let out = format!(
             "starting\ntico-event {{\"op\": \"task\", \"key\": \"hq:1\", \"title\": \"{long}\", \"extra\": 1}}\ntico-event {{\"op\": \"nope\", \"key\": \"k\"}}\ntico-event {{\"op\": \"done\", \"key\": \"  \"}}\ntico-event not json\r\ndone"
         );
-        let (found, log_text) = events(&out);
+        let (found, log_text) = events(&out, &masker(&[]));
         assert_eq!(
             found,
             vec![json!({"op": "task", "key": "hq:1", "title": "x".repeat(300)})]
@@ -898,7 +903,7 @@ mod tests {
         let many: String = (0..60)
             .map(|i| format!("tico-event {{\"op\": \"comment\", \"key\": \"k{i}\"}}\n"))
             .collect();
-        let (found, log_text) = events(&many);
+        let (found, log_text) = events(&many, &masker(&[]));
         assert_eq!(found.len(), MAX_EVENTS);
         assert_eq!(log_text.lines().count(), 10);
     }
@@ -908,7 +913,7 @@ mod tests {
         let out = "tico-event {\"op\": \"task\", \"key\": \"a\", \"incident\": true}\n\
                    tico-event {\"op\": \"comment\", \"key\": \"b\", \"incident\": \"yes\"}\n\
                    tico-event {\"op\": \"task\", \"key\": \"c\", \"incident\": false}";
-        let (found, _) = events(out);
+        let (found, _) = events(out, &masker(&[]));
         assert_eq!(
             found,
             vec![
@@ -971,6 +976,11 @@ mod tests {
 
     /// A hub that answers the watcher's two calls: the credentials, then the report (with `report` as status).
     async fn hub(report: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+        hub_granting(report, "lin_secret_value").await
+    }
+
+    /// `hub`, whose one credential is `value`.
+    async fn hub_granting(report: u16, value: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1008,7 +1018,7 @@ mod tests {
                 let (status, body) = if text
                     .starts_with("GET /api/v2/runner-watcher-credentials?bot=ops ")
                 {
-                    (200, json!({"credentials": [{"id": "c1", "env": "LINEAR_KEY", "value": "lin_secret_value", "kind": "env"}]}).to_string())
+                    (200, json!({"credentials": [{"id": "c1", "env": "LINEAR_KEY", "value": value, "kind": "env"}]}).to_string())
                 } else {
                     (report, "{}".to_string())
                 };
@@ -1018,6 +1028,68 @@ mod tests {
             }
         });
         (url, seen)
+    }
+
+    /// The report of one run of `program`, whose granted `$LINEAR_KEY` is `value`.
+    async fn reported(program: &str, value: &'static str) -> Value {
+        let dir =
+            std::env::temp_dir().join(format!("tico-watch-said-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("bot/software")).unwrap();
+        crate::util::write_script(&dir.join("bot/software/w.sh"), program);
+        let spec = parse(Some(
+            &crate::manifest::parse("- {name: w, run: software/w.sh, every: 1m, timeout: 2s}")
+                .unwrap(),
+        ))
+        .unwrap()
+        .remove(0);
+        let (url, seen) = hub_granting(200, value).await;
+        let ctx = Ctx {
+            client: Client::new(&url, "runner-token", 5, 0).unwrap(),
+            url,
+            projects_dir: dir.clone(),
+            state_dir: dir.join("state"),
+        };
+        Watchers::default()
+            .run_once(
+                &ctx,
+                &("ops".to_string(), "w".to_string()),
+                &json!({"bot": "ops"}),
+                &dir.join("bot"),
+                &spec,
+            )
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        let seen = seen.lock().unwrap().clone();
+        let report = seen
+            .iter()
+            .find(|r| r.starts_with("POST /api/v2/runners/watchers"))
+            .expect("a report");
+        serde_json::from_str(&report[report.find("\r\n\r\n").unwrap() + 4..]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_secret_that_json_escapes_is_masked_in_an_event_and_in_the_log() {
+        // As json.dumps prints it, then with a letter escaped too, which only the parsed event shows.
+        let body = reported(
+            r#"#!/bin/sh
+cat <<'END'
+tico-event {"op": "task", "key": "hq:1", "title": "Key first\"half\nsecond-h\u00e4lf"}
+tico-event {"op": "task", "key": "hq:2", "title": "Key \u0066irst\"half\nsecond-h\u00e4lf"}
+{"key": "first\"half\nsecond-h\u00e4lf"}
+END
+"#,
+            "first\"half\nsecond-hälf",
+        )
+        .await;
+        assert_eq!(
+            body["events"],
+            json!([
+                {"op": "task", "key": "hq:1", "title": "Key ••••"},
+                {"op": "task", "key": "hq:2", "title": "Key ••••"},
+            ])
+        );
+        assert_eq!(body["output"], r#"{"key": "••••"}"#);
     }
 
     #[tokio::test]
@@ -1063,7 +1135,7 @@ mod tests {
                 body["events"],
                 json!([{"op": "task", "key": "hq:1", "title": "New"}])
             );
-            assert_eq!(body["output"], "key is [redacted]");
+            assert_eq!(body["output"], "key is ••••");
             assert_eq!(
                 (
                     body["exit"].as_i64(),
@@ -1090,7 +1162,7 @@ mod tests {
         drop_cut_secret(&mut cut, &secrets);
         assert_eq!(cut.len(), OUTPUT_CAP - 8);
         assert!(cut.ends_with(b".."));
-        // A whole value is left for `redact`, and output under the cap was not cut.
+        // A whole value is left for the masker, and output under the cap was not cut.
         let mut whole = vec![b'.'; OUTPUT_CAP - 13];
         whole.extend_from_slice(b"tail-and-tail");
         drop_cut_secret(&mut whole, &secrets);
@@ -1151,7 +1223,7 @@ mod tests {
             begun.elapsed() >= Duration::from_secs(5),
             "the child did not hold the pipe"
         );
-        let (found, _) = events(&String::from_utf8_lossy(&output));
+        let (found, _) = events(&String::from_utf8_lossy(&output), &masker(&[]));
         assert_eq!(
             found,
             vec![json!({"op": "task", "key": "hq:1", "title": "New"})]
