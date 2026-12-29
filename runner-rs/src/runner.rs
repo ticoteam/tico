@@ -29,9 +29,10 @@ pub const RUNNER_RELEASE: &str = env!("TICO_RUNNER_RELEASE");
 const CLAIM_EVERY: f64 = 0.25;
 const CLAIM_IDLE_MAX: f64 = 2.0;
 const CLAIM_HINT_S: f64 = 150.0;
-/// Free space on the state's volume below which no new work is taken: the turn's row, its events and the harness's own
-/// files need some (`holds_for_disk`).
-pub const CLAIM_ROOM: u64 = 16 << 20;
+/// Free space on the state's volume below which no new work is taken: about what the store's log takes before it is
+/// folded in, so that a turn's row and events can be saved (`holds_for_disk`). No more than that, as a small disk that
+/// stays nearly full still does its work.
+pub const CLAIM_ROOM: u64 = 4 << 20;
 /// The claimed turns, parked ones included, a server that grants start places lets this computer hold for each turn it
 /// may run (backend/start_places.py LIVE_CAP_FACTOR).
 const CLAIMS_PER_PLACE: usize = 2;
