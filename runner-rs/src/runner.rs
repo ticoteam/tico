@@ -677,7 +677,7 @@ impl Runner {
                         "Tico runner: could not recover {} (OperationalError); will retry",
                         row.id
                     ));
-                } else if !e.retryable {
+                } else if e.refused() {
                     let bot = serde_json::from_str::<Value>(&row.payload)
                         .ok()
                         .map(|p| text_of(&p["bot"]))

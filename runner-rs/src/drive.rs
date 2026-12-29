@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::Notify;
 
+use crate::client::ApiError;
 use crate::execute::{count, Drove, Fail, Flags, Meter};
 use crate::goals;
 use crate::hosts::{self, Host};
@@ -329,7 +330,7 @@ impl Runner {
                             // harness found gone further down this pass is waited on, not given up (Dev 242 R1 delta).
                             d.flags.lose();
                             salvage.get_or_insert_with(|| Instant::now() + SALVAGE);
-                        } else if e.api.as_ref().is_none_or(|a| !a.retryable) {
+                        } else if e.api.as_ref().is_none_or(ApiError::refused) {
                             return Err(e);
                         }
                     }

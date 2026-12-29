@@ -6655,6 +6655,91 @@ async fn burst_restart_checks_the_checkout_before_recovering_its_record() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Only the hub's own refusal makes a saved result historical. A page in front of the hub is not one.
+#[tokio::test]
+async fn a_saved_result_is_kept_for_the_hub_when_something_else_answers_for_it() {
+    let pages = std::sync::atomic::AtomicUsize::new(1);
+    let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
+        if path.ends_with("/events") && pages.swap(0, Ordering::SeqCst) == 1 {
+            ("200 OK", json!("Back in a moment"))
+        } else {
+            crate::drive::tests::events_taken(body)
+        }
+    })
+    .await;
+    let (runner, dir) = runner_at(&url, "page-for-hub");
+    let state = &runner.state;
+    state.record(&json!({"id": "a1", "bot": "ops"})).unwrap();
+    state.phase("a1", "running").unwrap();
+    state
+        .append("a1", "message", &json!({"text": "Done."}))
+        .unwrap();
+    let done = json!({"outcome": "completed", "text": "Done."});
+    state.finish("a1", done.as_object().unwrap()).unwrap();
+    runner.recover_output().await;
+    assert_eq!(
+        state.unfinished().unwrap().len(),
+        1,
+        "the hub never saw the result, so it is still to be sent"
+    );
+    runner.recover_output().await;
+    assert!(state.unfinished().unwrap().is_empty());
+    let sent = seen.lock().unwrap().clone();
+    assert!(
+        sent.iter()
+            .any(|r| r.contains("/attempts/a1/complete") && r.contains("Done.")),
+        "{sent:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// One failed write in this computer's own store, while a turn runs or as it ends, says nothing about its result.
+#[tokio::test]
+async fn a_failed_local_write_does_not_end_a_turn_or_drop_its_result() {
+    let _controls = RunControls;
+    let _home = PrivateHome::claude(true);
+    let (url, seen, server) = recording_server().await;
+    let (runner, dir) = drain_runner_on(&url, 300).await;
+    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
+    let db = rusqlite::Connection::open(runner.state.directory.join("runner.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_ack BEFORE UPDATE OF ack ON attempts BEGIN SELECT RAISE(FAIL, 'synthetic failure'); END;",
+    )
+    .unwrap();
+    let script = "case \"$*\" in *--version*) echo '2.1.999 (Claude Code)'; exit 0;; *--help*) exit 0;; esac\n\
+        IFS= read -r line\n\
+        echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"acme-session\"}'\n\
+        echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Acme completed once.\"}'\n";
+    HOST_COMMAND.with(|command| {
+        *command.borrow_mut() = Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            "fake".into(),
+        ])
+    });
+    let attempt = json!({"id": "a-write", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+        "conversation": {"id": "c1"}, "message": {"refs": {}},
+        "config": {"runtime": "claude", "harness": "claude", "model": "synthetic-primary", "session": "bot"}});
+    // Whether the turn sent its result itself or left it for recovery, the hub gets it.
+    let _ = tokio::time::timeout(Duration::from_secs(30), runner.clone().execute(attempt))
+        .await
+        .expect("the turn did not end");
+    db.execute_batch("DROP TRIGGER fail_ack").unwrap();
+    runner.recover_output().await;
+    let sent = seen.lock().unwrap().clone();
+    let result = sent
+        .iter()
+        .find(|(_, p, _)| p.ends_with("/attempts/a-write/complete"))
+        .map(|(_, _, b)| b.clone())
+        .unwrap_or_else(|| panic!("the result never reached the hub: {sent:?}"));
+    assert_eq!(result["outcome"], "completed", "{result}");
+    assert_eq!(result["text"], "Acme completed once.");
+    server.abort();
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
     let (_threads, _prompts, completions, _injected, _seen, dir) = claude_rig_kept(

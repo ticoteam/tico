@@ -38,6 +38,12 @@ impl ApiError {
             extra: serde_json::Map::new(),
         }
     }
+
+    /// Whether the hub itself turned this request down. No answer, a busy hub, an answer that is not the hub's (a
+    /// proxy's page) and a failed read of this computer's own store say nothing about it: it may be sent again.
+    pub fn refused(&self) -> bool {
+        self.status != 0 && !self.retryable
+    }
 }
 
 impl std::fmt::Display for ApiError {

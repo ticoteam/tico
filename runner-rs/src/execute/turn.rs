@@ -2350,7 +2350,7 @@ impl Runner {
                     }
                     Ok(())
                 }
-                Err(e) if !e.retryable => {
+                Err(e) if e.refused() => {
                     // This computer holds the only copy of the result until the cloud takes it: say so out loud.
                     log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this computer only", drove.outcome, describe(&e)));
                     let id = aid.clone();
