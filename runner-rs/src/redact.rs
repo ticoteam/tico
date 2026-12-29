@@ -1258,11 +1258,24 @@ fn running() -> Vec<Arc<Redactor>> {
 
 /// A log line with every running turn's secrets taken out.
 pub fn scrub_log(line: &str) -> String {
-    let mut out = line.to_string();
-    for r in running() {
-        out = r.scrub_text(&out).into_owned();
+    let turns = running();
+    let mut hits: Vec<(&Redactor, String)> = turns
+        .iter()
+        .filter_map(|r| match r.scrub_text(line) {
+            Cow::Owned(masked) => Some((&**r, masked)),
+            Cow::Borrowed(_) => None,
+        })
+        .collect();
+    let Some((_, first)) = hits.first() else {
+        return line.to_string();
+    };
+    // Turns that mask it alike leave nothing of each other's. Otherwise one's value may begin another's: every turn's
+    // values are matched at once (`Redactor::merged`).
+    if hits.iter().all(|(_, masked)| masked == first) {
+        return hits.swap_remove(0).1;
     }
-    out
+    let all: Vec<&Redactor> = hits.iter().map(|(r, _)| *r).collect();
+    Redactor::merged(&all).scrub_text(line).into_owned()
 }
 
 #[cfg(test)]
@@ -1903,6 +1916,24 @@ mod tests {
         release("a-browser-turn");
         release("a-later-browser-turn");
         standing().lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_value_of_one_turn_that_begins_anothers_leaves_none_of_it_in_a_log_line() {
+        let short = "log-turns-shared-start";
+        let long = format!("{short}-and-a-private-rest");
+        register(
+            "a-short-value-turn",
+            Arc::new(Redactor::new(&[short.into()])),
+        );
+        register(
+            "a-long-value-turn",
+            Arc::new(Redactor::new(&[long.clone()])),
+        );
+        let line = scrub_log(&format!("push with {long} and {short} failed"));
+        release("a-short-value-turn");
+        release("a-long-value-turn");
+        assert_eq!(line, "push with •••• and •••• failed");
     }
 
     #[test]
