@@ -153,6 +153,7 @@ class GitHub:
 
     def __init__(self):
         self.accepted, self.status, self.sent, self.minted = True, 204, [], []
+        self.run = {}  # the workflow run GitHub shows for any run id
 
     def row(self, c):
         return {"org": "ticoteam"}
@@ -163,8 +164,12 @@ class GitHub:
         self.minted.append((repos, permissions))
         return "server-token", "2027-01-01T00:00:00Z"
 
-    def _call(self, method, path, headers, json):
+    def _call(self, method, path, headers, json=None):
+        if method == "GET":
+            return SimpleNamespace(status_code=200, json=lambda: self.run)
         self.sent.append((method, path, json))
+        if self.status is None:
+            raise Problem("github_unreachable", "GitHub could not be reached", 502)
         return SimpleNamespace(status_code=self.status)
 
 
@@ -262,3 +267,102 @@ def test_a_start_github_refuses_is_not_reported_as_started(api, github):
     github.status = 422
     r = start(api, token, permitted(api, token, row["id"]))
     assert (r.status_code, r.json()["error"]["code"]) == (502, "ci_start_failed")
+
+
+def used(api, task_id):
+    """The VM-minutes the ticket is charged."""
+    from backend import ci_runs
+
+    with api.app.state.store.read() as c:
+        return ci_runs.ticket_used(c, task_id)
+
+
+@pytest.mark.parametrize("status, charged", [(403, 0), (422, 0), (429, 0), (500, 10), (None, 10)])
+def test_only_a_clear_refusal_gives_the_ticket_its_minutes_back(api, github, status, charged):
+    """After a 5xx or no answer the run may have started, so it stays charged until the sweep prices it."""
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    github.status = status
+    remote_id = permitted(api, token, row["id"])
+    assert used(api, row["id"]) == 10
+    assert start(api, token, remote_id).status_code == 502
+    assert used(api, row["id"]) == charged
+    github.status = 204
+    assert start(api, token, remote_id).status_code == 409  # the permit is spent either way
+
+
+def waiting(github, remote_id, **changed):
+    """GitHub shows the run as queued; `changed` is what differs."""
+    path = ".github/workflows/remote-run.yml"
+    title = f"Remote run {remote_id}"
+    github.run = {"id": 99, "path": path, "display_title": title, "status": "queued", **changed}
+
+
+def cancel(api, token, remote_id):
+    body = {"remote_id": remote_id, "github_run_id": 99}
+    return api.post("/api/v2/ci/runs/cancel", json=body, headers=headers(token))
+
+
+def test_a_bots_waiting_run_is_cancelled_and_its_minutes_come_back(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    remote_id = permitted(api, token, row["id"])
+    assert start(api, token, remote_id).status_code == 200
+    waiting(github, remote_id)
+    github.sent, github.status = [], 202
+    r = cancel(api, token, remote_id)
+    assert r.status_code == 200, r.text
+    assert "server-token" not in r.text
+    assert github.sent == [("POST", "/repos/ticoteam/tico/actions/runs/99/cancel", None)]
+    assert used(api, row["id"]) == 0
+
+
+def test_a_bot_cancels_nothing_but_its_own_waiting_test_run(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    other = run_on(api, ticket(api, owner="bot:cpo", title="Its own work"), bot="cpo")["token"]
+    remote_id = permitted(api, token, row["id"])
+    assert start(api, token, remote_id).status_code == 200
+    github.sent = []
+    waiting(github, remote_id)
+    assert cancel(api, other, remote_id).status_code == 409  # another bot's run
+    for changed in (
+        {"path": ".github/workflows/release.yml"},  # a release, named like the run
+        {"display_title": "Remote run " + "0" * 12},  # someone else's test run
+        {"status": "in_progress"},
+        {"status": "completed"},
+    ):
+        waiting(github, remote_id, **changed)
+        assert cancel(api, token, remote_id).status_code == 409, changed
+    waiting(github, remote_id)
+    let(api, "read")
+    assert cancel(api, token, remote_id).status_code == 409  # it may no longer write to the repository
+    assert github.sent == []
+    assert used(api, row["id"]) == 10
+
+
+def test_a_cancel_github_refuses_leaves_the_run_waiting_and_charged(api, github):
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    remote_id = permitted(api, token, row["id"])
+    assert start(api, token, remote_id).status_code == 200
+    waiting(github, remote_id)
+    github.status = 409
+    r = cancel(api, token, remote_id)
+    assert (r.status_code, r.json()["error"]["code"]) == (502, "ci_cancel_failed")
+    assert used(api, row["id"]) == 10
+
+
+def test_a_free_run_keeps_waiting_when_todays_share_has_no_room_for_the_pool(api, github, monkeypatch):
+    from backend import ci_runs
+
+    row = ticket(api)
+    token = run_on(api, row)["token"]
+    remote_id = permitted(api, token, row["id"])
+    assert start(api, token, remote_id).status_code == 200
+    waiting(github, remote_id)
+    github.sent = []
+    monkeypatch.setattr(ci_runs, "over_share", lambda c, cents, at: 100)
+    r = cancel(api, token, remote_id)
+    assert (r.status_code, r.json()["error"]["code"]) == (409, "ci_no_room")
+    assert github.sent == []
