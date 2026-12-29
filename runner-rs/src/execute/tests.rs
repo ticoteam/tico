@@ -6946,6 +6946,56 @@ async fn a_turn_that_ends_while_the_hub_restarts_still_pushes_its_commits() {
     assert_eq!(offers, 5, "offered until the hub took it");
 }
 
+/// A reply the hub refuses for what it says ends its run as failed, with the reason. The person hears nothing else, so
+/// it is said until the hub has it: by the turn, and by recovery for a result that was saved.
+#[tokio::test]
+async fn a_refused_reply_is_reported_to_a_hub_that_restarts() {
+    let refuse = || {
+        let error = json!({"code": "escape", "detail": "Synthetic rule"});
+        hub_says("/complete", "403 Forbidden", json!({ "error": error }));
+    };
+    let rig = CodexRig::new().await;
+    let offers = |id: &str| -> Vec<Value> {
+        let route = format!("/attempts/{id}/complete");
+        let seen = rig.seen.lock().unwrap();
+        let offers = seen.iter().filter(|(_, p, _)| p.ends_with(&route));
+        offers.map(|(_, _, body)| body.clone()).collect()
+    };
+    let said = "The hub refused this turn's reply: Synthetic rule";
+
+    refuse();
+    hub_away("/complete", 3);
+    std::fs::write(rig.dir.join("mode.json"), "{}").unwrap();
+    let config = json!({"runtime": "codex", "harness": "codex", "model": "gpt-5.5"});
+    let attempt = room_attempt("a-live", json!({ "config": config }));
+    rig.runner.clone().execute(attempt).await.unwrap();
+    rig.runner.keeper.prune(true).await;
+    let posts = offers("a-live");
+    assert_eq!(posts.len(), 5, "{posts:?}");
+    assert_eq!(posts[0]["outcome"], "completed");
+    assert!(posts[1..]
+        .iter()
+        .all(|p| p["outcome"] == "failed" && p["text"] == said));
+
+    let state = &rig.runner.state;
+    state
+        .record(&json!({"id": "a-saved", "bot": "ops"}))
+        .unwrap();
+    state.phase("a-saved", "running").unwrap();
+    let done = json!({"outcome": "completed", "text": "Done."});
+    state.finish("a-saved", done.as_object().unwrap()).unwrap();
+    refuse();
+    hub_away("/complete", 1);
+    rig.runner.recover_output().await;
+    assert_eq!(state.unfinished().unwrap().len(), 1, "not said yet");
+    refuse();
+    rig.runner.recover_output().await;
+    assert!(state.unfinished().unwrap().is_empty());
+    let posts = offers("a-saved");
+    assert_eq!(posts.len(), 4, "{posts:?}");
+    assert_eq!(posts[3]["text"], said);
+}
+
 /// A lease renewed after its turn has gone would hold the turn's work from every computer.
 #[tokio::test]
 async fn a_turn_that_panics_stops_renewing_its_lease() {

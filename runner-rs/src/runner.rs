@@ -620,6 +620,31 @@ impl Runner {
         result
     }
 
+    /// End a turn whose finished reply the hub refused (`e`) as failed, with the reason, for the person who waits for
+    /// it. Err while the hub does not answer; one that refuses this as well has been told.
+    pub async fn say_refused(
+        &self,
+        aid: &str,
+        completion: &Value,
+        e: &ApiError,
+    ) -> Result<(), ApiError> {
+        if e.code != "escape" && e.code != "privacy" {
+            return Ok(());
+        }
+        let mut refused = completion.clone();
+        refused["outcome"] = json!("failed");
+        refused["text"] = json!(format!("The hub refused this turn's reply: {}", e.detail));
+        let key = format!("complete:{aid}:refused");
+        match self
+            .client
+            .post(&format!("attempts/{aid}/complete"), &refused, Some(&key))
+            .await
+        {
+            Err(unsaid) if !unsaid.refused() => Err(unsaid),
+            _ => Ok(()),
+        }
+    }
+
     async fn save_recovery(&self, row: &Unfinished, reason: &str) -> Result<Option<Value>, String> {
         let mut burst_unpublished = false;
         if row.completion.is_none() && row.start_confirmed() {
@@ -661,7 +686,13 @@ impl Runner {
                     return Ok(());
                 };
                 self.flush(&row.id).await?;
-                self.complete(&row.id, &completion).await?;
+                let sent = self.complete(&row.id, &completion).await;
+                if let Some(e) = sent.as_ref().err().filter(|e| e.refused()) {
+                    if completion["outcome"] == "completed" {
+                        self.say_refused(&row.id, &completion, e).await?;
+                    }
+                }
+                sent?;
                 let id = row.id.clone();
                 self.state
                     .off(move |s| s.phase(&id, "synced"))

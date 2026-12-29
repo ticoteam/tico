@@ -45,6 +45,22 @@ fn settle_pause(tries: u32) -> Duration {
 }
 
 impl Runner {
+    /// Whether a completed turn offers the hub its result again after `e`, once the pause before that is over.
+    async fn settle_again(&self, aid: &str, bot: &str, e: &ApiError, tries: &mut u32) -> bool {
+        if e.refused() || *tries >= SETTLE_TRIES || self.stopping() {
+            return false;
+        }
+        if *tries == 0 {
+            log(&format!(
+                "Tico runner: {bot}: the result for {aid} is waiting for the hub ({})",
+                describe(e)
+            ));
+        }
+        tokio::time::sleep(settle_pause(*tries)).await;
+        *tries += 1;
+        true
+    }
+
     /// One turn, start to result. Err only when the result could not be settled; the loop then saves an
     /// interrupted result for recovery.
     pub async fn execute(self: Arc<Self>, mut attempt: Value) -> Result<(), String> {
@@ -2341,15 +2357,12 @@ impl Runner {
                 .await;
                 // Recovery sends a saved result but does none of the steps below, so a completed turn waits here for a
                 // hub that is restarting: its commits, its files and its place in the room depend on them.
-                match &sent {
-                    Err(e) if !e.refused() && drove.outcome == "completed" && tries < SETTLE_TRIES && !self.stopping() => {
-                        if tries == 0 {
-                            log(&format!("Tico runner: {bot}: the result for {aid} is waiting for the hub ({})", describe(e)));
-                        }
-                        tokio::time::sleep(settle_pause(tries)).await;
-                        tries += 1;
-                    }
-                    _ => break sent,
+                let again = match &sent {
+                    Err(e) if drove.outcome == "completed" => self.settle_again(&aid, &bot, e, &mut tries).await,
+                    _ => false,
+                };
+                if !again {
+                    break sent;
                 }
             };
             match sent {
@@ -2391,14 +2404,16 @@ impl Runner {
                 Err(e) if e.refused() => {
                     // This computer holds the only copy of the result until the cloud takes it: say so out loud.
                     log(&format!("Tico runner: {bot}: {} result for {aid} refused ({}); kept on this computer only", drove.outcome, describe(&e)));
+                    if drove.outcome == "completed" {
+                        let mut tries = 0;
+                        while let Err(unsaid) = self.say_refused(&aid, &completion, &e).await {
+                            if !self.settle_again(&aid, &bot, &unsaid, &mut tries).await {
+                                return Err(describe(&unsaid)); // recovery offers the result, and says this, again
+                            }
+                        }
+                    }
                     let id = aid.clone();
                     self.state.off(move |s| s.phase(&id, "historical")).await?;
-                    if drove.outcome == "completed" && (e.code == "escape" || e.code == "privacy") {
-                        let mut refused = completion.clone();
-                        refused["outcome"] = json!("failed");
-                        refused["text"] = json!(format!("The hub refused this turn's reply: {}", e.detail));
-                        let _ = self.client.post(&format!("attempts/{aid}/complete"), &refused, Some(&format!("complete:{aid}:refused"))).await;
-                    }
                     Ok(())
                 }
                 Err(e) => Err(describe(&e)),
