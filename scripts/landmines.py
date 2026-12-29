@@ -1200,6 +1200,10 @@ def volatile_actor_scope(path):
 #
 # Hand-written SQLite triggers hide write side effects from Python transactions, audit trails, and migrations.
 DB_TRIGGER = re.compile(r"\bCREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TRIGGER\b", re.I)
+# A trigger dropped, or created to stay, with its name. A quoted name is not read, so its CREATE counts.
+NAMED_TRIGGER = re.compile(
+    r"\b(?:DROP\s+TRIGGER(?:\s+IF\s+EXISTS)?|(CREATE)\s+TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?)\s+(\w+)", re.I
+)
 
 
 def migration_schema(path):
@@ -1273,12 +1277,38 @@ def _trigger_sql_strings(tree):
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def _baseline_triggers():
+    """The names of the triggers in baseline.sql, lower case."""
+    sql = _blank_sql_comments(
+        (ROOT / "backend/migrations/baseline.sql").read_text(encoding="utf-8"), double_quotes=True
+    )
+    return frozenset(m.group(2).lower() for m in NAMED_TRIGGER.finditer(sql) if m.group(1))
+
+
+def _replaced_triggers(sql):
+    """The offset of each CREATE TRIGGER in `sql` that puts back a trigger of baseline.sql the same file dropped before
+    it. SQLite cannot alter a trigger, so this is how one is narrowed. One DROP covers one CREATE."""
+    dropped, found = set(), set()
+    for match in NAMED_TRIGGER.finditer(sql):
+        name = match.group(2).lower()
+        if not match.group(1):
+            dropped.add(name)
+        elif name in dropped:
+            dropped.remove(name)
+            if name in _baseline_triggers():
+                found.add(match.start())
+    return found
+
+
 def db_triggers(path, text):
     """The line each CREATE [TEMP|TEMPORARY] TRIGGER statement starts on, outside comments, string literals, and
-    double-quoted SQL identifiers."""
+    double-quoted SQL identifiers. A .sql migration may replace a trigger of baseline.sql (_replaced_triggers); a .py
+    one, whose statements need not run in the order they are written, may not."""
     if path.endswith(".sql"):
         sql = _blank_sql_comments(text, double_quotes=True)
-        return [sql.count("\n", 0, m.start()) + 1 for m in DB_TRIGGER.finditer(sql)]
+        replaced = _replaced_triggers(sql)
+        return [sql.count("\n", 0, m.start()) + 1 for m in DB_TRIGGER.finditer(sql) if m.start() not in replaced]
     tree = parsed(text)
     if tree is None:
         return []
@@ -2294,7 +2324,8 @@ RULES = [
         migration_schema,
         [],
         "Do not add a new SQLite CREATE TRIGGER in backend/migrations/. Keep side effects and invariants in Python "
-        "transactions (with explicit tests) instead of hidden database triggers.",
+        "transactions (with explicit tests) instead of hidden database triggers. A .sql migration may replace a "
+        "trigger of baseline.sql: DROP it, then CREATE it under the same name.",
         find=db_triggers,
     ),
     Rule(
