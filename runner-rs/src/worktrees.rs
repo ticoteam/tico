@@ -4712,6 +4712,28 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
+        // A file never added is unsaved work, though the checkout's own config leaves such files out of `git status`.
+        sh(&path, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(path.join("notes.md"), "Renewal notes\n").unwrap();
+        let mut released = row.clone();
+        released.insert("release".into(), json!(true));
+        let err = act(
+            &workspace,
+            &mut released,
+            "remove",
+            &test_env(),
+            &[],
+            || async { true },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.text().starts_with("kept: unsaved changes"),
+            "{}",
+            err.text()
+        );
+        assert!(path.join("notes.md").exists());
+        std::fs::remove_file(path.join("notes.md")).unwrap();
         let state = act(&workspace, &mut row, "remove", &test_env(), &[], || async {
             true
         })
