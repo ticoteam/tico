@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use crate::execute::{count, Drove, Fail, Flags, Meter};
 use crate::goals;
 use crate::hosts::{self, Host};
+use crate::pieces::{differ_only_in, Pieces};
 use crate::redact::Redactor;
 use crate::runner::Runner;
 use crate::util::{mark, text_of, truthy};
@@ -221,6 +222,7 @@ impl Runner {
         let mut queue: Vec<Value> = vec![];
         // The outbox rows this drain has gathered, not yet written: (kind, JSON payload) in arrival order.
         let mut rows: Vec<(String, String)> = vec![];
+        let mut pieces = Pieces::new(&self.state, d);
         // Set once the lease is lost: until then the turn's remaining output is read, and nothing more is asked of the hub.
         let mut salvage: Option<Instant> = None;
         let answer = |earlier: &str, reply: &str| {
@@ -347,9 +349,11 @@ impl Runner {
                 }
             };
         }
-        // The same before an early end, whose own reason stands: an error the step met is not the drive's.
+        // The same before an early end, whose own reason stands: an error the step met is not the drive's. Text that
+        // still waits is written first, as the interrupt after this can take a while.
         macro_rules! end_step {
             () => {
+                pieces.cut_off();
                 if let Some(s) = step.take() {
                     if step_asks {
                         if let Ok(heard) = s.await {
@@ -550,6 +554,22 @@ impl Runner {
                 if !event_turn.is_empty() && event_turn != turn && !goal_running {
                     continue;
                 }
+                // Text that waits for its next piece goes before what ends it. Usage, a status or the end of a background
+                // tool can come between two pieces of one text: they end nothing.
+                let cut = match kind.as_str() {
+                    "message" => Some(false),
+                    "tool" if starts_tool(&event) => Some(false),
+                    "turn_completed" => Some(event["status"] == "interrupted"),
+                    "turn_failed" => Some(true),
+                    "error" if truthy(event.get("host_restart")) => Some(true),
+                    _ => None,
+                };
+                if let Some(rest) = cut.and_then(|cut| pieces.end(cut)) {
+                    push_row(&mut rows, "delta".into(), &rest);
+                    if !STREAMED.contains(&kind.as_str()) {
+                        self.write_rows(d, &mut rows).await?;
+                    }
+                }
                 if kind == "rate_limits" && segment.billing == "subscription" {
                     // No profile: the computer's own login ("").
                     let profile = segment.profile.as_deref().unwrap_or_default();
@@ -646,14 +666,7 @@ impl Runner {
                 if kind == "tool" {
                     // A top-level tool call makes the preceding assistant text progress. A tool finishing
                     // in the background (or a subagent's own call) cannot invalidate the bot's reply.
-                    if !truthy(event.get("parent_id"))
-                        && match event["phase"].as_str() {
-                            Some(phase) => phase == "tool_execution_start",
-                            None => event["status"]
-                                .as_str()
-                                .is_none_or(|status| status == "started"),
-                        }
-                    {
+                    if starts_tool(&event) {
                         reply.clear();
                     }
                     tool_ran = true;
@@ -691,7 +704,6 @@ impl Runner {
                             crate::flight::add(aid, "model_calls", requests as u64);
                         }
                     }
-                    let clean = scrubbed(d.redactor, &event);
                     if !first_output && (kind == "delta" || kind == "message") {
                         first_output = true;
                         mark("first_output", aid);
@@ -700,6 +712,13 @@ impl Runner {
                         first_text = true;
                         mark("first_text", aid);
                     }
+                    if kind == "delta" {
+                        for clean in pieces.next(event) {
+                            push_row(&mut rows, kind.clone(), &clean);
+                        }
+                        continue;
+                    }
+                    let clean = scrubbed(d.redactor, &event);
                     // A progress line (Claude 5.1+'s narration before a tool call) is shown, never taken as the reply.
                     if kind == "message" && !truthy(event.get("progress")) {
                         reply = text_of(&clean["text"]);
@@ -1036,13 +1055,7 @@ fn push_row(rows: &mut Vec<(String, String)>, kind: String, event: &Value) {
     if let (Some(text), Some((last_kind, last))) = (joinable_text(event), rows.last_mut()) {
         if *last_kind == "delta" {
             if let Ok(mut before) = serde_json::from_str::<Value>(last) {
-                let same = match (before.as_object(), event.as_object()) {
-                    (Some(a), Some(b)) => {
-                        a.len() == b.len()
-                            && a.iter().all(|(k, v)| k == "text" || b.get(k) == Some(v))
-                    }
-                    _ => false,
-                };
+                let same = differ_only_in(&before, event, &["text"]);
                 if let Some(had) = joinable_text(&before)
                     .filter(|had| same && had.len() + text.len() <= DELTA_JOIN_BYTES)
                 {
@@ -1054,6 +1067,17 @@ fn push_row(rows: &mut Vec<(String, String)>, kind: String, event: &Value) {
         }
     }
     rows.push((kind, event.to_string()));
+}
+
+/// Whether a `tool` event is the bot's own call beginning, not a subagent's or one that finishes.
+fn starts_tool(event: &Value) -> bool {
+    !truthy(event.get("parent_id"))
+        && match event["phase"].as_str() {
+            Some(phase) => phase == "tool_execution_start",
+            None => event["status"]
+                .as_str()
+                .is_none_or(|status| status == "started"),
+        }
 }
 
 fn reply_words(kind: &str, event: &Value) -> bool {
@@ -2397,6 +2421,194 @@ pub(crate) mod tests {
         let kept = text_of(&goal["note"]);
         assert_eq!(goal["status"], "paused");
         assert!(kept.ends_with("a deploy. •••• from "), "{kept}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn piece(text: &str) -> Value {
+        json!({"kind": "delta", "thread_id": "th-p", "turn_id": "turn-1", "delta_kind": "text", "text": text})
+    }
+
+    /// The text a person reads as it is written: every stored `delta`, joined.
+    fn streamed(runner: &Runner) -> String {
+        stored_rows(runner, "acme-late")
+            .iter()
+            .filter(|(_, kind, _)| kind == "delta")
+            .map(|(_, _, event)| text_of(&event["text"]))
+            .collect()
+    }
+
+    fn mask_in_drives(secret: &str) {
+        let masker = Arc::new(Redactor::new(&[secret.to_string()]));
+        MASKER.with(|m| *m.borrow_mut() = Some(masker));
+    }
+
+    #[tokio::test]
+    async fn a_secret_streamed_in_two_pieces_leaves_no_part_of_it() {
+        let secret = "cl\u{e9}-granted-acme";
+        mask_in_drives(secret);
+        let said = format!("The key is {secret}, keep it.");
+        let start = said.find(secret).unwrap();
+        let cuts = said.char_indices().map(|(at, _)| at);
+        for at in cuts.filter(|at| (start..=start + secret.len()).contains(at)) {
+            // Both read in one go, then far enough apart that the first is written before the second comes.
+            for apart in [Duration::ZERO, Duration::from_millis(120)] {
+                let (url, _) = hub_renewing(Some("unused")).await;
+                let (runner, dir) = runner_at(&url);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let claude = ClaudeHost::new("acme", vec![], tx.clone());
+                claude.pretend_up(true);
+                let host = Host::Claude(claude);
+                let feed = async {
+                    tx.send(piece(&said[..at])).unwrap();
+                    tokio::time::sleep(apart).await;
+                    // Neither ends the text: a count of tokens, and a command that finished in the background.
+                    for between in [
+                        json!({"kind": "tokens", "thread_id": "th-p", "turn_id": "turn-1", "input": 9, "output": 2, "total": 11}),
+                        json!({"kind": "tool", "thread_id": "th-p", "turn_id": "turn-1", "name": "ls", "status": "completed"}),
+                    ] {
+                        tx.send(between).unwrap();
+                    }
+                    tokio::time::sleep(apart).await;
+                    tx.send(piece(&said[at..])).unwrap();
+                    for event in answer_events("th-p", "turn-1") {
+                        tx.send(event).unwrap();
+                    }
+                };
+                let f = flags(false);
+                let (drove, ()) =
+                    tokio::join!(drive_turn(&runner, &host, &mut rx, &f, "th-p"), feed);
+                assert!(drove.is_ok());
+                assert_eq!(
+                    streamed(&runner),
+                    "The key is \u{2022}\u{2022}\u{2022}\u{2022}, keep it.",
+                    "cut after {:?}, {apart:?} apart",
+                    &said[..at]
+                );
+                std::fs::remove_dir_all(dir).ok();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn text_that_waits_for_its_next_piece_is_kept_however_the_turn_ends() {
+        mask_in_drives("granted-secret-of-acme");
+        // (how the turn ends, whether its text was cut off part way)
+        for (end, cut) in [
+            ("completed", false),
+            ("a tool", false),
+            ("interrupted", true),
+            ("failed", true),
+            ("a stop", true),
+            ("dropped", true),
+        ] {
+            // The start of a secret is masked where the text was cut off; a word that ends like one stays.
+            let masked = if cut {
+                "Nearly \u{2022}\u{2022}\u{2022}\u{2022}"
+            } else {
+                "Nearly granted-sec"
+            };
+            for (said, kept) in [("Nearly g", "Nearly g"), ("Nearly granted-sec", masked)] {
+                let (url, _) = hub_renewing(Some("unused")).await;
+                let (runner, dir) = runner_at(&url);
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let claude = ClaudeHost::new("acme", vec![], tx.clone());
+                claude.pretend_up(true);
+                let host = Host::Claude(claude);
+                tx.send(piece(said)).unwrap();
+                let done = json!({"kind": "turn_completed", "thread_id": "th-p", "turn_id": "turn-1", "status": "completed"});
+                let mut stopped = done.clone();
+                stopped["status"] = json!("interrupted");
+                match end {
+                    "completed" => tx.send(done).unwrap(),
+                    "a tool" => {
+                        tx.send(json!({"kind": "tool", "thread_id": "th-p", "turn_id": "turn-1", "name": "ls", "status": "started"})).unwrap();
+                        tx.send(done).unwrap();
+                    }
+                    "interrupted" => tx.send(stopped).unwrap(),
+                    "failed" => tx.send(json!({"kind": "turn_failed", "thread_id": "th-p", "turn_id": "turn-1", "error": "The connection closed"})).unwrap(),
+                    _ => {}
+                }
+                let f = flags(false);
+                {
+                    let drive = drive_turn(&runner, &host, &mut rx, &f, "th-p");
+                    tokio::pin!(drive);
+                    if matches!(end, "a stop" | "dropped") {
+                        // Long enough that the text before the held end is written and the turn waits for more.
+                        let early = tokio::time::timeout(Duration::from_millis(300), &mut drive);
+                        assert!(early.await.is_err(), "{end}: the turn waits for more");
+                        assert!(streamed(&runner).starts_with("Nearly "), "{end}");
+                        f.stopped.store(true, Ordering::SeqCst);
+                    }
+                    if end != "dropped" {
+                        assert!(drive.await.is_ok(), "{end}");
+                    }
+                }
+                assert_eq!(streamed(&runner), kept, "{end}, {said}");
+                let rows = stored_rows(&runner, "acme-late");
+                if let Some(tool) = rows.iter().position(|(_, kind, _)| kind == "tool") {
+                    let last = rows.iter().rposition(|(_, kind, _)| kind == "delta");
+                    assert!(last.unwrap() < tool, "text stays before the tool after it");
+                }
+                std::fs::remove_dir_all(dir).ok();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_secret_a_voice_answer_says_in_two_pieces_leaves_no_part_of_it() {
+        let (url, _) = lapsed_hub().await;
+        let (runner, dir) = runner_at(&url);
+        runner.state.record(&json!({"id": "acme-late"})).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let host = Host::Claude(ClaudeHost::new("acme", vec![], tx));
+        let (f, wake) = (flags(false), Notify::new());
+        let masker = Arc::new(Redactor::new(&["granted-secret-of-acme".to_string()]));
+        let d = Drive {
+            limit_name: "max_run_minutes (60 minutes)",
+            aid: "acme-late",
+            host: &host,
+            thread: "th-v",
+            effort: None,
+            limit: Instant::now() + Duration::from_secs(60),
+            flags: &f,
+            wake: &wake,
+            redactor: Some(&masker),
+            runtime: "claude",
+            bot: "acme",
+            session: "th-v",
+            fresh: None,
+        };
+        let mut pieces = Pieces::new(&runner.state, &d);
+        for (kind, turn, text) in [
+            ("delta", 1, "It is granted-sec"),
+            ("delta", 1, "ret-of-acme, all"),
+            ("delta", 1, " good"),
+            ("delta", 1, " evening"),
+            (
+                "message",
+                1,
+                "It is granted-secret-of-acme, all good evening",
+            ),
+            ("delta", 2, " Bye granted"),
+        ] {
+            let payload = json!({"voice_turn": turn, "text": text});
+            assert!(runner
+                .voice_event(&d, &mut pieces, kind, payload)
+                .await
+                .is_ok());
+        }
+        // As an interrupt does, before it waits for the harness: the call's next answer may be long in coming.
+        pieces.cut_off();
+        assert_eq!(
+            streamed(&runner),
+            "It is \u{2022}\u{2022}\u{2022}\u{2022}, all good evening Bye \u{2022}\u{2022}\u{2022}\u{2022}"
+        );
+        // What waited of an answer comes before the whole of it.
+        let kinds: Vec<_> = stored_rows(&runner, "acme-late")
+            .into_iter()
+            .map(|(_, kind, _)| kind)
+            .collect();
+        assert_eq!(kinds[kinds.len() - 3..], ["message", "delta", "delta"]);
         std::fs::remove_dir_all(dir).ok();
     }
 
