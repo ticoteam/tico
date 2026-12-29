@@ -2009,7 +2009,7 @@ mod tests {
             "value-tail-é-end".into(),
             "tail-and-tail".into(),
         ]);
-        let settled = |text: &str| &text[..r.settled(text.as_bytes())];
+        let settled = |text: &str| text[..r.settled(text.as_bytes())].to_string();
         for whole in ["", "The plan is ready.", "a granted sea", "granted-valve"] {
             assert_eq!(settled(whole), whole);
         }
