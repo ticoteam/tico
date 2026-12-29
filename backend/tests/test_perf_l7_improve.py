@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from dataclasses import replace
 
 from backend import bot_settings, improve
 from backend.store import H
@@ -184,7 +185,12 @@ def test_improve_graph_matches_individual_reads_with_bounded_sql(api):
             assert result == expected
             items = {i["id"]: i for i in result["items"]}
             assert items["doc-0"]["diff"]["before"] == "é" * improve.DIFF_CHARS
+            if stop > 1:
+                assert items["doc-1"]["diff"]["before"] == "é" * improve.DIFF_CHARS + "\n(cut: longer than this)"
             assert items["monitor"]["diff"]["before"] is None
+            assert items["limit"]["diff"]["before"] is None
+            assert items["style"]["diff"]["before"] == "brief"
+            assert items["setting-0"]["diff"]["before"] == "low"
             if token == "cara-test":
                 assert "restricted" not in items and "mixed" not in {b["id"] for b in result["briefs"]}
                 assert all(b["notes"] is None for b in result["briefs"])
@@ -196,3 +202,31 @@ def test_improve_graph_matches_individual_reads_with_bounded_sql(api):
     for token in VIEWERS:
         assert 0 < counts[token, 10] <= 25, counts
         assert counts[token, 10] <= counts[token, 1] + 1, counts
+
+
+def test_private_source_follows_manager_credentials_and_missing_config_has_no_value(api):
+    _seed(api)
+    state = api.app.state
+    manager = state.auth.settings.test_identities["ben-test"]
+    assert not state.auth.bot_admin(manager)
+    state.auth.settings.test_identities["ben-browser"] = replace(manager, via_proxy=True, direct_human=True)
+    with state.store.transaction() as c:
+        c.execute("DELETE FROM improve_briefs")
+        c.execute("DELETE FROM bot_config WHERE bot='ops'")
+        c.execute("UPDATE bots SET display_name=NULL WHERE id='ops'")
+        bot_settings.update(c, "finance", {"turns_at_once": 3})
+        c.execute(
+            "INSERT INTO tasks(id,title,body,requester_id,owner_id,private,created_at,updated_at) "
+            "VALUES('private','Private','Only for readers','human:ana','bot:finance',1,?,?)",
+            (H.now(), H.now()),
+        )
+        _item(c, "turns", "setting", "finance", ["task:private", "task:gone"], field="turns_at_once", value=2)
+    for token in ("ben-browser", "ben-test"):
+        graph = get(api, "improve", token)
+        assert graph == _individual_reads(api, token)
+        items = {i["id"]: i for i in graph["items"]}
+        assert items["style"]["diff"]["before"] is None
+        assert items["turns"]["diff"]["before"] == 3
+        private, missing = items["turns"]["sources"]
+        assert private["hidden"] == (token == "ben-test")
+        assert missing["hidden"]
