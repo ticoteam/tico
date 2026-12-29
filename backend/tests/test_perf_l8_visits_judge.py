@@ -26,7 +26,6 @@ STATS = [
     ("events", "events_spend_cost", "123358 123358 2 2"),
 ]
 DEC = "2026-12-31T12:00:00Z"
-JAN = "2027-01-01T00:00:00Z"
 
 
 @contextmanager
@@ -145,11 +144,12 @@ def record(c, key, cost, at=DEC):
     )
 
 
-def test_new_spend_reads_only_the_covering_cost_index(planned):
+def test_spend_plans_bound_small_deltas_and_cover_large_ones(planned):
     c = planned
-    # The planner sees the same statistics for the cold and incremental sums.
-    for sql in (judge.MONTH_SPEND_SQL, judge.NEW_SPEND_SQL):
-        args = (DEC,) + (1,) * (sql.count("?") - 1)
+    short = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + judge.NEW_SPEND_SQL, (1, 10, DEC, judge.SPEND_ACTION))]
+    print("small delta", short)
+    assert short == ["SEARCH events USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)"]
+    for sql, args in ((judge.MONTH_SPEND_SQL, (DEC,)), (judge.LARGE_SPEND_SQL, (DEC, 1, 3000))):
         steps = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args)]
         print("spend", steps)
         assert steps == ["SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)"]
@@ -160,40 +160,73 @@ def test_new_spend_reads_only_the_covering_cost_index(planned):
         assert not any(r[1] in ("Column", "Rowid", "SeekRowid", "FinishSeek") and r[2] in table for r in ops)
 
 
-def test_only_committed_spend_advances_the_cached_row(company, monkeypatch):
+def spend_queries(company, expected):
+    with company.read() as c, traced(c) as seen:
+        assert judge.spent_this_month(c, DEC) == expected
+        return [s for s in seen if "FROM events" in s]
+
+
+def test_spend_cursor_includes_unrelated_events_and_skips_unchanged_tails(company, monkeypatch):
+    monkeypatch.setattr(judge, "_SPEND", {})
+    with company.transaction() as c:
+        record(c, "first", 1)
+    assert "events_spend_cost" in spend_queries(company, 1)[-1]
+    assert spend_queries(company, 1) == [judge.NEWEST_EVENT_SQL]
+    with company.transaction() as c:
+        record(c, "next", 2)
+        c.execute("INSERT INTO events(id,action,detail) VALUES('noise','other','unrelated')")
+    short = spend_queries(company, 3)
+    with company.read() as c:
+        assert plan(c, short[-1]) == ["SEARCH events USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)"]
+    assert spend_queries(company, 3) == [judge.NEWEST_EVENT_SQL]
+    with company.transaction() as c:
+        c.executemany(
+            "INSERT INTO events(id,action,detail) VALUES(?,'other','unrelated')",
+            [(str(i),) for i in range(judge.SPEND_DELTA_ROWS + 1)],
+        )
+        record(c, "later", 4)
+    burst = spend_queries(company, 7)
+    assert "rowid>" in burst[-1] and "rowid<=" in burst[-1]
+    with company.read() as c:
+        assert plan(c, burst[-1]) == [
+            "SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)"
+        ]
+    assert spend_queries(company, 7) == [judge.NEWEST_EVENT_SQL]
+
+
+def test_old_reader_and_rolled_back_writer_leave_the_latest_spend_cursor_intact(company, monkeypatch):
     monkeypatch.setattr(judge, "_SPEND", {})
     with company.transaction() as c:
         record(c, "first", 1)
     with company.read_transaction() as old:
         assert judge.spent_this_month(old, DEC) == 1
         with company.transaction() as c:
-            c.executemany(
-                "INSERT INTO events(id,action,detail) VALUES(?,'other','unrelated')", [(str(i),) for i in range(2000)]
-            )
             record(c, "next", 2)
-        with company.read() as c, traced(c) as seen:
-            assert judge.spent_this_month(c, DEC) == 3
-            (delta,) = [s for s in seen if "sum(json_extract" in s]
-            assert "rowid>" in delta and "events_spend_cost" in delta
+        spend_queries(company, 3)
         assert judge.spent_this_month(old, DEC) == 1
+        assert spend_queries(company, 3) == [judge.NEWEST_EVENT_SQL]
     with pytest.raises(RuntimeError), company.transaction() as c:
         record(c, "lost", 9)
         assert judge.spent_this_month(c, DEC) == 12
         raise RuntimeError("roll back")
     with company.transaction() as c:
         record(c, "lost", 4)
-    with company.read() as c:
-        assert judge.spent_this_month(c, DEC) == 7
+    spend_queries(company, 7)
+
+
+def test_reused_event_tip_invalidates_the_total_even_when_the_rowid_is_unchanged(company, monkeypatch):
+    monkeypatch.setattr(judge, "_SPEND", {})
     with company.transaction() as c:
-        c.execute("DELETE FROM events WHERE id='lost'")
-        record(c, "replacement", 5)
-    with company.read() as c:
-        assert judge.spent_this_month(c, DEC) == 8
-        assert judge.spent_this_month(c, JAN) == 0
+        record(c, "before", 1)
+    spend_queries(company, 1)
     with company.transaction() as c:
-        record(c, "new-month", 0.1, JAN)
-    with company.read() as c:
-        assert judge.spent_this_month(c, JAN) == 0.1
+        c.execute("DELETE FROM events WHERE id='before'")
+        record(c, "after", 2)
+    assert "events_spend_cost" in spend_queries(company, 2)[-1]
+    with company.transaction() as c:
+        c.execute("DELETE FROM events")
+    assert spend_queries(company, 0) == [judge.NEWEST_EVENT_SQL]
+    assert not judge._SPEND
 
 
 def test_memory_databases_with_the_same_event_id_do_not_share_spend(company, monkeypatch):
@@ -214,9 +247,7 @@ def test_memory_databases_with_the_same_event_id_do_not_share_spend(company, mon
             assert judge.spent_this_month(borrowed, DEC) == cost
 
 
-def test_decision_admission_counts_once_under_the_meter_and_refuses_even_free_at_cap(
-    api, monkeypatch, inside_one_half_hour
-):
+def test_decision_checks_before_writing_and_rechecks_under_the_meter(api, monkeypatch, inside_one_half_hour):
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 10
     model = fake(api)
@@ -233,12 +264,23 @@ def test_decision_admission_counts_once_under_the_meter_and_refuses_even_free_at
     with statement_scope.measuring(reads):
         post(api, "decisions", body)
     print("decision spend reads with meter lock", reads)
-    assert reads == [True]
+    assert reads == [False, True]
     with store.read() as c:
         remaining = 8 - original(c)
     spend(api, remaining)
     model.free = True
-    result = api.post("/api/v2/decisions", json=body, headers=headers())
+    writes = []
+    transaction = store.transaction
+
+    def counted_transaction(*args, **kwargs):
+        if statement_scope.belongs(writes):
+            writes.append(1)
+        return transaction(*args, **kwargs)
+
+    with monkeypatch.context() as patch, statement_scope.measuring(writes):
+        patch.setattr(store, "transaction", counted_transaction)
+        result = api.post("/api/v2/decisions", json=body, headers=headers())
+    assert writes == []
     assert result.status_code == 429 and result.json()["error"]["code"] == "spend_cap"
     assert get(api, "decisions")["used_today"] == 1
     # A full actor allowance, invalid question or missing provider cannot mask the team's spend cap.
