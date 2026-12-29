@@ -154,6 +154,9 @@ class GitHub:
     def __init__(self):
         self.accepted, self.status, self.sent, self.minted = True, 204, [], []
 
+    def row(self, c):
+        return {"org": "ticoteam"}
+
     def mint(self, repos, permissions):
         if not self.accepted:
             raise Problem("github_app_permissions", "Not granted", 409)
@@ -177,11 +180,7 @@ def github(api, monkeypatch):
 def let(api, access):
     """Every bot's access to the repository: write, read, or off (the repository is off for bots)."""
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT OR REPLACE INTO github_app(id,app_id,slug,client_id,org,administration,ciphertext,nonce,created_at,"
-            "created_by) VALUES('app',1,'tico','c','ticoteam',0,x'00',x'00',?,'human:ben')",
-            (H.now(),),
-        )
+        c.execute("UPDATE bot_config SET repo='ticoteam/bot-' || bot")
         c.execute(
             "INSERT INTO repositories(id,full_name,enabled,reachable,updated_at) VALUES('r-tico','ticoteam/tico',1,1,?) "
             "ON CONFLICT(full_name) DO UPDATE SET enabled=?",

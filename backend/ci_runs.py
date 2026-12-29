@@ -364,15 +364,15 @@ def claim(c: sqlite3.Connection, who: str, remote_id: str, at: str) -> tuple[int
     return int(row["cpus"]), int(row["requested_minutes"])
 
 
-def may_write(c: sqlite3.Connection, who: Any, repo: str) -> bool:
-    """Whether the asker is a bot with write access to `repo` now: none has it while the repository is off for bots."""
-    if who.role != "bot":
-        return False
-    from . import repositories
+def may_write(c: sqlite3.Connection, settings: "Settings", github_app: "GitHubApp", who: Any, repo: str) -> bool:
+    """Whether the asker is a bot whose own GitHub token could write to `repo` this turn."""
+    from . import github_app as G
 
-    R = cast(Any, repositories)
-    grants: list[dict[str, Any]] = R.access(c, _actor_id(who.actor), R._org(c))["effective"]
-    return any(g["access"] == "write" and g["full_name"].lower() == repo.lower() for g in grants)
+    row = cast(Any, github_app).row(c)
+    if who.role != "bot" or not row:
+        return False
+    grants = cast(Any, G).writes_with_token(c, settings, _actor_id(who.actor), row["org"], who.attempt_id) or {}
+    return grants.get(repo.lower()) == "write"
 
 
 def start_token(github_app: "GitHubApp", repo: str) -> str:
@@ -653,9 +653,10 @@ def ci_start(request: Request, body: Start, deps: Injected) -> Any:
     who = request.state.identity
     cast(Any, deps.auth).domain(who)
     github_app = request.app.state.github_app
-    repo = _current_settings(deps.store).release_repo
+    settings = _current_settings(deps.store)
+    repo = settings.release_repo
     with _read(deps.store) as c:
-        if not repo or github_app is None or not may_write(c, who, repo):
+        if not repo or github_app is None or not may_write(c, settings, github_app, who, repo):
             raise _unavailable()
     token = start_token(github_app, repo)
     claimed: list[tuple[int, int]] = []
