@@ -126,8 +126,12 @@ export class TicoClient {
     async #leave(options) {
         if (this.#personal || !inBrowser())
             throw new TypeError('login() needs a browser. Use personalToken in Node.');
+        const generation = this.#generation;
         const verifier = base64url(crypto.getRandomValues(new Uint8Array(48)));
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+        // Signed out, or signed in another way, meanwhile: the person no longer asked to leave this page.
+        if (generation !== this.#generation)
+            throw sessionChanged(null);
         sessionStorage.setItem(this.#key('verifier'), verifier);
         const query = new URLSearchParams({
             next: options.next ?? location.origin + location.pathname + location.search,
@@ -151,8 +155,8 @@ export class TicoClient {
         if (!verifier)
             return 'none';
         const generation = this.#generation;
-        let res;
-        let text;
+        let res = null;
+        let text = '';
         try {
             res = await this.#fetch(`${this.url}/auth/token`, {
                 method: 'POST',
@@ -164,8 +168,13 @@ export class TicoClient {
             text = await res.text();
         }
         catch {
-            throw this.#unreachable(null);
+            res = null;
         }
+        // Before the answer is used at all: a refusal can start a sign-in, and a late one must not undo a sign-out.
+        if (generation !== this.#generation)
+            throw sessionChanged(null);
+        if (res === null)
+            throw this.#unreachable(null);
         if (!res.ok) {
             const failed = problem(res, text, null);
             // Spent or expired (it lasts 60 seconds). Tico still knows the person, so a new code needs no click; once only,
@@ -181,8 +190,6 @@ export class TicoClient {
         const token = parse(text)?.access_token;
         if (typeof token !== 'string' || !token)
             throw new TicoApiError(res.status, 'invalid_answer', 'Tico sent no session');
-        if (generation !== this.#generation)
-            throw sessionChanged(null);
         this.#replaceSession(token, null);
         return 'signed-in';
     }
@@ -300,6 +307,9 @@ export class TicoClient {
             const passing = failed.status === 0 ||
                 failed.status === 503 ||
                 (failed.status === 429 && failed.retryAfterMs !== null) ||
+                // What the write depends on moved while it was checked, and nothing was saved. A refusal the server kept under
+                // this key is its answer to every resend.
+                (method !== 'GET' && failed.status === 409 && failed.extra['idempotency_refused'] !== true) ||
                 (method === 'GET' && (failed.status === 502 || failed.status === 504));
             const pause = Math.max(failed.retryAfterMs ?? 0, wait(this.#options.requestBackoff ?? REQUEST_BACKOFF, attempt));
             if (options.retry === false || !passing || !failed.retryable || Date.now() + pause > until)
@@ -313,8 +323,10 @@ export class TicoClient {
     /** Follow changes. It reconnects by itself and misses nothing; it stops for good when the session ends or the server
         refuses it. Keep one open per page. */
     subscribe(options) {
-        const topics = options.topics;
-        if (!Array.isArray(topics) || topics.length === 0 || !topics.every((t) => typeof t === 'string' && /^[a-z_]+$/.test(t))) {
+        // An empty topic or filter widens the stream to everything, `screen` included, so none may reach the address.
+        // Array.from turns a hole into undefined; every() would pass over it.
+        const topics = Array.isArray(options.topics) ? Array.from(options.topics) : [];
+        if (topics.length === 0 || !topics.every((t) => typeof t === 'string' && /^[a-z_]+$/.test(t))) {
             throw new TypeError("subscribe() needs topics: a list naming what this page shows, such as ['messages', 'runs']");
         }
         const token = this.#token;
@@ -323,7 +335,13 @@ export class TicoClient {
         const generation = this.#generation;
         const query = { topics: topics.join(',') };
         for (const [name, value] of Object.entries(options.filters ?? {})) {
-            query[name] = typeof value === 'string' ? value : value.join(',');
+            if (name === 'topics' || name === 'after')
+                throw new TypeError(`${name} is not a filter: the client sets it`);
+            const values = Array.isArray(value) ? Array.from(value) : [value];
+            if (values.length === 0 || !values.every((v) => typeof v === 'string' && v.trim() !== '')) {
+                throw new TypeError(`The filter ${name} is empty. Leave it out to follow everything.`);
+            }
+            query[name] = values.join(',');
         }
         const stream = new Stream(options, {
             open: (after, signal) => this.#fetch(address(this.url, '/api/v2/events', after === null ? query : { ...query, after }), {

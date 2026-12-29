@@ -206,6 +206,17 @@ test('a refusal is not sent again, and a failed write hands back its key', async
   assert.equal(error.idempotencyKey, down.calls[0].headers['Idempotency-Key']);
 });
 
+test('a retryable 409 is sent again under the same key, unless the server kept it as the answer', async () => {
+  const moved = client((_call, n) => (n === 1 ? refusal(409, 'moved', { retryable: true }) : json({ id: 'm1' })));
+  assert.deepEqual(await moved.tico.post('/api/v2/messages', { text: 'hi' }), { id: 'm1' });
+  assert.equal(moved.calls.length, 2);
+  assert.equal(moved.calls[0].headers['Idempotency-Key'], moved.calls[1].headers['Idempotency-Key']);
+
+  const kept = client(() => refusal(409, 'task_busy', { retryable: true, idempotency_refused: true }));
+  await assert.rejects(kept.tico.post('/api/v2/tasks', {}), { code: 'task_busy' });
+  assert.equal(kept.calls.length, 1);
+});
+
 test('saved() throws what a company rule held', () => {
   assert.deepEqual(saved({ id: 't1' }), { id: 't1' });
   assert.throws(() => saved({ held: { reason: 'Needs approval' } }), (e) => e instanceof TicoApiError && e.code === 'held' && e.message === 'Needs approval');
@@ -216,8 +227,17 @@ test('saved() throws what a company rule held', () => {
 test('topics must be named', () => {
   const { tico, calls } = live();
   const rest = { onSnapshot() {}, onEvent() {} };
-  for (const topics of [undefined, null, [], [''], 'tasks', [undefined]]) {
+  for (const topics of [undefined, null, [], [''], [' '], ['tasks', ''], 'tasks', [undefined], Array(1), ['tasks', , 'runs']]) {
     assert.throws(() => tico.subscribe({ ...rest, topics }), TypeError);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('a filter cannot replace the topics or the resume point, or be empty', () => {
+  const { tico, calls } = live();
+  const rest = { topics: ['tasks'], onSnapshot() {}, onEvent() {} };
+  for (const filters of [{ topics: [] }, { topics: ['screen'] }, { after: '9' }, { conversation: '' }, { bot: [] }, { bot: Array(1) }]) {
+    assert.throws(() => tico.subscribe({ ...rest, filters }), TypeError);
   }
   assert.equal(calls.length, 0);
 });
@@ -536,6 +556,50 @@ test('a spent code starts sign-in again once, then says so', async (t) => {
   assert.equal(await tico.handleCallback(), 'none');
   await tico.login(); // and the person can try again
   assert.equal(page.went.length, 3);
+});
+
+for (const [what, answer] of [
+  ['a refusal', () => refusal(400, 'invalid_grant')],
+  ['a session', () => json({ access_token: 'tico_st_late' })],
+  ['no answer', () => Promise.reject(new TypeError('down'))],
+]) {
+  test(`${what} for a code that comes after sign-out changes nothing`, async (t) => {
+    const page = browser(t);
+    const slow = deferred();
+    const { tico } = client(() => slow.promise, { personalToken: undefined });
+    await tico.login();
+    page.hash = '#tico_code=abc';
+    const callback = tico.handleCallback();
+    await tico.signOut();
+    slow.resolve(answer());
+    await assert.rejects(callback, { code: 'session_changed' });
+    assert.deepEqual([page.went.length, page.kept.size, tico.signedIn], [1, 0, false]);
+  });
+}
+
+test('a sign-out while sign-in is being prepared stays on the page', async (t) => {
+  const page = browser(t);
+  const { tico } = client(() => refusal(400, 'invalid_grant'), { personalToken: undefined });
+  const real = crypto.subtle.digest.bind(crypto.subtle);
+  const slow = deferred();
+  let digests = 0;
+  t.mock.method(crypto.subtle, 'digest', async (...args) => {
+    digests += 1;
+    if (digests !== 2) await slow.promise; // the second is the first login of the restart below
+    return real(...args);
+  });
+  const login = tico.login();
+  await tico.signOut();
+  await tico.login();
+  page.hash = '#tico_code=spent';
+  const restart = tico.handleCallback();
+  await until(() => digests === 3, 'the restart');
+  await tico.signOut();
+  slow.resolve();
+  await assert.rejects(login, { code: 'session_changed' });
+  await assert.rejects(restart, { code: 'session_changed' });
+  assert.equal(page.went.length, 1);
+  assert.equal([...page.kept.keys()].some((key) => key.includes('verifier')), false);
 });
 
 test('a code this tab did not ask for is never exchanged', async (t) => {

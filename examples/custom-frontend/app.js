@@ -22,6 +22,13 @@ function showSignIn() {
   for (const id of ["org", "chat", "tasks", "files", "needs", "tabs", "sign-out"]) $(id).hidden = true;
   for (const id of ["org", "messages", "chat-bots", "tasks", "files", "needs"]) $(id).replaceChildren();
   $("who").textContent = "";
+  // The next person to sign in on this page must not find the last one's chat or unsent words. A new object also tells
+  // a send still on its way that its chat is gone.
+  chat = noChat();
+  unsent = null;
+  $("chat-title").textContent = "Pick a bot";
+  $("text").value = "";
+  $("send").hidden = true;
   $("signin").hidden = false;
   unwatch();
 }
@@ -35,22 +42,26 @@ const LIVE = {
 };
 const STOPPED = { forbidden: "You do not have access to live updates here.", refused: "This Tico refused live updates." };
 let subscription = null;
+let watching = null;           // aborted when the subscription closes, so a read it started draws nothing
 
 function unwatch() {
   subscription?.close();
-  subscription = null;
+  watching?.abort();
+  subscription = watching = null;
   $("live").textContent = "";
 }
 
 // Follow what the open tab shows, and nothing else. `topics` is required: name only what you draw.
 //   load(signal)  reads the tab in full. It runs first, and again after a reset. When it fails, the client runs it again.
-//   apply(event)  puts one change on the page.
+//   apply(event, signal)  puts one change on the page. Return its promise when it reads: when that fails, the client
+//                 loads the tab again, and says "Live" only once the page is right.
 function watch({ topics, filters, load, apply }) {
   unwatch();
+  const { signal: closed } = (watching = new AbortController());
   subscription = tico.subscribe({
     topics, filters,
     onSnapshot: ({ signal }) => load(signal),
-    onEvent: apply,
+    onEvent: (event) => apply(event, closed),
     onError: fail,
     onStateChange: (state, stopped) => {
       if (state === "live") $("error").hidden = true;
@@ -106,7 +117,8 @@ async function loadOrg() {
 }
 
 // Chat: the bot's personal chat room. Send with POST /api/v2/chat/{bot}; watch it with a subscription.
-let chat = { bot: "", cid: "", messages: [], live: "" };
+const noChat = () => ({ bot: "", cid: "", messages: [], live: "" });
+let chat = noChat();
 let unsent = null;                             // a send that failed: the same words to the same bot reuse its key
 
 async function loadChatBots() {
@@ -117,7 +129,8 @@ async function loadChatBots() {
     li.append(btn);
     return li;
   }));
-  if (chat.cid) watchChat();                   // back on this tab, with a chat open
+  // Back on this tab, with a chat open. Another tab may be open by now, and the one subscription is then its own.
+  if (chat.cid && !$("chat").hidden) watchChat();
 }
 
 async function openChat(bot) {
@@ -149,8 +162,10 @@ async function sendMessage(text) {
     // saved(): a company rule can hold a message, and then nothing was sent though the answer is a 200.
     sent = saved(await tico.post("/api/v2/chat/" + encodeURIComponent(mine.bot), { text }, { idempotencyKey: again }));
   } catch (err) {
-    if (err.idempotencyKey) unsent = { bot: mine.bot, text, key: err.idempotencyKey };
-    if (chat === mine && !$("text").value) $("text").value = text;   // give the words back
+    if (chat === mine) {                       // still this chat, and this person
+      if (err.idempotencyKey) unsent = { bot: mine.bot, text, key: err.idempotencyKey };
+      if (!$("text").value) $("text").value = text;   // give the words back
+    }
     throw err;
   }
   if (chat !== mine) return;
@@ -162,29 +177,20 @@ async function sendMessage(text) {
   }
 }
 
-// The snapshot is the newest messages and `execution.text`, the reply so far. Each change to this chat reads it again:
-// one read at a time, so a burst of changes becomes one more read. Not waited for, or a slow read would hold the stream.
+// The snapshot is the newest messages and `execution.text`, the reply so far. Each change to this chat reads it again,
+// and the stream waits for that read: a change whose read failed is not on the page, so it must not count as applied.
 function watchChat() {
   const mine = chat;
   const path = "/api/v2/conversations/" + encodeURIComponent(mine.cid) + "/snapshot";
-  let reading = false, again = false;
   const load = async (signal) => {
     const snap = await tico.get(path, { signal });
-    if (chat !== mine || signal?.aborted) return;
+    if (chat !== mine || signal.aborted) return;
     chat.messages = snap.messages;
     const run = snap.execution;
     chat.live = run && ["leased", "running"].includes(run.state) ? run.text || run.label || "" : "";
     renderChat();
   };
-  const refresh = async () => {
-    if (reading) { again = true; return; }
-    reading = true;
-    try {
-      do { again = false; await load(); } while (again && chat === mine);
-    } catch (err) { if (chat === mine) fail(err); }
-    finally { reading = false; }
-  };
-  watch({ topics: ["messages", "runs"], filters: { conversation: mine.cid }, load, apply: () => void refresh() });
+  watch({ topics: ["messages", "runs"], filters: { conversation: mine.cid }, load, apply: (_event, signal) => load(signal) });
 }
 
 async function loadTasks() {

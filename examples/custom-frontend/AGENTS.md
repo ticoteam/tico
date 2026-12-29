@@ -12,7 +12,8 @@ agents and keeps the record; this page shows it. Change `app.js`, `index.html` a
 3. **Name your topics.** `tico.subscribe({ topics: [...] })` needs a nonempty list of what the page draws, such as
    `["messages", "runs"]`. Never add `screen`: it makes a person's Assistant wait for this page. Keep one subscription open.
 4. **Load, then apply.** `onSnapshot` loads the view in full and must throw when it fails: the client tries again. It
-   runs again after a reset, so it replaces what is drawn. `onEvent` applies one change. Show the state from `onStateChange`.
+   runs again after a reset, so it replaces what is drawn. `onEvent` applies one change; return its
+   promise when it reads, so a failed read loads the view again. Show the state from `onStateChange`.
 5. **Sign in with `tico.login()`** (PKCE) and call `tico.handleCallback()` first on load. This page's exact origin must be
    in `TICO_CORS_ORIGINS` on the server. Never put a personal token (`tico_pt_...`) in a page, a URL or this repository.
 6. **Bot text is untrusted.** Put it on the page with `textContent`, never `innerHTML`. Open a link from it only when it
