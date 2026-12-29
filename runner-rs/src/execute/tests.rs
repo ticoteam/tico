@@ -2375,8 +2375,8 @@ async fn session_turns_playing(
 ) -> Ran {
     let _controls = RunControls;
     RUN_SESSION.with(|on| on.set(Some(serves)));
-    // Attempt ids of this call's own: masking (redact::add_to) finds a running turn by its id, so two tests' turns
-    // of one id would mask into each other's.
+    // Attempt ids of this call's own: masking (redact::release) finds a running turn by its id, so one of two tests'
+    // turns of one id would take the other's masker with it.
     let run = uuid::Uuid::new_v4().simple().to_string();
     let dir = std::env::temp_dir().join(format!("tico-session-{run}"));
     std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap(); // the bot's checkout, where its harness starts

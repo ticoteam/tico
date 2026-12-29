@@ -1181,6 +1181,9 @@ fn active() -> &'static Mutex<Vec<(String, Arc<Redactor>)>> {
 }
 
 pub fn register(aid: &str, r: Arc<Redactor>) {
+    // Listed before the standing values are read: a login typed in between is either standing already or added to this
+    // turn by `hide_everywhere`, never missed by both.
+    active().lock().unwrap().push((aid.to_string(), r.clone()));
     // A turn that starts just after the browser typed a login hides it too: the page it reads may still show it.
     let (logins, codes) = standing_values();
     if !logins.is_empty() {
@@ -1189,51 +1192,10 @@ pub fn register(aid: &str, r: Arc<Redactor>) {
     if !codes.is_empty() {
         r.add_codes(&codes);
     }
-    active().lock().unwrap().push((aid.to_string(), r));
 }
 
 pub fn release(aid: &str) {
     active().lock().unwrap().retain(|(a, _)| a != aid);
-}
-
-/// Login values for a running turn's redactor: a login the browser fills with mid-turn is hidden from that turn's
-/// output like a secret it was handed at the start (any of at least `LOGIN_MIN_LENGTH` characters).
-pub fn add_to(aid: &str, secrets: &[String]) {
-    let found = active()
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(a, _)| a == aid)
-        .map(|(_, r)| r.clone());
-    match found {
-        Some(r) => r.add_login(secrets),
-        None => {
-            let r = Redactor::new(&[]);
-            r.add_login(secrets);
-            if !r.is_empty() {
-                active()
-                    .lock()
-                    .unwrap()
-                    .push((aid.to_string(), Arc::new(r)));
-            }
-        }
-    }
-}
-
-/// Authenticator codes for a running turn's redactor, as `add_to` does for login values.
-pub fn add_codes_to(aid: &str, codes: &[String]) {
-    let found = active()
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(a, _)| a == aid)
-        .map(|(_, r)| r.clone());
-    let r = found.unwrap_or_else(|| {
-        let r = Arc::new(Redactor::new(&[]));
-        active().lock().unwrap().push((aid.to_string(), r.clone()));
-        r
-    });
-    r.add_codes(codes);
 }
 
 /// How long a login value the browser typed is still masked in turns that start after it (a code goes sooner).
@@ -1277,29 +1239,27 @@ pub fn hide_everywhere(value: &str, code: bool) {
         list.drain(..extra);
     }
     let one = [value.to_string()];
-    let live: Vec<String> = active()
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(a, _)| a.clone())
-        .collect();
-    for aid in live {
+    for r in running() {
         if code {
-            add_codes_to(&aid, &one);
+            r.add_codes(&one);
         } else {
-            add_to(&aid, &one);
+            r.add_login(&one);
         }
     }
 }
 
-/// A log line with every running turn's secrets taken out.
-pub fn scrub_log(line: &str) -> String {
-    let list: Vec<Arc<Redactor>> = active()
+/// Every running turn's redactor.
+fn running() -> Vec<Arc<Redactor>> {
+    active()
         .lock()
         .map(|l| l.iter().map(|(_, r)| r.clone()).collect())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// A log line with every running turn's secrets taken out.
+pub fn scrub_log(line: &str) -> String {
     let mut out = line.to_string();
-    for r in list {
+    for r in running() {
         out = r.scrub_text(&out).into_owned();
     }
     out
@@ -1903,7 +1863,9 @@ mod tests {
             "287082 ••••",
             "the oldest code goes first"
         );
-        add_codes_to("a-code-turn", &["135790".into()]);
+        let turn = Arc::new(Redactor::new(&[]));
+        register("a-code-turn", turn.clone());
+        turn.add_codes(&["135790".into()]);
         assert_eq!(scrub_log("code 135790"), "code ••••");
         release("a-code-turn");
     }
@@ -1941,5 +1903,18 @@ mod tests {
         release("a-browser-turn");
         release("a-later-browser-turn");
         standing().lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_value_hidden_everywhere_reaches_every_redactor_a_turn_registered() {
+        let first = Arc::new(Redactor::new(&["a-first-redactor-secret".into()]));
+        let second = Arc::new(Redactor::new(&["a-second-redactor-secret".into()]));
+        register("a-turn-registered-twice", first.clone());
+        register("a-turn-registered-twice", second.clone());
+        hide_everywhere("a-login-typed-mid-turn", false);
+        release("a-turn-registered-twice");
+        for r in [first, second] {
+            assert_eq!(r.scrub_text("a-login-typed-mid-turn"), MASK);
+        }
     }
 }
