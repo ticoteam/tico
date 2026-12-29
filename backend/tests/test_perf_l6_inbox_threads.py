@@ -92,6 +92,55 @@ def test_busy_thread_seeks_both_unread_streams_and_refills_after_private_rows(ap
             assert any("SEARCH" in p and index in p for p in plan), plan
 
 
+def test_sparse_candidates_and_refill_skip_unrelated_delivery_history(api, monkeypatch):
+    monkeypatch.setattr(threads, "MANY_DELIVERIES", 0)
+    store = api.app.state.store
+    other = members_thread(api, (BEN, "bot:ops"))
+    tid = members_thread(api, (ANA, BEN, "bot:ops"))
+    with store.transaction() as c:
+        c.execute(
+            "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<25000) "
+            "INSERT INTO messages(id,conversation_id,sender_id,kind,body,created_at) "
+            "SELECT 'history-'||n,?,'bot:ops','say','Old news',? FROM nums",
+            (other, H.now()),
+        )
+        c.execute(
+            "INSERT INTO message_deliveries(id,message_id,recipient,thread_id,mode,reason,state,created_at,updated_at) "
+            "SELECT id,id,?,conversation_id,'none','mention','read',created_at,created_at FROM messages "
+            "WHERE conversation_id=?",
+            (BEN, other),
+        )
+        # Each batch starts with a sparse prefix, then one moved bot post and 24 human posts.
+        delivered = []
+        for i in range(2):
+            c.executemany(
+                "INSERT INTO messages(id,conversation_id,sender_id,kind,body,created_at) VALUES (?,?,'bot:ops','say','Log',?)",
+                [(f"noise-{i}-{j}", tid, H.now()) for j in range(60)],
+            )
+            mid = threads.post(c, "bot:ops", tid, f"@ben check {i}")["id"]
+            delivered.append(mid)
+            c.execute("UPDATE message_deliveries SET thread_id=? WHERE message_id=?", (other, mid))
+            c.executemany(
+                "INSERT INTO messages(id,conversation_id,sender_id,kind,body,created_at) VALUES (?,?,'human:ana','say','News',?)",
+                [(f"human-{i}-{j}", tid, H.now()) for j in range(24)],
+            )
+    with store.read_transaction() as c:
+        batch = thread_rail._NewMessages(c, threads.actor_viewer(c, BEN), [])
+        oracle = [
+            (mid, seq)
+            for mid, seq in c.execute(
+                f"SELECT m.id, m.seq FROM messages m WHERE m.conversation_id=? AND {threads.unread_message_sql()} ORDER BY m.seq",
+                (tid, BEN, BEN),
+            )
+        ]
+        assert [oracle[0][0], oracle[batch.per][0]] == delivered
+        with work(c, "sparse candidates and refill with 25000 unrelated deliveries", max_steps=30000):
+            first = dict(batch._candidates([tid]))[tid]
+            refill = dict(batch._candidates([tid], first[-1][1]))[tid]
+        assert [tuple(row) for row in first] == oracle[: batch.per]
+        assert [tuple(row) for row in refill] == oracle[batch.per :]
+
+
 def test_walk_passes_open_batches_and_inbox_keeps_a_finished_pin_once(api, monkeypatch):
     store = api.app.state.store
     monkeypatch.setattr(thread_rail, "CATCH_UP_BATCH", 3)
@@ -109,6 +158,13 @@ def test_walk_passes_open_batches_and_inbox_keeps_a_finished_pin_once(api, monke
         with work(c, "three open batches") as sql:
             assert list(thread_rail._open_tasks(c, v, order)) == order
         walks = [q for q in sql if "nw CROSS JOIN conversations r" in q]
+        auth = api.app.state.auth
+        who = auth.identity_for_actor(c, BEN)
+        roots = {task["conversation_id"] for task in tasks}
+        with work(c, "readable task roots") as sql:
+            assert inbox_threads.readable_versions(c, auth, who, roots).keys() == roots
+        task_reads = [q for q in sql if "SELECT * FROM tasks tasks WHERE id" in q]
+        assert len(task_reads) == 1 and "id IN (" in task_reads[0]
     items, ran = traced(api, lambda: get(api, "inbox?lane=threads", token="ben-test"))
     print(f"Inbox walk SQL={len(ran)} extra walks={len(walks)}")
     assert [it["thread_id"] for it in items["items"]].count(root) == 1
@@ -196,12 +252,15 @@ def test_rewrite_page_shares_ask_lane_and_message_checks(api, monkeypatch):
 def test_native_holds_batch_post_and_edit_destinations_and_check_access(api):
     roots = [members_thread(api, (BEN,), title=f"Review {i}") for i in range(4)]
     hidden = members_thread(api, (ANA,), title="Private")
-    for i, tid in enumerate([*roots, hidden]):
+    deleted = members_thread(api, (BEN,), title="Deleted draft")
+    for i, tid in enumerate([*roots, hidden, deleted]):
         mid = say(api, tid, "Draft")["id"]
         hid = hold(api, reviewer=BEN, author=CARA, operation="threads_edit" if i % 2 else "threads")
         place = {"message_id": mid} if i % 2 else {"thread_id": tid}
         with api.app.state.store.transaction() as c:
             c.execute("UPDATE org_rule_holds SET payload=? WHERE id=?", (json.dumps({"replay": place}), hid))
+            if tid == deleted:
+                c.execute("UPDATE messages SET deleted_at=? WHERE id=?", (H.now(), mid))
     with api.app.state.store.read_transaction() as c:
         v = threads.actor_viewer(c, BEN)
         with work(c, "native holds") as ran:

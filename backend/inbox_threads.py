@@ -1510,6 +1510,9 @@ def readable_versions(c, auth, who, root_ids):
         return {}
     v = viewer(auth, who)
     T.prime_members(c, v, roots, roots=roots)
+    task_ids = [row["task_id"] for row in roots.values() if row.get("task_id")]
+    if task_ids:
+        H.prime_tasks(c, task_ids, with_tags=False)
     task_privacy.prime_rooms(c, roots)
     allowed = [rid for rid, row in roots.items() if T.readable(c, v, row)]
     return current_versions(c, str(who.actor), allowed)

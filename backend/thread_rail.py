@@ -689,6 +689,7 @@ def _waiting(c, v, seen, include_held=True, stats=None, open_only=False, settled
             for r in c.execute(
                 "SELECT COALESCE(NULLIF(json_extract(h.payload,'$.replay.thread_id'),''), m.conversation_id) "
                 "FROM org_rule_holds h LEFT JOIN messages m ON m.id=json_extract(h.payload,'$.replay.message_id') "
+                "AND m.deleted_at IS NULL "
                 "WHERE h.id IN (SELECT value FROM json_each(?)) AND h.operation IN ('threads','threads_edit')",
                 (json.dumps([h["id"] for h in holds]),),
             )
@@ -1407,7 +1408,7 @@ class _NewMessages:
 
     def _candidates(self, places, after=0):
         """Read a bounded prefix by sequence even if none of it is unread. Short and dense threads finish here.
-        A sparse thread seeks the rest from the human index and the reader's deliveries, skipping bot chatter."""
+        A sparse thread seeks the rest from the human index and the reader's delivered bot messages."""
         sql = (
             "SELECT s.id, (SELECT json_group_array(json_array(id,seq,unread)) FROM ("
             f"SELECT m.id, m.seq, ({T.unread_message_sql(me=':me')}) AS unread FROM messages m INDEXED BY messages_thread_seq "
@@ -1428,21 +1429,33 @@ class _NewMessages:
             yield from self._sparse_candidates(sparse)
 
     def _sparse_candidates(self, sparse):
-        # A delivery's thread_id can be NULL or stale after a move. Start from the reader's covering index once
-        # for all sparse places, and use the message's current conversation, just as subtree_summaries does.
+        # A delivery's thread_id can be NULL or stale after a move. Use the message's current conversation.
         human = (
             "SELECT m.id, m.seq FROM messages m INDEXED BY messages_thread_human "
             "WHERE m.conversation_id=t.key AND m.seq>t.value AND m.sender_id LIKE 'human:%' "
             f"AND {T.unread_message_sql(me=':me')} ORDER BY m.seq LIMIT :per"
         )
+        delivered = f"m.sender_id NOT LIKE 'human:%' AND {T.unread_message_sql(me=':me', delivery='d')}"
+        if T._many_deliveries(self.c, self.v):
+            # Seek from each mark so a refill never walks this reader's entire delivery history.
+            prefix = ""
+            bot = (
+                "SELECT m.id, m.seq FROM messages m INDEXED BY messages_thread_seq "
+                "CROSS JOIN message_deliveries d ON d.message_id=m.id AND d.recipient=:me "
+                f"WHERE m.conversation_id=t.key AND m.seq>t.value AND {delivered} ORDER BY m.seq LIMIT :per"
+            )
+        else:
+            # A small delivery history is cheaper to read once than a long run of undelivered bot chatter.
+            prefix = (
+                "WITH bots AS MATERIALIZED (SELECT m.conversation_id, m.id, m.seq "
+                "FROM message_deliveries d INDEXED BY message_deliveries_recipient CROSS JOIN messages m ON m.id=d.message_id "
+                "WHERE d.recipient=:me AND m.conversation_id IN (SELECT key FROM json_each(:marks)) "
+                f"AND {delivered}) "
+            )
+            bot = "SELECT id, seq FROM bots WHERE conversation_id=t.key AND seq>t.value ORDER BY seq LIMIT :per"
         sql = (
-            "WITH bots AS MATERIALIZED (SELECT m.conversation_id, m.id, m.seq "
-            "FROM message_deliveries d INDEXED BY message_deliveries_recipient CROSS JOIN messages m ON m.id=d.message_id "
-            "WHERE d.recipient=:me AND m.conversation_id IN (SELECT key FROM json_each(:marks)) "
-            f"AND m.sender_id NOT LIKE 'human:%' AND {T.unread_message_sql(me=':me', delivery='d')}) "
-            f"SELECT t.key, (SELECT json_group_array(json_array(id,seq)) FROM ({human})), "
-            "(SELECT json_group_array(json_array(id,seq)) FROM (SELECT id, seq FROM bots "
-            "WHERE conversation_id=t.key AND seq>t.value ORDER BY seq LIMIT :per)) FROM json_each(:marks) t"
+            f"{prefix}SELECT t.key, (SELECT json_group_array(json_array(id,seq)) FROM ({human})), "
+            f"(SELECT json_group_array(json_array(id,seq)) FROM ({bot})) FROM json_each(:marks) t"
         )
         marks = {tid: mark for tid, (mark, _) in sparse.items()}
         for tid, people, bots in self.c.execute(sql, {"me": self.v.actor, "marks": json.dumps(marks), "per": self.per}):
