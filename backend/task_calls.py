@@ -954,9 +954,11 @@ def _cached(conn: "sqlite3.Connection", sql: str, key: str) -> list[tuple[Any, .
     return read_cache.value(conn, (sql, key), lambda: _keyed(conn, sql, [key])[key], shared=True)
 
 
-def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str | None = None) -> None:
+def prime_views(
+    conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str | None = None, *, slim: bool = False
+) -> dict[str, Row]:
     """Read what `task_view` reads of each of many tasks together, a few statements in all, for the views that follow
-    in this snapshot (Needs you reads one for each ask on it). Without a read snapshot it reads nothing: each view
+    in this snapshot. Only ask_entry can use slim rows directly. Without a read snapshot it reads nothing: each view
     then reads for itself. A write discards it all (read_cache)."""
     from . import read_cache
     from . import task_engine as E
@@ -966,8 +968,8 @@ def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str
     TR: Any = task_relations
     values = read_cache.cache(conn)
     if values is None:
-        return
-    rows = W.prime(conn, task_ids)
+        return {}
+    rows = W.prime(conn, task_ids, slim=slim)
     ids = sorted(rows)
     visits = sorted({str(row["visit"]["id"]) for row in rows.values() if row.get("visit")})
     for sql, keys in ((_FILED_ON_VISIT, visits), (_DECIDED, visits), (_FILED_BY, ids), (_FILED, ids)):
@@ -978,6 +980,7 @@ def prime_views(conn: "sqlite3.Connection", task_ids: Iterable[str], viewer: str
     TR.prime_ancestry(conn, ids)
     if viewer:
         _h().prime_task_delegated(conn, ids, viewer)
+    return rows
 
 
 def hidden_filed(conn: "sqlite3.Connection", row: Row, viewer: str | None, visible_sql: str | None = None) -> list[str]:
@@ -1205,14 +1208,16 @@ def _approval_of(row: Row, standing: Any, page: Row | None) -> Row | None:
     }
 
 
-def ask_entry(conn: "sqlite3.Connection", task_id: str, requirement_id: str, viewer: str) -> Row | None:
+def ask_entry(
+    conn: "sqlite3.Connection", task_id: str, requirement_id: str, viewer: str, *, row: Row | None = None
+) -> Row | None:
     """The `to_leave` entry of one requirement of a task, as `task_view(conn, task_id, viewer)` gives it, without the
     rest of the view (its waits, next stage and filed tasks): Needs you shows each ask with this alone. None
     when the view has no such entry."""
     from . import task_engine as E
     from . import task_requirements as R
 
-    row = E.task(conn, task_id)
+    row = row or E.task(conn, task_id)
     if not row:
         return None
     visit: Row = row.get("visit") or {}
