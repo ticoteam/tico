@@ -485,7 +485,7 @@ impl Runner {
     ///
     /// With `Bounds::ack_unlocked`, the store's slow steps stay off the next upload's path: the rows are read on the
     /// store's reader connection, and the lock is released as soon as the server answers, before the ack is written
-    /// (an fsync queued behind every turn's appends). A tool line or a turn's first text recorded meanwhile then
+    /// (a write queued behind every turn's appends). A tool line or a turn's first text recorded meanwhile then
     /// waits only for the upload in flight. The ack the lock holds keeps the next read from sending those rows again;
     /// if the process dies before the stored ack catches up, they are sent again and the server skips them.
     pub async fn flush(&self, aid: &str) -> Result<(), ApiError> {

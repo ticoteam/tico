@@ -424,13 +424,19 @@ impl State {
         })
     }
 
+    /// Records the hub's ack without waiting for the disk, so an upload's receipt does not hold up the turns' appends
+    /// behind an fsync. A runner that dies keeps it. A power cut may lose it, and then those events are sent again and
+    /// the hub skips them. The next synced commit writes out the whole log, this ack included, so nothing stored after
+    /// it can outlive it.
     pub fn ack(&self, aid: &str, seq: i64) -> Result<(), String> {
         self.with(|c| {
-            c.execute(
-                "UPDATE attempts SET ack=max(ack,?) WHERE id=?",
-                params![seq, aid],
-            )
-            .map(|_| ())
+            c.execute_batch("PRAGMA synchronous=NORMAL;")?;
+            let stored = c
+                .prepare_cached("UPDATE attempts SET ack=?1 WHERE id=?2 AND ack<?1")
+                .and_then(|mut update| update.execute(params![seq, aid]));
+            // Whatever the update did, every other write on this connection is synced.
+            c.execute_batch("PRAGMA synchronous=FULL;")?;
+            stored.map(|_| ())
         })?;
         self.outbox.acked(aid, seq);
         Ok(())
@@ -973,6 +979,39 @@ mod tests {
         assert!(rows[0].payload.contains("\"ops\""));
         state.phase("a1", "synced").unwrap();
         assert!(state.unfinished().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_ack_outlives_the_runner_and_leaves_every_other_write_synced() {
+        let dir = temp();
+        let state = State::open(&dir).unwrap();
+        let synced = |state: &State| {
+            state
+                .with(|c| c.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0)))
+                .unwrap()
+        };
+        state.record(&json!({"id": "a1"})).unwrap();
+        for n in 0..3 {
+            state.append("a1", "delta", &json!({"text": n})).unwrap();
+        }
+        assert_eq!(synced(&state), 2, "FULL");
+        state.ack("a1", 2).unwrap();
+        assert_eq!(synced(&state), 2, "FULL after an ack");
+        // The store refuses the next one: what it held stays, and so does the setting.
+        state
+            .with(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER refuse_ack BEFORE UPDATE OF ack ON attempts \
+                     BEGIN SELECT RAISE(ABORT, 'planted failure'); END;",
+                )
+            })
+            .unwrap();
+        assert!(state.ack("a1", 3).is_err());
+        assert_eq!(synced(&state), 2, "FULL after a refused ack");
+        drop(state);
+        let state = State::open(&dir).unwrap();
+        assert_eq!(state.pending("a1").unwrap()[0]["seq"], 3);
         std::fs::remove_dir_all(dir).ok();
     }
 
