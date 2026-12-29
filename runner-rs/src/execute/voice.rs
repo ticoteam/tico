@@ -6,6 +6,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{self, Instant};
 
 use crate::hosts::codex::CodexHost;
+use crate::pieces::Pieces;
 
 use super::{keep_session, text_of, unstopped, Drive, Fail, Runner, Segment};
 use super::{Duration, Ordering, VOICE_INTERRUPT_WAIT};
@@ -200,7 +201,11 @@ impl Runner {
         let mut warmed = start.resumed;
         let mut input_poll = None;
         let mut poll_began = time::Instant::now();
+        let mut pieces = Pieces::new(&self.state, d);
         loop {
+            if active.is_none() {
+                pieces.cut_off(); // an answer the person interrupted says no more
+            }
             tokio::select! {
                 ack = in_flight(&mut starting) => {
                     starting = None;
@@ -224,7 +229,7 @@ impl Runner {
                         if closing {
                             return Ok(End::Closed);
                         }
-                        self.voice_event(d, "error", ev).await?;
+                        self.voice_event(d, &mut pieces, "error", ev).await?;
                         // Only restart an established session. A fresh app server that cannot warm up should fail.
                         if warmed {
                             return Ok(End::Restart);
@@ -267,7 +272,7 @@ impl Runner {
                             let reply = if ev["status"] == "interrupted" { String::new() } else {
                                 voice_answer(&turn.spoken, &turn.answer)
                             };
-                            self.voice_event(d, "message", json!({
+                            self.voice_event(d, &mut pieces, "message", json!({
                                 "voice_turn": question, "text": reply, "final": true, "timing": turn.clock.json(),
                             })).await?;
                         } else if ev["status"] == "completed" {
@@ -284,11 +289,11 @@ impl Runner {
                             if let Some(text) = ev["text"].as_str().filter(|text| !text.is_empty()) {
                                 turn.clock.text();
                                 let piece = crate::hosts::add_piece(&mut turn.spoken, std::mem::take(&mut turn.next_message), text);
-                                self.voice_event(d, "delta", json!({"voice_turn": question, "text": piece})).await?;
+                                self.voice_event(d, &mut pieces, "delta", json!({"voice_turn": question, "text": piece})).await?;
                             }
                         } else if kind == "message" {
                             if !turn.next_message && needs_sentence_boundary(&turn.spoken) {
-                                self.voice_event(d, "delta", json!({"voice_turn": question, "text": " "})).await?;
+                                self.voice_event(d, &mut pieces, "delta", json!({"voice_turn": question, "text": " "})).await?;
                             }
                             turn.next_message = true;
                             turn.answer = text_of(&ev["text"]);
