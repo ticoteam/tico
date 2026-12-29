@@ -16,7 +16,7 @@ from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
 
 from .store import H, Problem
-from . import read_cache
+from . import read_cache, row_clock
 from .live_privacy import attempt_messages
 from .live_privacy import sources as meeting_sources
 
@@ -135,22 +135,44 @@ def _candidates(value, out):
     return out
 
 
-def _task_rows(c, ids):
-    """{id: the parties row of that task, or None when no task has that id}, each id read at most once per snapshot.
-    A task page checks every comment, event and run against the same few tasks; reading them per row was thousands
-    of queries on a long task. The rows live in read_cache, so any write in the snapshot discards them. A whole task
-    row this snapshot read already (H.prime_tasks, H.task_untagged) has these columns, so it answers with no query."""
+def _task_ids(c):
+    # A writer can read its own clock, but a miss there rebuilds both indexes on every lookup. Keep its
+    # bounded SQL reads, also for connections without a Store's shared cache.
+    if getattr(c, "row_cache", None) is not None and not row_clock._written(c):
+        return row_clock.refs(c)[0]
+    return None
+
+
+def _task_rows(c, ids, *, public_flags_only=False, prefetch=False):
+    """Parties by id, or None for an absent task. Only callers checking privacy alone can use a public
+    task's id and flag. Those partial rows never enter the cache used by callers that need real parties."""
+    from . import waiting_on
+    from .visibility.readable import _private_task_meta
+
     snapshot(c)
     values = read_cache.cache(c)
     known = values.setdefault(("task_privacy_rows",), {}) if values is not None else {}
-    missing = sorted({tid for tid in ids if tid not in known})
-    if values is not None:
+    missing = {tid for tid in ids if tid not in known}
+    if values is not None and missing:
         for tid in missing:
-            for key in (("one", H.TASK_SQL, (tid,)), ("one", H.TASK_ROW_SQL, (tid,))):
+            for sql in (H.TASK_SQL, H.TASK_ROW_SQL, waiting_on.SLIM_TASK_SQL):
+                key = ("one", sql, (tid,))
                 if key in values:
-                    known[tid] = values[key]  # None: no task has that id
+                    known[tid] = values[key]
                     break
-        missing = [tid for tid in missing if tid not in known]
+        missing = {tid for tid in missing if tid not in known}
+        if missing and (task_ids := _task_ids(c)) is not None:
+            known.update(dict.fromkeys(missing - task_ids))
+            missing.intersection_update(task_ids)
+            # A message batch prefetches complete parties in one bounded read. Reuse an existing
+            # map there, but avoid indexing every private task just for speculative reads.
+            if missing and (not prefetch or ("visibility_private_task_meta",) in values):
+                private = _private_task_meta(c)  # row_clock.parties indexed by id
+                known.update((tid, private[tid]) for tid in missing if tid in private)
+                if public_flags_only:
+                    return {tid: known[tid] if tid in known else {"id": tid, "private": 0} for tid in ids}
+                missing = {tid for tid in missing if tid not in known}
+    missing = sorted(missing)
     for start in range(0, len(missing), 500):
         chunk = missing[start : start + 500]
         found = {
@@ -168,7 +190,7 @@ def _task_rows(c, ids):
 
 def private_tasks(c, ids):
     """Those of `ids` that H.task_private holds private (a private task, or no task by that id), read together."""
-    return {tid for tid, row in _task_rows(c, ids).items() if H.task_private(c, row)}
+    return {tid for tid, row in _task_rows(c, ids, public_flags_only=True).items() if H.task_private(c, row)}
 
 
 def about(refs):
@@ -181,9 +203,12 @@ def about(refs):
 
 
 def references(c, value):
-    """Task ids anywhere in a structured reference or payload, including nested lists. Every string that could
-    name a task is gathered first and looked up in one query: one query per string was most of a busy server's SQL."""
+    """Task ids anywhere in a structured reference or payload, including nested lists. Intersect with
+    this snapshot's ids before noisy strings can become individual lookups or cached misses."""
     names = {name for name in _candidates(value, set()) if name}
+    snapshot(c)
+    if names and (task_ids := _task_ids(c)) is not None:
+        return names & task_ids
     return {tid for tid, row in _task_rows(c, names).items() if row is not None}
 
 
@@ -198,7 +223,11 @@ def prime_references(c, values, tasks=()):
     for value in values:
         _candidates(value, names)
     names -= {None, ""}
-    _task_rows(c, names)
+    snapshot(c)
+    if names and (task_ids := _task_ids(c)) is not None:
+        names.intersection_update(task_ids)
+    if names:
+        _task_rows(c, names, public_flags_only=not tasks, prefetch=bool(tasks))
     prime_page_references(c, values)  # and the pages they name (files.page_ref_denials)
 
 
@@ -635,9 +664,10 @@ def record_moved_input(c, from_attempt, to_attempt, message):
 
 def readable(c, actor, ids, who=None):
     principals = actor if isinstance(actor, tuple) else (actor,)
-    # Every permission is current in this snapshot. Tags and wide task bodies
-    # contribute nothing to the decision, and shared provenance needs one lookup.
-    rows = _task_rows(c, set(ids))
+    # A relationship run also checks the task's entity, even on public tasks. Every principal still
+    # goes through task_private_readable for run scope and the Rules Owner's page copies.
+    relationship = H.bot_actor(H.RELATIONSHIP_WORKER) in principals
+    rows = _task_rows(c, set(ids), public_flags_only=not relationship)
 
     if not rows:
         return True

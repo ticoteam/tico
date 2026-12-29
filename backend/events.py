@@ -1325,6 +1325,12 @@ def _stored_messages(c, rows, shared=None):
             message = dict(message)
             refs = H._json(message["refs"], {}) or {}
             read[message["id"]] = (message, refs)
+    # A hydrated change may predate this snapshot. Only this snapshot's SELECT can seed the raw
+    # message lookups. A later viewer in this round already has both lookups, including deletions.
+    if missing:
+        H._prime_message_lookups(c, missing, {mid: pair[0] for mid, pair in read.items()})
+    if found:
+        H.prime_messages(c, [mid for mid, _ in found])
     fresh = {(subject, seq): read.get(subject) for subject, seq in keys if (subject, seq) not in found}
     if shared is not None and fresh:
         shared.put(fresh)
@@ -1745,17 +1751,20 @@ def _readable_before_deletion(view, message):
 COMPACT_STEP = ("id", "attempt_id", "seq", "kind", "created_at")
 
 
-def _step_readable(view, event):
-    """Run step `event` (an attempt_events row) as `_step_output` takes it: its payload decoded once (None when it is not
-    a JSON object or list), or None when this reader may not read its content."""
-    # The intact stored text is decoded once: the page and task checks and the event sent read that value. The
-    # meeting check reads the row as stored, as every other reader of run output does (run_view, turns).
-    shared = view.snapshot.decoded if view.snapshot is not None else {}
+def _decoded_step(event, shared):
+    """Decode the intact stored payload once for priming, privacy checks and delivery."""
     key = str(event["id"])
     if key not in shared:
         value = H._json(event["payload"], None)
         shared[key] = dict(event) | {"payload": value} if isinstance(value, (dict, list)) else None
-    decoded = shared[key]  # the same for every reader: never changed
+    return shared[key]
+
+
+def _step_readable(view, event, decoded_steps=None):
+    """Return the decoded step for delivery only when this reader may read its content."""
+    if decoded_steps is None:
+        decoded_steps = view.snapshot.decoded if view.snapshot is not None else {}
+    decoded = _decoded_step(event, decoded_steps)
     if not view.privacy.content_readable(view.c, view.principal, event, decoded):
         return None
     return (decoded,)
@@ -1884,6 +1893,11 @@ def _runs(view, rows, compact=False):
             str(e["id"]): e
             for e in c.execute("SELECT * FROM attempt_events WHERE id IN (" + ",".join("?" * len(refs)) + ")", refs)
         }
+    decoded_steps = view.snapshot.decoded if view.snapshot is not None else {}
+    if outputs:
+        privacy.prime_references(
+            c, [_decoded_step(event, decoded_steps) for event in outputs.values() if event is not None]
+        )
     job_refs = [row["ref"] for row in picked if row["kind"] == "job" and row["ref"]]
     if not job_refs:
         jobs = {}
@@ -1915,7 +1929,7 @@ def _runs(view, rows, compact=False):
         entry = {"run_id": aid, "conversation_id": cid, "bot_id": bot}
         if row["kind"] == "output":
             event = outputs.get(str(row["ref"]))
-            shown = None if event is None else _step_readable(view, event)
+            shown = None if event is None else _step_readable(view, event, decoded_steps)
             if shown is None:
                 continue
             # a held thought on a compact stream is its plain signal: it carries nothing of the reply
@@ -2558,6 +2572,7 @@ _NEUTRAL_VALUES = frozenset(
         "roster_clock_val",
         "holds.cooling_off",
         "email_sends_active",
+        "visibility_private_task_meta",
         "visibility_meeting_task_index",
         "visibility_linked_private_meetings",
         "task_cover",
@@ -2593,7 +2608,11 @@ def _neutral(key):
     return (
         key[0] in _NEUTRAL_VALUES
         or key[0] == "one"
-        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements() or key[1] in _task_statements())
+        and (
+            key[1] in (H.CONVERSATION_SQL, H.MESSAGE_SQL, H.MESSAGE_SQL + " AND deleted_at IS NULL")
+            or key[1] in _status_statements()
+            or key[1] in _task_statements()
+        )
         or key[0] == read_cache.METADATA
         and str(key[1][0]).startswith(LAST_STOP)
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
