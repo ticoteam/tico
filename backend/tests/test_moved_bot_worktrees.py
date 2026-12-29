@@ -265,6 +265,100 @@ def test_a_removal_already_in_flight_when_the_bot_moves_still_hands_off_the_chec
         assert detail['recovery']['branch'] == link['branch']
 
 
+def reports_removed(api, tid, link):
+    """r1 says at the task link endpoint that it saved and removed its copy, as it does before its next heartbeat."""
+    return api.patch(
+        f'/api/v2/tasks/{tid}/links/{link["link_id"]}',
+        json={'state': 'removed', 'cleanup': True, 'setup_pending': False},
+        headers={**auth('runner-test'), 'Idempotency-Key': uuid.uuid4().hex},
+    )
+
+
+def test_a_removal_reported_at_the_task_link_first_hands_the_checkout_on_once(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        assert [a['action'] for a in beat(c) if a['link_id'] == link['link_id']] == ['remove']
+    assert reports_removed(api, tid, link).status_code == 200
+    with api.app_state.store.transaction() as c:
+        row, detail = link_row(c, link['link_id'])
+        assert (row['computer_id'], row['state'], detail['checkout_state']) == ('r2', 'pending', 'queued')
+        assert detail['recovery']['branch'] == link['branch']
+        assert detail['retired_worktree']['computer_id'] == 'r1'
+        # The heartbeat that follows says the same, and changes nothing.
+        beat(c, [{'link_id': link['link_id'], 'state': 'removed', 'branch': None}])
+        assert link_row(c, link['link_id']) == (row, detail)
+    # So does the same report again from r1, which no longer has a say in it.
+    assert reports_removed(api, tid, link).status_code == 403
+    with api.app_state.store.transaction() as c:
+        assert link_row(c, link['link_id']) == (row, detail)
+        asked = W.heartbeat(c, NEW, [], True)
+        assert [a['action'] for a in asked if a['link_id'] == link['link_id']] == ['prepare']
+        released = c.execute("SELECT count(*) FROM events WHERE action='worktree.released'").fetchone()[0]
+        assert released == 1
+
+
+@pytest.mark.parametrize('why', ['done', 'given', 'paused', 'deleted'])
+def test_a_removal_reported_at_the_task_link_sets_up_nothing_nobody_works_in(prepared, why):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        beat(c)
+        if why == 'done':
+            end(c, tid, 'done')
+        elif why == 'given':
+            give(c, tid, 'bot:cpo')
+        elif why == 'paused':
+            c.execute("DELETE FROM assignments WHERE bot='cmo'")
+        else:
+            _, detail = link_row(c, link['link_id'])
+            detail['delete_requested'] = True
+            c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
+    assert reports_removed(api, tid, link).status_code == 200
+    with api.app_state.store.transaction() as c:
+        row, _ = link_row(c, link['link_id'])
+        assert (row['computer_id'], row['state']) == ('r1', 'removed')
+
+
+@pytest.mark.parametrize('by', ['task link', 'heartbeat'])
+def test_a_bot_back_before_its_checkout_was_handed_on_gets_it_back(prepared, by):
+    """r1 was past its last look at the server when the bot came back: the copy it removed is made again there."""
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        beat(c)
+        c.execute("UPDATE assignments SET runner_id='r1' WHERE bot='cmo'")
+        if by == 'heartbeat':
+            beat(c, [{'link_id': link['link_id'], 'state': 'removed', 'branch': None}])
+    if by == 'task link':
+        assert reports_removed(api, tid, link).status_code == 200
+    with api.app_state.store.transaction() as c:
+        c.execute("UPDATE runner_states SET readiness=? WHERE runner_id='r1'", (json.dumps(READY),))
+        row, detail = link_row(c, link['link_id'])
+        assert (row['computer_id'], row['state'], detail['checkout_state']) == ('r1', 'pending', 'queued')
+        assert detail['recovery']['branch'] == link['branch']
+        assert [a['action'] for a in beat(c) if a['link_id'] == link['link_id']] == ['prepare']
+
+
+def test_a_bot_that_moves_on_before_its_checkout_is_set_up_has_it_follow(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    move_bot_to_r2(api)
+    with api.app_state.store.transaction() as c:
+        beat(c)
+        beat(c, [{'link_id': link['link_id'], 'state': 'removed', 'branch': None}])
+        _, before = link_row(c, link['link_id'])
+        c.execute("UPDATE assignments SET runner_id='r1' WHERE bot='cmo'")
+        W.heartbeat(c, NEW, [], True)  # r2 has nothing of it on disk yet
+        row, detail = link_row(c, link['link_id'])
+        assert (row['computer_id'], row['state'], detail['checkout_state']) == ('r1', 'pending', 'queued')
+        # What r1 published still has to be in whatever is set up.
+        assert detail['recovery']['published_heads'] == before['recovery']['published_heads'] != []
+
+
 @pytest.mark.parametrize('task', ['open', 'done'])
 def test_an_archived_bots_checkout_gets_fresh_tries_is_saved_and_removed_and_set_up_nowhere(prepared, task):
     """An archived bot has no assignment, so its checkout is not left behind for a computer it moved to; yet nobody
