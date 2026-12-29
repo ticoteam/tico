@@ -349,6 +349,7 @@ class Update(Contract):
     computer_id: str | None = None
     branch: str | None = Field(default=None, max_length=200)
     cleanup: bool = False
+    preserved_locally: bool = False
     recovery_branch_missing: bool = False
     setup_pending: bool | None = None
     checkout_state: (
@@ -784,7 +785,7 @@ def preparable(c, row, detail):
     return recovery or bool(detail.get('wait_id') and waits.preparing(c, row['id']))
 
 
-def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
+def heartbeat(c, who, reports, capable, default_org="", live_tasks=None, *, preserve_replaced=False):
     rows = {r['id']: r for r in inventory(c, who.runner_id)}
     saved = []  # checkouts this computer has just saved and removed
     for report in reports or []:
@@ -822,6 +823,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
             row['repo'] = grant['full_name'] if connection else report.repo
             c.execute('UPDATE task_links SET repo=? WHERE id=?', (row['repo'], row['id']))
         detail = json.loads(row['detail'] or '{}')
+        if detail.get('preserved_locally'):
+            continue
         before = (row['state'], row['branch'], dict(detail))
         # 0.2.x runners do not send checkout_state. Keep their established report semantics
         # for links that were already known to exist (including offline/unknown links), while
@@ -1052,6 +1055,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
     runner_version = None  # this computer's runner version, read once per pass when a checkout is left behind
     for row in rows.values():
         detail = json.loads(row['detail'] or '{}')
+        if detail.get('preserved_locally'):
+            continue
         stored = dict(detail)
         pr_links = task_prs.get(row['task_id'], [])
         prs = [pr['state'] for pr in pr_links]
@@ -1179,6 +1184,11 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         if action == 'remove':
             detail['cleanup_requested'] = True
             detail['release_reason'] = reason
+            if preserve_replaced and row['task_status'] in CLOSED and not detail.get('preservation_retry'):
+                # Retry removals that exhausted their attempts before this computer could keep a checkout locally.
+                detail['preservation_retry'] = True
+                for key in ('cleanup_attempts', 'cleanup_retry_at', 'cleanup_gave_up'):
+                    detail.pop(key, None)
             # A refused cleanup (a worktree holding files it keeps) is asked again with backoff, then left for a
             # person: retried on every heartbeat it never succeeds and only churns the task (CLEANUP_TRIES).
             if detail.get('error'):
@@ -1387,7 +1397,13 @@ def carry_over(c, link_id, computer):
         return False
     detail = json.loads(row['detail'] or '{}')
     to = home_computer(c, H.actor_id(row['owner_id'])) if H.is_bot(row['owner_id'] or '') else None
-    if detail.get('delete_requested') or not to or to == computer and not detail.get('left_behind'):
+    if (
+        detail.get('preserved_locally')
+        or detail.get('delete_requested')
+        or not to
+        or to == computer
+        and not detail.get('left_behind')
+    ):
         return False
     _recovery(row, detail)
     _reallocate(c, row, detail, to, row['owner_id'])
@@ -1474,7 +1490,8 @@ def provision(c, who, task, repo, path=None, branch=None, default_org='', brief=
                 (r for r in candidates if unicodedata.normalize('NFC', r['path'] or '').casefold() == canonical), None
             )
     if existing:
-        owner = json.loads(existing['detail'] or '{}').get('owner', task['owner_id'])
+        detail = json.loads(existing['detail'] or '{}')
+        owner = detail.get('owner', task['owner_id'])
         if (
             existing['task_id'] != task['id']
             or existing['path'] != path
@@ -1482,6 +1499,10 @@ def provision(c, who, task, repo, path=None, branch=None, default_org='', brief=
             and existing['state'] != 'removed'
         ):
             raise Problem('worktree_path', 'This worktree belongs to another task', 409)
+        if detail.get('preserved_locally'):
+            raise Problem(
+                'worktree_path', 'This path holds a preserved checkout from before the repository changed', 409
+            )
         if (
             existing['state'] != 'removed'
             and existing['computer_id'] != assigned['id']
@@ -1805,6 +1826,19 @@ def update(request: Request, tid: str, link_id: str, body: Update, deps: Injecte
             )
         if body.cleanup and who.role != 'runner':
             raise Problem('forbidden', 'Only the computer reports cleanup', 403)
+        if body.preserved_locally:
+            if not body.cleanup or body.state != 'removed' or H.task(c, task_id)['status'] not in CLOSED:
+                raise Problem('worktree_cleanup', 'Local preservation requires cleanup of a finished task', 409)
+            detail['preserved_locally'] = True
+            detail['release_reason'] = 'repository history changed; checkout kept on its computer'
+            for key in (
+                'restore_on_reopen',
+                'cleanup_requested',
+                'cleanup_attempts',
+                'cleanup_retry_at',
+                'cleanup_gave_up',
+            ):
+                detail.pop(key, None)
         if body.cleanup and body.state == 'removed':
             if link['state'] != 'removed':
                 released_event(c, dict(link), detail)
@@ -1848,6 +1882,7 @@ def update(request: Request, tid: str, link_id: str, body: Update, deps: Injecte
             exclude_none=True,
             exclude={
                 'cleanup',
+                'preserved_locally',
                 'recovery_branch_missing',
                 'setup_pending',
                 'checkout_state',

@@ -4654,6 +4654,82 @@ fn lead_origin_unchecked(workspace: &Path, bare: &Path, to: &str) {
 }
 
 #[tokio::test]
+async fn a_same_named_replacement_blocks_automatic_pushes_and_preserves_a_finished_checkout() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    sh(&tree, &["branch", "--set-upstream-to=origin/tico/feature"]);
+    let old_default = sh(&tree, &["rev-parse", "origin/main"]);
+    let head = commit(&tree, "old-work.txt");
+
+    let replacement = tmp.0.join("replacement");
+    sh(
+        &tmp.0,
+        &["init", "-qb", "main", replacement.to_str().unwrap()],
+    );
+    let new_default = commit(&replacement, "public.txt");
+    std::fs::rename(&bare, tmp.0.join("original.git")).unwrap();
+    sh(
+        &tmp.0,
+        &["init", "--bare", "-qb", "main", bare.to_str().unwrap()],
+    );
+    sh(
+        &replacement,
+        &["push", "-q", bare.to_str().unwrap(), "main"],
+    );
+
+    let refused = worktrees::back_up(&workspace, &row, &head, &env, false, "")
+        .await
+        .unwrap_err();
+    assert!(refused.text().contains("unrelated history"));
+    let (ahead, refused) = execute::push_repo(&tree, &env).await;
+    assert_eq!(ahead, 1);
+    assert!(refused.contains("unrelated history"));
+    assert_eq!(sh(&tree, &["rev-parse", "origin/main"]), old_default);
+
+    let mut action = row.as_object().unwrap().clone();
+    action.insert("task_status".into(), json!("open"));
+    action.insert(
+        "detail_json".into(),
+        json!(json!({"left_behind": "new-computer"}).to_string()),
+    );
+    std::fs::write(tree.join("unsaved.txt"), "keep this locally").unwrap();
+    let refused = worktrees::act(&workspace, &mut action, "remove", &env, &[], || async {
+        true
+    })
+    .await
+    .unwrap_err();
+    assert!(refused.text().contains("unrelated history"));
+
+    action.insert("task_status".into(), json!("closed"));
+    action.insert("_cleanup_read_only".into(), json!(true));
+    for _ in 0..2 {
+        let state = worktrees::act(&workspace, &mut action, "remove", &env, &[], || async {
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(state, "removed");
+        assert_eq!(action["preserved_locally"], true);
+    }
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("unsaved.txt")).unwrap(),
+        "keep this locally"
+    );
+    assert!(
+        sh(&tree, &["worktree", "list", "--porcelain"]).contains("locked Tico kept this checkout")
+    );
+    assert_eq!(
+        sh(
+            &bare,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        ),
+        format!("refs/heads/main {new_default}")
+    );
+}
+
+#[tokio::test]
 async fn a_copy_goes_only_to_the_checkouts_own_repository() {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);

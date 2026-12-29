@@ -21,6 +21,7 @@ const DENIES_WARNING: &str = "Claude Code settings deny: ";
 pub const OPTIONAL: &[&str] = &[
     "engine",
     "worktree_recovery",
+    "worktree_preserve_replaced",
     "worktree_waits",
     "worktrees",
     "harnesses",

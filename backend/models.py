@@ -757,6 +757,7 @@ class StructuredReadiness(Contract):
     # Prepares a worktree reserved for a waiting task while its bot is idle (backend/worktree_waits.py).
     worktree_waits: bool | None = None
     worktree_recovery: bool | None = None
+    worktree_preserve_replaced: bool | None = None
     schema_version: Literal[1] = 1
     disk: DiskReadiness | None = None
     # Sent once the computer has cleaned up a low disk by itself; an older server's 422 drops it for ten minutes.
