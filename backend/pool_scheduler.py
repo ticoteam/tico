@@ -14,6 +14,8 @@ GUIDED_KEY = "pool-keeper-moved:"  # + bot or computer key: when the Pool keeper
 GUIDED_REST = 6 * 3600  # the keeper's move stands this long, so nothing sends the bot back and forth
 GUIDING_KEY = "pool-keeper-guiding:"  # + Pool: when the keeper last had a decision model for this Pool's guidance
 GUIDING_FOR = 3600
+NOT_READY_KEY = "pool-not-ready-moved:"  # + bot: when it last left a computer that could not start its turns. It rests
+# GUIDED_REST before it leaves another for that, so one that can start nowhere does not go round the Pool.
 
 
 def fleet(c, pid, at):
@@ -129,10 +131,14 @@ def active(c, m):
     ]
 
 
-def ranked(c, bot, members, at):
+def runs_on(c, bot):
+    """What the bot runs on, which may be the company's default or its original's that its own settings do not name."""
     declared = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
-    # What it runs on may be the company's default or its original's, which its own settings do not name.
-    config = providers.fill(providers.load(c), shared_bots.follow(c, bot, declared))
+    return providers.fill(providers.load(c), shared_bots.follow(c, bot, declared))
+
+
+def ranked(c, bot, members, at):
+    config = runs_on(c, bot)
     eligible = [
         m
         for m in members
@@ -241,11 +247,19 @@ def homes_for(c, bot, targets, at):
     return ranked(c, bot, targets if pooled else [t for t in targets if t["tier"]], at)
 
 
+def leaves_nothing(check, reason):
+    """Whether GitHub has what the bot's checkout here holds. One this computer could not check out has nothing to
+    publish, so it may leave a computer that cannot start it; `execution.stranded` still refuses unpublished work."""
+    if reason == "not_ready" and check.get("repository_present") is False:
+        return check.get("published") is not False
+    return check.get("published") is True
+
+
 def movable(c, m, reason, at):
     from .lifecycle import claim_message_sql
     from .execution_claims import queued_jobs_sql, source_idle
 
-    evacuate = reason in ("offline", "disk_hold")
+    evacuate = reason in ("offline", "disk_hold", "not_ready")
     # A computer being emptied that is not running takes none of its queue: that work goes with its bot.
     any_queue = reason == "drain" and not m["online"]
     discretionary = reason in ("reclaim", "gentle")
@@ -264,8 +278,8 @@ def movable(c, m, reason, at):
     found = {
         r["bot"]: r
         for r in rows
-        if bot_readiness(m["doc"], r["bot"]).get("published") is True
-        and (reason != "disk_hold" or source_idle(c, m["id"], r["bot"]))
+        if leaves_nothing(bot_readiness(m["doc"], r["bot"]), reason)
+        and (reason not in ("disk_hold", "not_ready") or source_idle(c, m["id"], r["bot"]))
         and (not discretionary or not bases.settled(c, r["bot"], at) and not bases.warm(c, r["bot"], at))
         and (reason not in ("reclaim", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
         and (reason != "gentle" or elapsed(c, GUIDED_KEY + r["bot"], at, bases.SETTLED_FOR))
@@ -320,6 +334,64 @@ def transfer(c, execution, source, targets, reason, at, only=None):
             H.event(c, H.TICO_ACTOR, "cloud_machine.base_moved", bot, detail)
             if reason == "reclaim":
                 CM.put_meta(c, RECLAIM_KEY + target["id"], str(at))
+            return True
+    return False
+
+
+def may_start(c, settings, target, bot, job):
+    """False when `target` is known not to run what this queued job runs on (the bot's model, its task's or a check's):
+    a tool it lacks, or one signed out there. `ranked` asks only whether the bot's own tool is installed."""
+    from . import queue_refusals, readiness
+
+    config = providers.fill(providers.load(c), queue_refusals._turn(c, settings, target, bot, runs_on(c, bot), job)[0])
+    found = readiness.can_run(
+        c,
+        bot,
+        config.get("runtime"),
+        runner=target["id"],
+        harness=compute_pool.resolve_harness(config),
+        model=config.get("model") or "",
+    )
+    return found["can_run"] is not False
+
+
+def rescue(c, execution, m, others, at):
+    """Move one bot whose queued work this online computer has refused as `not_ready` for OFFLINE_EVICT_DELAY without a
+    break to another that is up, has room and can run that work. Never wakes or rents a machine. The claim is asked
+    again first, so a sign-in that was just repaired keeps the bot where it is."""
+    from . import queue_refusals
+
+    # A refusal's `since` follows the job from one computer to the next, so the time here counts from the placement.
+    placed = dict(c.execute("SELECT bot,updated_at FROM assignments WHERE runner_id=?", (m["id"],)).fetchall())
+
+    def lasting(bot, seen):
+        if seen.get("reason") != "not_ready" or seen.get("runner_id") != m["id"]:
+            return False
+        since, here, observed = (CM.epoch(v) for v in (seen.get("since"), placed[bot], seen.get("observed_at")))
+        return (
+            None not in (since, here, observed)
+            and at - max(since, here) >= OFFLINE_EVICT_DELAY
+            and at - observed <= queue_refusals.MAX_GAP_SECONDS
+            and elapsed(c, NOT_READY_KEY + bot, at, GUIDED_REST)
+        )
+
+    refused = {bot: seen for bot, seen in queue_refusals.states(c, placed).items() if lasting(bot, seen)}
+    if not refused:
+        return False
+    warm = [t for t in others if t["online"] and CM.roomy(t["disk"]) and has_capacity(c, t)]
+    if not warm:
+        return False
+    settings = execution.store.settings
+    for row in movable(c, m, "not_ready", at):
+        bot = row["bot"]
+        if bot not in refused:
+            continue
+        now = queue_refusals.current(c, settings, bot)
+        if (now.get("job"), now.get("reason")) != (refused[bot]["job"], "not_ready"):
+            continue
+        able = [t for t in warm if may_start(c, settings, t, bot, now["job"])]
+        if able and transfer(c, execution, m, able, "not_ready", at, bot):
+            CM.put_meta(c, NOT_READY_KEY + bot, str(at))
             return True
     return False
 
@@ -581,6 +653,8 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 if rescued or (roomy and transfer(c, execution, m, roomy, "low_disk", at)):
                     changed = True
                     CM.put_meta(c, bases.MOVED_KEY + key, str(at))
+            elif m["online"] and rescue(c, execution, m, others, at):
+                changed = True
             elif not steady(m, at) and not guided:
                 # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
                 byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
