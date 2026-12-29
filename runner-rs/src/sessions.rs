@@ -1329,9 +1329,6 @@ async fn remove_at_cap(
         // The snapshot is a stash, which would leave their edits behind.
         return Ok(Some("hidden_edits"));
     }
-    if hides_files(path, env).await? {
-        return Ok(false); // The snapshot is a stash, which would leave their edits behind.
-    }
     save_session_wip(path, &admin, task, env).await?;
     if let Err(e) = park_session(main, path) {
         restore_evicted(path, task, env).await?;
