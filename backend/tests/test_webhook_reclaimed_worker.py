@@ -3,6 +3,8 @@ claimed it) cannot settle, release or post the send the newer claim owns (state-
 backend/webhook_delivery.py claim/deliver/record over backend/outbox.py: each claim stamps a fresh token, recovery
 clears it, and release and settlement require it. The automation half is test_automation_reclaimed_worker.py."""
 
+import threading
+
 import pytest
 
 from backend import webhook_delivery as D
@@ -72,10 +74,13 @@ def test_an_idle_or_not_due_queue_takes_no_write_lock(api, monkeypatch):
     # Four workers poll every 5 s: claim, recovery and a rehearsal's withhold read first, and take the writer only when
     # a send may move. A due send is still claimed, and a stale claim still recovered.
     store = api.app.state.store
-    real, writes = store.transaction, []
+    real, me, writes = store.transaction, threading.get_ident(), []
 
+    # Only this thread's writes count: the server's own loops write meanwhile (inbound mail's retention pass runs as the
+    # server starts, then every 15 s).
     def counting(*args, **kwargs):
-        writes.append(1)
+        if threading.get_ident() == me:
+            writes.append(1)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(store, "transaction", counting)
