@@ -46,6 +46,7 @@
 .setup-card>.btn-quiet{justify-self:start;margin-left:calc(var(--s-3) * -1)}
 .setup-key{display:grid;gap:var(--s-2)}
 .setup-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}
+.setup-acts>.verb{margin-right:auto}
 .setup-wait{padding:var(--s-2) 0 0 calc(22px + 10px)}
 .setup-pickrow{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
 .setup-pickrow>.setup-sub{flex:0 0 100%}

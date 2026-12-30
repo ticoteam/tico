@@ -386,15 +386,15 @@ function OpenRouterCard({ onSkip }: { onSkip: () => void }) {
   return (
     <form className="setup-card kcard" onSubmit={(e) => void submit(e)}>
       <Field label="OpenRouter key" labelHidden placeholder="OpenRouter key" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
-      <a className="verb" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">
-        Get a key
-      </a>
       {error && (
         <span className="f-err" role="alert">
           {error}
         </span>
       )}
       <div className="setup-acts">
+        <a className="verb" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">
+          Get a key
+        </a>
         <Button onClick={onSkip} disabled={paste.pending}>
           Skip
         </Button>
