@@ -49,6 +49,34 @@ class _Response(io.BytesIO):
         self.close()
 
 
+class _Files:
+    """Answers each open() with the next (bytes, headers)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def open(self, req, timeout=None):
+        data, headers = self.answers.pop(0)
+        response = _Response(None)
+        response.truncate(0)
+        response.seek(0)
+        response.write(data)
+        response.seek(0)
+        response.headers = headers
+        return response
+
+
+class Files(unittest.TestCase):
+    def test_a_file_answer_gives_its_bytes_and_a_stray_page_stays_an_error(self):
+        client = Client("https://runner.example", "tok", retries=0)
+        proof = (b"%PDF-1", {"Content-Type": "application/pdf", "Content-Disposition": "inline"})
+        client.opener = _Files(proof, (b"<html>", {"Content-Type": "text/html"}))
+        read = client.get("files/b1")
+        assert read == {"content_type": "application/pdf", "bytes": 6, "truncated": False, "base64": "JVBERi0x"}
+        with pytest.raises(APIError):
+            client.get("files/b1")
+
+
 class Retries(unittest.TestCase):
     def client(self, script, retries=2):
         client = Client("https://runner.example", "tok", retries=retries)

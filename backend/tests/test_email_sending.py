@@ -292,18 +292,17 @@ def test_over_mcp_an_email_is_read_whole_then_approved_and_never_unread_or_by_an
             (H.now(), agent["id"]),
         )
 
-    # Unread, it is refused with the command that shows it; the refusal does not count as a showing.
-    for _ in range(2):
-        refused, answer = _tool(inbox, token, "tico_task_approve", id=task)
-        assert refused and answer["error"] == "email_not_shown", answer
-        assert f"tico task review {task} --requirement {rid}" in answer["detail"]
+    refused, answer = _tool(inbox, token, "tico_task_approve", id=task)
+    assert refused and answer["error"] == "not_shown", answer
+    assert f"tico task review {task} --requirement {rid}" in answer["detail"]
 
     # An agent's own sign-in may read it: that neither approves it nor counts as the person's reading.
     refused, seen = _tool(inbox, agent["token"], "tico_task_review", id=task)
     assert not refused, seen
     refused, answer = _tool(inbox, agent["token"], "tico_task_approve", id=task, shown=seen["shown_hash"])
     assert refused and answer["error"] == "ok_not_yours", answer
-    assert _tool(inbox, token, "tico_task_approve", id=task)[1]["error"] == "email_not_shown"
+    unread = _tool(inbox, token, "tico_task_approve", id=task, shown=seen["shown_hash"])
+    assert unread[0] and unread[1]["error"] == "email_not_shown", unread
 
     refused, seen = _tool(inbox, token, "tico_task_review", id=task)
     assert not refused, seen
@@ -319,7 +318,7 @@ def test_over_mcp_an_email_is_read_whole_then_approved_and_never_unread_or_by_an
     assert not refused, done
     with store.read() as c:
         given = c.execute("SELECT actor, detail FROM events WHERE action='ok.given' AND target=?", (rid,)).fetchall()
-    assert [(g["actor"], json.loads(g["detail"])["personal_token"]) for g in given] == [("human:ana", True)]
+    assert [(g["actor"], json.loads(g["detail"])["by_token"]) for g in given] == [("human:ana", True)]
     assert len(dispatch(inbox) + dispatch(inbox)) == 1
 
 

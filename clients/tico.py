@@ -4,6 +4,7 @@ Its connections stay open between requests (clients/keepalive.py). The network s
 loads with the first Client, not with this module, so a CLI line that only parses or prints help never loads it.
 """
 
+import base64
 import contextlib
 import os
 import json
@@ -81,6 +82,23 @@ ONCE_POSTS = {"/api/v2/browser/commands"}
 # A finished video's MP4, fetched through the server from the Gateway: the caller waits for the whole file.
 VIDEO_CONTENT = re.compile(r"/api/v2/gateway/videos/gv_[0-9a-f]{24}/content")
 VIDEO_CONTENT_WAIT = 150
+
+
+def file_answer(response, limit):
+    """A route that answers with a file (an email's attachment, a letter's proof), as the server's MCP door gives it
+    (backend/mcp.py response_content); None for JSON, and for a page no Tico route sent."""
+    headers = getattr(response, "headers", None)
+    kind = str(headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() if headers else ""
+    if not headers or not headers.get("Content-Disposition") or kind == "application/json":
+        return None
+    data = response.read(limit + 1)
+    if len(data) > limit:
+        raise APIError("file_integrity", "This file is too large to read here; open it in Tico")
+    if kind.startswith("text/"):
+        body = {"text": data.decode("utf-8", errors="replace")}
+    else:
+        body = {"base64": base64.b64encode(data).decode("ascii")}
+    return {"content_type": kind or "application/octet-stream", "bytes": len(data), "truncated": False, **body}
 
 
 class APIError(Exception):
@@ -279,6 +297,8 @@ class Client:
                                 "file_integrity", "Tico file response failed its size, type, or integrity check"
                             )
                         return data
+                    if file := file_answer(response, limit):
+                        return file
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 with exc:

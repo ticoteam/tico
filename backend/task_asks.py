@@ -1031,8 +1031,9 @@ def give_ok(
         (H.now(), person, answered.get("answer_id"), requirement_id),
     )
     given: dict[str, object] = {"subject": row["subject"], "task": task_id}
-    if H.BY_TOKEN.get():
-        given["personal_token"] = True  # the audit tells an OK given over the API from a click in Tico
+    who = ctx.who if ctx else None
+    if getattr(who, "via_token", False) or getattr(who, "local_bearer", False):
+        given["by_token"] = True  # the audit tells an OK given over the API from a click in Tico
     H.event(conn, person, "ok.given", requirement_id, given)
     if step:
         step(conn, grant(conn, requirement_id), ctx)

@@ -418,15 +418,12 @@ def _answer(api, args, value, note):
     if args.get("shown"):
         body["shown_hash"] = args["shown"]
     rid = str(entry["requirement_id"])
-    path = f"tasks/{task.get('id') or args['id']}/asks/{quote(rid, safe='')}/answer"
-    try:
-        done = api.post(path, body, key=_key(args))
-    except Exception as exc:  # the api's own error type, whichever transport
-        if getattr(exc, "code", None) != "email_not_shown":
-            raise
+    if value == "ok" and entry.get("bound") and not args.get("shown"):
         # Never read here on their behalf: that would record a preview nobody looked at.
-        detail = f"{exc}: tico task review {args['id']} --requirement {rid}"
-        raise APIError("email_not_shown", detail, getattr(exc, "status", 0)) from None
+        command = f"tico task review {args['id']} --requirement {rid}"
+        raise APIError("not_shown", f"Read what this OK is for first: {command}", 409)
+    path = f"tasks/{task.get('id') or args['id']}/asks/{quote(rid, safe='')}/answer"
+    done = api.post(path, body, key=_key(args))
     shown = {"requirement_id": entry["requirement_id"], "line": entry.get("line"), "page": page.get("ref")}
     return {**(done if isinstance(done, dict) else {"result": done}), "answered": shown, "value": value}
 
@@ -451,9 +448,9 @@ def _whole_email(api, sid):
 @tool(
     "tico_task_review",
     "Read in full what an OK on a task is for, before you give it: an email with everyone it goes to, its subject, "
-    "whole text and files; a letter with its proof; a post, payment or change exactly as it was asked. Gives nothing. "
-    "Show the person all of it; on their clear yes to it, pass `shown_hash` as `shown` to tico_task_approve, which "
-    "refuses if it changed since. A file's `read` path opens with tico_api. "
+    "whole text and files; a letter; a file; a post, payment or change exactly as it was asked. Gives nothing. A "
+    "`read` path is a part to open too, with tico_api GET: a letter's words are only in its proof. Show the person all "
+    "of it; on their clear yes to it, pass `shown_hash` as `shown` to tico_task_approve, which refuses if it changed. "
     "Example: tico task review 3508775e",
     {name: ANSWER_FIELDS[name] for name in ("id", "requirement")},
     required=("id",),
@@ -467,22 +464,28 @@ def task_review(api, args):
         "line": entry.get("line"),
         "asked_by": entry.get("asked_by"),
         "shows": entry.get("shows") or [],
+        **{name: entry[name] for name in ("page", "approval") if entry.get(name)},
     }
     approve = f"tico task approve {args['id']} --requirement {rid}"
+    if not entry.get("bound"):
+        # A stage's own OK, or a page's: about the task as it stands now, so the OK carries the version read here.
+        about = f"the task and what it `shows`: tico task show {args['id']}"
+        return {**out, "about": about, "approve": f"{approve} --version {task.get('version')}"}
     try:
         ok = api.get("oks/" + quote(rid, safe=""))
     except Exception as exc:  # the api's own error type, whichever transport
         if getattr(exc, "status", None) != 404:
             raise
-        # A stage's own OK, or a page's: about the task as it stands, with nothing frozen to show.
-        return {**out, "about": f"the task and what it `shows`: tico task show {args['id']}", "approve": approve}
+        return {**out, "cannot": "What this OK is for is not yours to read, so it cannot be OK'd here"}
     kind, _, subject_id = str(ok["subject"]).partition(":")
     preview, shown = ok["content"], ok["shown_hash"]
     if kind == "email_send":
         preview, shown = _whole_email(api, subject_id)
     elif kind == "letter":
         proof = str(api.get("letters/" + quote(subject_id, safe="")).get("proof") or "").removeprefix("/api/v2/")
-        preview, shown = {**preview, "proof": proof or None}, shown if proof else None
+        preview, shown = {**preview, "read": proof or None}, shown if proof else None
+    elif kind == "file":
+        preview = {**preview, "read": f"files/{quote(str(preview['file']), safe='')}/versions/{preview['version']}"}
     out.update(kind=kind, standing=ok["standing"], preview=preview, shown_hash=shown)
     if not shown:
         return {**out, "cannot": "All of it cannot be shown any more, so it cannot be OK'd: ask for it again"}

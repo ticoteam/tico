@@ -711,7 +711,8 @@ when the legal and money check is enabled. The second reviewer follows its own s
 approval if enabled and it cannot give a verdict.
 Who can OK is configurable: bot managers (the default), inbox admins, or named people. An OK is bound to the content,
 subject, recipients and files. The ask shows an authorized frozen body preview and links to the exact attachment bytes
-before the OK is enabled, and the OK must be the person's own click. Changing content requires another send and OK.
+before the OK is enabled, and the OK must be the person's own: a click, or `tico task review` and `tico task approve` with their personal
+token. Changing content requires another send and OK.
 
 Allowed emails wait in SQLite for the effective undo window (two minutes by default). The server rechecks access,
 policy, who can OK, aggregate daily caps and pacing before dispatch. Retained daily limits count the union of verified Sent history and queue attempts, de-duplicating their provider message ids. Cancel works until dispatch; delivered

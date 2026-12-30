@@ -27,7 +27,7 @@ Or over the API, CLI or MCP:
 | `POST /api/v2/outbound-actions` | queue one as a bot (`tico outbound send`, `tico_outbound_send`) or queue Social posts and replies in person |
 | `GET /api/v2/outbound-actions` | yours, or all for the owner or an admin (`tico outbound list`) |
 | `GET /api/v2/outbound-actions/{id}` | one, with its payload and the `shown_hash` its OK sends back |
-| `POST /api/v2/outbound-actions/{id}/approve` | the person asked OKs it, by their own click in Tico |
+| `POST /api/v2/outbound-actions/{id}/approve` | the person asked OKs it, in Tico or with their personal token (`tico task review`, then `tico task approve`) |
 | `POST /api/v2/outbound-actions/{id}/cancel` | cancel one that has not gone (waiting, queued or blocked) |
 | `POST /api/v2/outbound-actions/{id}/confirm-sent` | a person, as themselves, confirms an unknown one went (`tico outbound confirm-sent`) |
 | `GET`/`PUT /api/v2/outbound-actions/policy` | the company's policy (`tico outbound policy`, `policy-set`) |

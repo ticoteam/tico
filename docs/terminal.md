@@ -77,7 +77,8 @@ tico inbox show                   # your Inbox: your tasks, threads and mail in 
 
    An OK of one exact thing (an email, a letter, a payment) is read first: `tico task review <id>` prints all of it and
    the `tico task approve <id> --requirement <id> --shown <hash>` line that OKs exactly that. It is refused if the
-   thing changed since. An email's OK counts only from someone Tico showed the whole email.
+   thing changed since. Open each `read` path it lists with `tico api GET <path>`: a letter's words are only in its
+   proof.
 
    An OK is answered with `tico task answer <id> <requirement> ok|no --version <version>`. A bot's question is answered by a Reply to its comment (`tico task comment <id> "..." --reply-to <comment id>`).
 

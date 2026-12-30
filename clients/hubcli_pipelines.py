@@ -58,7 +58,8 @@ def add(task):
         "review",
         "task review",
         "read in full what waits for your OK on a task, before you give it",
-        "The person it waits on. It gives nothing: the last line is the command that approves exactly what it showed.",
+        "The person it waits on. It gives nothing: `approve` is the command that OKs exactly what it showed. Open each "
+        "`read` path too: tico api GET <path>.",
         "tico task review 3508775e",
     )
     s.add_argument("id")
@@ -77,7 +78,7 @@ def add(task):
             "task " + verb,
             help_,
             "The person it waits on, in Tico or with their personal token (unless the company turned Personal API "
-            "approvals off). Read an email, a letter or a payment first: tico task review.",
+            "approvals off). An OK of one exact thing (an email, a letter, a payment) needs --shown: tico task review.",
             example,
         )
         s.add_argument("id")

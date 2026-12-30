@@ -331,17 +331,26 @@ def test_review_shows_a_letters_proof_and_approves_nothing_it_could_not_show_who
         return {"subject": kind + ":s1", "content": content, "shown_hash": "h1", "standing": "waiting"}
 
     def review(**reads):
-        api = Api(reads={path.replace("__", "/"): answer for path, answer in reads.items()})
+        task = {"id": "T1", "version": 7, "to_leave": [{**ask(), "kind": "ok", "bound": True}]}
+        api = Api(task, reads={path.replace("__", "/"): answer for path, answer in reads.items()})
         out = P.task_review(api, {"id": "T1"})
         assert not api.writes()
         return out
 
     letter = bound("letter", {"total_micros": 1200000})
     shown = review(oks__r1=letter, letters__s1={"proof": "/api/v2/files/b1"})
-    assert shown["preview"] == {"total_micros": 1200000, "proof": "files/b1"}
+    assert shown["preview"] == {"total_micros": 1200000, "read": "files/b1"}
     assert shown["approve"] == "tico task approve T1 --requirement r1 --shown h1"
     post = review(oks__r1=bound("outbound", {"payload": {"text": "Hello"}}))
     assert post["preview"] == {"payload": {"text": "Hello"}} and post["shown_hash"] == "h1"
+    file = review(oks__r1=bound("file", {"file": "f1", "version": 3}))
+    assert file["preview"]["read"] == "files/f1/versions/3"
+    # An OK they may give and may not read (no preview): no command that would OK it blind, and approve refuses too.
+    hidden = review()
+    assert hidden["cannot"] and "approve" not in hidden and "shown_hash" not in hidden
+    # A page's OK is for the version read here, not whatever is attached when the command runs.
+    page = P.task_review(Api(), {"id": "T1"})
+    assert page["page"]["version"] == 4 and page["approve"] == "tico task approve T1 --requirement r1 --version 7"
     # An email whose frozen copy is gone, or a letter with no proof: no hash and no command to approve it with.
     gone = {"send": {}, "body": "", "preview_complete": False, "shown_hash": "h1"}
     for part in (
@@ -349,6 +358,11 @@ def test_review_shows_a_letters_proof_and_approves_nothing_it_could_not_show_who
         review(oks__r1=bound("email_send", {}), email__sends__s1=gone),
     ):
         assert part["shown_hash"] is None and "approve" not in part and part["cannot"]
+    task = {"id": "T1", "version": 7, "to_leave": [{**ask(), "kind": "ok", "bound": True}]}
+    api = Api(task)
+    with pytest.raises(APIError, match="tico task review T1 --requirement r1"):
+        P.task_approve(api, {"id": "T1"})
+    assert not api.writes()
 
 
 def test_send_back_is_a_no_with_the_note_and_needs_one(cli, capsys):
