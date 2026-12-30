@@ -1047,21 +1047,48 @@ pub fn mark(root: &Path, run: &str, granted: &BTreeSet<String>) -> String {
             let _ = std::fs::remove_file(&old.file);
         }
     }
-    if let Some((git, name)) = marks_at(root) {
-        let said = serde_json::json!({"run": run, "since": since, "granted": granted});
-        let file = git.join(format!("{name}{}", uuid::Uuid::new_v4().simple()));
-        let written = std::fs::File::create_new(file).and_then(|mut file| {
-            file.write_all(said.to_string().as_bytes())?;
-            file.sync_all()?;
-            std::fs::File::open(&git)?.sync_all()
-        });
-        if let Err(e) = written {
+    if let Some(at) = marks_at(root) {
+        if let Err(e) = leave_mark(at, run, &since, granted) {
             crate::util::log(&format!(
                 "Tico runner: could not mark a turn's commits as unchecked ({e})"
             ));
         }
     }
     since
+}
+
+fn leave_mark(
+    (git, name): (PathBuf, String),
+    run: &str,
+    since: &str,
+    granted: &BTreeSet<String>,
+) -> io::Result<()> {
+    let said = serde_json::json!({"run": run, "since": since, "granted": granted});
+    let file = git.join(format!("{name}{}", uuid::Uuid::new_v4().simple()));
+    let mut file = std::fs::File::create_new(file)?;
+    file.write_all(said.to_string().as_bytes())?;
+    file.sync_all()?;
+    std::fs::File::open(&git)?.sync_all()
+}
+
+/// `mark` for a checkout that turn `run` made or attached after it started: every commit there that no remote has may
+/// be the turn's. An empty `run` is a turn nobody could name: the next turn given the checkout looks through it.
+pub fn mark_late(root: &Path, run: &str, granted: &BTreeSet<String>) -> io::Result<()> {
+    if marks(root).iter().any(|mark| mark.run == run) {
+        return Ok(());
+    }
+    leave_mark(
+        marks_at(root).ok_or(io::ErrorKind::NotFound)?,
+        run,
+        "",
+        granted,
+    )
+}
+
+/// Whether a turn that was cut off may have left a secret in the files at `root`, which nobody has read since.
+pub(crate) fn left_unread(root: &Path) -> bool {
+    let secrets = |mark: &Mark| mark.run.is_empty() || !mark.granted.is_empty();
+    marks(root).iter().any(|m| m.cut_off() && secrets(m))
 }
 
 /// Turn `run` looked through the unpushed commits at `root` (`Redactor::look`): drop its mark, and those of turns that

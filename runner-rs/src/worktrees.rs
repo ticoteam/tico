@@ -3191,6 +3191,12 @@ where
                 return Err(WtErr::msg(format!("kept: {why}")));
             }
         }
+        // Files are read below by what this process still knows, which is nothing of a turn that was cut off.
+        if dirty && crate::redact::left_unread(&path) {
+            return Err(WtErr::msg(
+                "kept: what a turn left in it is not checked for secrets yet",
+            ));
+        }
         // Left on a computer its bot no longer runs on, for a task still open: its commits belong on the task
         // branch, where the bot's new computer picks them up; only what is left (files never committed, or commits
         // the branch refuses) goes to the wip/ copy (task #6829).

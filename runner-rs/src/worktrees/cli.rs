@@ -299,6 +299,24 @@ fn refresh_mirror(repo: &mut Map<String, Value>, turn: &Env) {
     }
 }
 
+/// Mark the checkout at `path` before its turn can commit there: nothing copies or pushes its commits until they are
+/// looked through for secrets (crate::redact::mark_late). The supervisor knows whose turn this is; when none answers,
+/// the mark waits for the next turn that is given the checkout.
+fn mark(path: &Path, turn: &Env) -> Result<(), Failure> {
+    let get = |k: &str| turn.get(k).map_or("", String::as_str);
+    let token = crate::client::bearer(get("HUB_TOKEN")).unwrap_or_default();
+    let asked = json!({"token": token, "checkout": path});
+    let socket = Path::new(get(crate::gitcred::SOCKET_ENV));
+    if ask_socket(socket, &asked).is_ok_and(|reply| reply["marked"] == true) {
+        return Ok(());
+    }
+    crate::redact::mark_late(path, "", &Default::default()).map_err(|e| {
+        Failure::Msg(format!(
+            "The worktree could not be marked for its check for secrets ({e}); try again"
+        ))
+    })
+}
+
 /// One request to the supervisor's credential socket and its one-line JSON answer (60 s: a refresh fetches).
 fn ask_socket(socket: &Path, asked: &Value) -> std::io::Result<Value> {
     use std::io::{BufRead, Read, Write};
@@ -457,6 +475,9 @@ async fn add_registered(
     let path = safe_path(workspace, &rel)?;
     let _lock = locked(workspace, &rel).await?;
     checked_branch(&text_of(&link["branch"])).await?;
+    if path.join(".git").exists() {
+        mark(&path, turn)?;
+    }
     let mut l = flat(link);
     let name = own(repo, "full_name");
     let machine_git = crate::util::truthy(repo.get("machine_git"));
@@ -639,6 +660,7 @@ async fn add_registered(
         l.insert("checkout_target".into(), json!(target));
     }
     if state == "checkout_ready" || setup_pending {
+        mark(&path, turn)?;
         l.insert("checkout_state".into(), json!(state));
         l.insert("expected_base".into(), json!(expected_base));
         run_registered_setup(&path, &c, &own(repo, "setup_command"), &l, task, client).await?;
@@ -748,6 +770,7 @@ async fn setup_registered(
     if !path.exists() {
         return Err(msg("Worktree is missing; restore it before setup"));
     }
+    mark(&path, turn)?;
     let shown = path.display().to_string();
     if state == "ready" {
         verify_worktree(
@@ -831,6 +854,8 @@ async fn attach(
     let named = crate::gitcred::repository_name(&origin).unwrap_or_else(|| origin.clone());
     let repo = metadata(client, &named).await?;
     let env = git_env(&repo, turn);
+    // Before Tico lists it: from then on its commits are copied.
+    mark(&path, turn)?;
     attach_registered(client, &path, &rel, &repo, task, workspace, &env)
         .await
         .map_err(|e| through(e, &repo, &env))
