@@ -240,6 +240,21 @@ def test_a_group_and_its_other_spellings_name_the_work(summary, label):
     assert turns.tool_label({"tool": "Bash", "summary": summary}) == label
 
 
+def test_a_tico_tool_keeps_the_word_its_shape_is_picked_by():
+    """web/src/conversation/TicoDot.tsx picks the Dot's shape from the label's words, and a send reads as one only when
+    the command sends."""
+    kept = {
+        "tico_chat_goal": "goal",
+        "tico_bot_mail": "email",
+        "tico_bot_mail_setup": "email",
+        "tico_task_file": "task",
+    }
+    for tool, word in kept.items():
+        assert word in turns.tool_label({"tool": f"mcp__tico__{tool}"}).split()
+    for tool in ("tico_thread_dm", "tico_thread_dm_group", "tico_social_post_delete"):
+        assert not turns.tool_label({"tool": f"mcp__tico__{tool}"}).startswith(("Sending", "Posting"))
+
+
 def test_what_a_run_did_is_read_within_each_runs_own_time_by_index(api, monkeypatch):
     """A bot's reply lists what its run did: its messages elsewhere, read within that run's own time, never the span
     from the room's first run to its last (weeks of a busy agent's messages on a task page). Each read seeks the
