@@ -77,6 +77,8 @@ pub struct Runner {
     pub(crate) memory_hold: Mutex<bool>,
     /// Turns that got their place moments ago, whose memory a reading does not show yet (execute/start.rs).
     pub(crate) starting: Mutex<Vec<crate::execute::Starting>>,
+    /// Codex app-servers that may come up at once (execute/start.rs `codex_start_place`).
+    pub(crate) codex_starts: Arc<tokio::sync::Semaphore>,
     /// When a kept harness was last let go for a start that waits for memory.
     pub(crate) idle_freed: Mutex<Option<Instant>>,
     /// The disk of the runner's state is too full to take work (`holds_for_disk`).
@@ -327,6 +329,7 @@ impl Runner {
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
             starting: Mutex::default(),
+            codex_starts: crate::execute::codex_starts(),
             idle_freed: Mutex::default(),
             disk_hold: AtomicBool::new(false),
             psi_hold: Mutex::new(false),

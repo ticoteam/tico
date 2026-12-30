@@ -1,7 +1,8 @@
 use super::conversation::{REPLY_CHARS, REPLY_CUT};
 use super::meter::MAX_REQUESTS;
 use super::start::{
-    allocates_at_spawn, claude_cold_start, cold_sign_in, KEEP_GRANT_FOR, START_WAIT_TRIES,
+    allocates_at_spawn, claude_cold_start, cold_sign_in, CodexStart, KEEP_GRANT_FOR,
+    START_WAIT_TRIES,
 };
 use super::*;
 use std::cell::RefCell;
@@ -924,6 +925,104 @@ async fn memory_pressure_parks_a_granted_start_until_memory_recovers() {
         !requests[2].contains("computer busy: memory"),
         "recovery asks for a fresh grant"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Few Codex app-servers come up at once: a turn that waits for its turn among them starts nothing, a Stop ends its
+/// wait, and one that takes too long to come up no longer keeps the next one waiting.
+#[tokio::test]
+async fn a_codex_start_waits_for_the_ones_coming_up_and_a_stop_ends_the_wait() {
+    let (runner, dir) = lease_runner("http://127.0.0.1:9", "codex-starts");
+    let turn = |n: usize| json!({"id": format!("a{n}")});
+    let places = runner.codex_starts.available_permits();
+    assert!(places >= 2);
+    let mut up = vec![];
+    for n in 0..places {
+        up.push(
+            runner
+                .codex_start_place(&turn(n), &lease_flags())
+                .await
+                .unwrap(),
+        );
+    }
+    let flags = lease_flags();
+    let (next, stopped) = (turn(places), turn(places + 1));
+    let waits = runner.codex_start_place(&next, &flags);
+    tokio::pin!(waits);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waits)
+            .await
+            .is_err(),
+        "all are coming up"
+    );
+    let ended = lease_flags();
+    let (end, ()) = tokio::join!(runner.codex_start_place(&stopped, &ended), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        ended.stopped.store(true, Ordering::SeqCst);
+    });
+    assert!(end
+        .err()
+        .expect("a Stop ends the wait")
+        .text
+        .contains("stop"));
+    up.pop();
+    let started = tokio::time::timeout(Duration::from_secs(5), waits)
+        .await
+        .expect("one came up, so the next one starts")
+        .unwrap();
+    drop((up, started));
+    let all = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.codex_starts.acquire_many(places as u32),
+    )
+    .await
+    .expect("every start gives its turn back")
+    .unwrap();
+    drop(all);
+
+    let slow = CodexStart::hold(
+        runner.codex_starts.clone().acquire_owned().await.unwrap(),
+        Duration::from_millis(20),
+    );
+    let all = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.codex_starts.acquire_many(places as u32),
+    )
+    .await
+    .expect("a slow start stops holding the others")
+    .unwrap();
+    drop(all);
+    drop(slow);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The hub's grant is not renewed, so a turn that waits long for its turn to start Codex gives its place back, and asks
+/// again before it starts.
+#[tokio::test]
+async fn a_codex_start_that_waits_long_gives_its_place_back_and_asks_again() {
+    let reserved = (200, r#"{"reserved":true}"#);
+    let (url, seen) =
+        crate::client::tests::serve(vec![reserved, (200, r#"{"reserved":false}"#), reserved]).await;
+    let (runner, dir) = lease_runner(&url, "codex-long-wait");
+    let places = runner.codex_starts.available_permits() as u32;
+    let all = runner.codex_starts.acquire_many(places).await.unwrap();
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    let (started, ()) = tokio::join!(runner.codex_start_place(&turn, &flags), async {
+        while seen.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!runner.places.lock().unwrap().contains("a1"));
+        assert!(flags.granted.lock().unwrap().is_none());
+        drop(all);
+    });
+    drop(started.unwrap());
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[1].contains("pre-start requirements"));
+    assert!(runner.places.lock().unwrap().contains("a1"));
+    assert!(flags.granted.lock().unwrap().is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
