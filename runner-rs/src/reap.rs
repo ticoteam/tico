@@ -2,8 +2,8 @@
 //! background shell the turn leaves running when it ends on its wait (hosts::claude) comes here when Claude dies, and
 //! its exit status is known. It passes SIGTERM and SIGINT on to Claude and exits with Claude's status, unless the
 //! runner sent KEEP: then it kills Claude outright, which runs none of its cleanup, and stays to reap its shells.
-//! The status file's first line is `claude <pid>`; then each status it reaps is one line, `<pid> <code>` (minus the
-//! signal for a killed one).
+//! The status file's first line is `claude <pid>`; then each process that ends is one line, `<pid> <code>` (minus the
+//! signal for a killed one), written before the process is reaped.
 //! It leads the process group the runner starts it in (hosts::new_group), which Claude and all it starts share: a stop
 //! reaches every one of them, while KEEP comes to this process alone.
 
@@ -45,13 +45,14 @@ fn deliver_pending(pid: i32) {
     }
 }
 
-fn code(status: libc::c_int) -> i32 {
-    if libc::WIFEXITED(status) {
-        libc::WEXITSTATUS(status)
-    } else if libc::WIFSIGNALED(status) {
-        -libc::WTERMSIG(status)
+/// The exit code of a child `waitid` found, minus the signal for a killed one.
+fn code(info: &libc::siginfo_t) -> i32 {
+    // SAFETY: waitid filled `info` in for a child that ended.
+    let status = unsafe { info.si_status() };
+    if info.si_code == libc::CLD_EXITED {
+        status
     } else {
-        -1
+        -status
     }
 }
 
@@ -158,20 +159,36 @@ pub fn main(args: &[String]) -> i32 {
     }
     let mut claude: Option<i32> = None;
     loop {
-        let mut raw = 0;
-        // SAFETY: waits for any child of this process.
-        let reaped = unsafe { libc::waitpid(-1, &mut raw, 0) };
-        if reaped < 0 {
+        // Recorded first and reaped second: whoever finds the process gone finds its status in the file
+        // (crate::afterwatch).
+        // SAFETY: waits for any child of this process and leaves it to be reaped below; `info` is plain data.
+        let (found, info) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let found = libc::waitid(libc::P_ALL, 0, &mut info, libc::WEXITED | libc::WNOWAIT);
+            (found, info)
+        };
+        if found < 0 {
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
             break; // no child left
         }
-        let _ = writeln!(status, "{reaped} {}", code(raw));
+        // SAFETY: waitid filled `info` in.
+        let ended = unsafe { info.si_pid() };
+        let _ = writeln!(status, "{ended} {}", code(&info));
         let _ = status.flush();
-        if reaped == pid {
-            claude = Some(code(raw));
+        #[cfg(test)]
+        tests::between_steps(ended, path);
+        if ended == pid {
+            // Before its pid can go to another process, which a stop would then reach.
             CHILD.store(0, Ordering::SeqCst);
+        }
+        // SAFETY: reaps the child found above, which nothing else in this process waits for.
+        while unsafe { libc::waitpid(ended, std::ptr::null_mut(), 0) } < 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+        {}
+        if ended == pid {
+            claude = Some(code(&info));
             if !KEEPING.load(Ordering::SeqCst) {
                 break; // what Claude leaves behind the runner stops once the turn is over (crate::turn_sweep)
             }
@@ -288,6 +305,50 @@ pub mod tests {
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(said.lines().any(|l| l == "named"), "Claude said: {said:?}");
+    }
+
+    /// Between the parent's two steps for a process that ended, recording its status and reaping it: says so when the
+    /// process is gone and its status is not there, as the runner would find it (crate::afterwatch).
+    pub fn between_steps(pid: i32, path: &str) {
+        // SAFETY: signal 0 only checks the pid.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        if gone && !statuses(std::path::Path::new(path)).contains_key(&(pid as u32)) {
+            eprintln!("gone without a status");
+        }
+    }
+
+    #[test]
+    fn a_status_is_recorded_before_its_process_is_gone() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-reap-order-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = dir.join("status");
+        let run = |script: &str| {
+            let args = serde_json::json!([status, "--", "/bin/sh", "-c", script]);
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "reap::tests::as_parent",
+                    "--exact",
+                    "--test-threads=1",
+                    "--nocapture",
+                    "-q",
+                ])
+                .env(ARGS, args.to_string())
+                .output()
+                .unwrap()
+        };
+        let exited = run("exit 7");
+        let killed = run("kill -9 $$");
+        let mut codes: Vec<i32> = statuses(&status).into_values().collect();
+        codes.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(codes, [-9, 7]);
+        assert_eq!(
+            (exited.status.code(), killed.status.code()),
+            (Some(7), Some(137))
+        );
+        let said = String::from_utf8_lossy(&exited.stderr).into_owned();
+        assert!(!said.contains("gone without a status"), "{said}");
     }
 
     #[test]
