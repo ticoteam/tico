@@ -4,8 +4,9 @@ A runner reports its release (`0.3.0`, or "" for a checkout that is not on a rel
 (mac, linux, docker) and how its self-update stands. The server answers with the release it runs
 (`GET /api/v2/runners/desired`); runners follow that, never GitHub. The oldest runner this server gives work to
 (`floor`) is the later of `MIN_RUNNER_RELEASE` and the standing window: `MAX_RUNNER_LAG` patch releases behind the
-server's own release on its minor line. A runner below it, or on an older minor or major release than the server's, is
-paused (it gets no work, with the reason) instead of failing turns, and still updates through runners/desired. A runner
+server's own release on its minor line, counting on into the line before it while the server's line is younger than that
+(`LAST_OF_LINE_BEFORE`), so a new line's first release does not pause every computer. A runner below it is paused (it
+gets no work, with the reason) instead of failing turns, and still updates through runners/desired. A runner
 that does not report a release (a development checkout) is never paused, and a development server, which has no
 release, applies `MIN_RUNNER_RELEASE` alone.
 
@@ -23,6 +24,10 @@ MIN_RUNNER_RELEASE = "0.6.458"
 # The standing window: a compatibility path for older runners lives at most this many patch releases, because a runner
 # further behind is paused until it updates (`incompatible`).
 MAX_RUNNER_LAG = 15
+# The last release of the line before each line, where the window counts on: v0.7.0 follows v0.6.618. Add an entry only
+# when the new line's contract works with those runners both ways (scripts/check_wire_contract.py); a line without one
+# pauses every runner of the line before it.
+LAST_OF_LINE_BEFORE = {(0, 7): (0, 6, 618)}
 # The release a Mac or Linux checkout below it updates to first, never straight past it (`through`): v0.6.315 moved the
 # runner's units off the legacy runner/ package at start and v0.6.351 moved a cloud machine's boot unit. A computer's
 # update runs on its old release's code, and its supervisor then starts what its units name, so one that jumped past the
@@ -128,7 +133,13 @@ def remember_kind(c, runner_id, kind):
 def _window(server=None):
     """(major, minor, patch) of the oldest release the standing window takes, or None on a development server."""
     want = releases.parse(releases.version() if server is None else server)
-    return (want[0], want[1], max(0, want[2] - MAX_RUNNER_LAG)) if want else None
+    if not want:
+        return None
+    line, start = want[:2], want[2] - MAX_RUNNER_LAG
+    if start < 0 and line in LAST_OF_LINE_BEFORE:
+        major, minor, last = LAST_OF_LINE_BEFORE[line]
+        return (major, minor, max(0, last + 1 + start))
+    return (*line, max(0, start))
 
 
 def floor(server=None):

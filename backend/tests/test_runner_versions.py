@@ -68,6 +68,16 @@ def test_a_runner_more_than_the_window_behind_the_server_is_paused_until_it_upda
     assert runner_versions.view({"release": "0.6.469"}, server)["min_runner"] == "0.6.470"
 
 
+def test_the_window_counts_on_into_the_line_before_a_new_one():
+    """A company that moves from v0.6.618 to v0.7.0 keeps its computers working while they update."""
+    incompatible, floor = runner_versions.incompatible, runner_versions.floor
+    assert not incompatible("0.6.618", "0.7.0") and runner_versions.state("0.6.618", server="0.7.0") == "needs_update"
+    assert floor("0.7.0") == "0.6.604" and not incompatible("0.6.604", "0.7.0") and incompatible("0.6.603", "0.7.0")
+    assert floor("0.7.14") == "0.6.618" and not incompatible("0.6.618", "0.7.14")  # its last release that takes one
+    assert floor("0.7.15") == "0.7.0" and incompatible("0.6.618", "0.7.15") and not incompatible("0.7.0", "0.7.15")
+    assert incompatible("0.7.99", "0.8.0")  # a line with no entry takes only its own runners
+
+
 def test_an_incompatible_runner_does_not_claim(api, monkeypatch):
     monkeypatch.setenv("TICO_VERSION", "0.2.9")
     r = queue_work(api)
