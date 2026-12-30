@@ -4839,6 +4839,51 @@ async fn commits_nobody_has_checked_are_not_copied_or_saved_by_cleanup() {
     assert_eq!(remote_head(&bare, &wip), Some(head));
 }
 
+/// A copy held back for a look costs the remote nothing. Once a turn has looked, the next interval makes it, also after
+/// a restart.
+#[tokio::test]
+async fn a_copy_held_back_for_a_look_is_made_at_the_next_interval_after_it() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, mut row) = backed_checkout(&tmp, &env).await;
+    let granted = std::collections::BTreeSet::from(["cred-acme".to_string()]);
+    crate::redact::mark(&tree, "a-cut-off", &granted);
+    let head = commit(&tree, "one.txt");
+    let wip = worktrees::wip_branch(&row);
+    row["task_status"] = json!("open");
+    let (client, _, routes, _) = routed_server().await;
+    routes.lock().unwrap().extend([
+        (
+            "GET /api/v2/runners/me/worktrees".to_string(),
+            (200, json!({"worktrees": [row]})),
+        ),
+        (
+            "POST /api/v2/runners/me/worktrees/link-0001/token".to_string(),
+            (200, json!({"configured": false})),
+        ),
+    ]);
+    let host: std::sync::Arc<dyn worktrees::Host> = std::sync::Arc::new(test_lanes(&workspace));
+    let pass_after_a_start = || async {
+        let manager = std::sync::Arc::new(worktrees::Worktrees::new(&workspace, client.clone()));
+        manager.clone().sync(host.clone(), vec![]).await;
+        manager.copied("link-0001").await;
+    };
+    pass_after_a_start().await;
+    let held = worktrees::saved_backup(&workspace, &row);
+    assert!(held.error.unwrap().contains("not checked"));
+    assert_eq!(remote_head(&bare, &wip), None);
+
+    assert!(crate::redact::checked(&tree, "a-last", &granted).is_empty());
+    // An interval goes by.
+    let file = PathBuf::from(sh(&tree, &["rev-parse", "--absolute-git-dir"])).join("tico-backup");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let digits = saved.find(|c: char| !c.is_ascii_digit()).unwrap();
+    let at = saved[..digits].parse::<u64>().unwrap() - worktrees::BACKUP_EVERY.as_secs();
+    std::fs::write(&file, format!("{at}{}", &saved[digits..])).unwrap();
+    pass_after_a_start().await;
+    assert_eq!(remote_head(&bare, &wip), Some(head));
+}
+
 /// Cleanup would commit what a turn left in files when it was cut off. Nobody knows that turn's secrets any more.
 #[tokio::test]
 async fn files_a_turn_that_was_cut_off_left_are_not_saved_by_cleanup() {
