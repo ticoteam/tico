@@ -166,16 +166,20 @@ pub(crate) async fn scrub_changes(
     crate::util::off_worker(move || r.scrub_tree(&root, &since)).await
 }
 
+/// Kept with a checkout's marks while its commits cannot be looked through.
+pub(crate) const UNREAD: &str = "unread";
+
 /// Look through what turn `run` committed in the other checkouts it was given too, and drop its marks (`redact::mark`).
-/// `marked` is every checkout and the commit the turn started from, its own first, which `looked` says was read. Whether
-/// that one still has commits nobody has checked.
+/// `marked` is every checkout and the commit the turn started from, its own first, which `looked` says was read. What
+/// that one still has that nobody has checked, by names that stay the same from turn to turn, and `UNREAD` with the
+/// commit it is on when it could not be read.
 pub(crate) async fn commits_checked(
     r: &Arc<Redactor>,
     run: &str,
     granted: &std::collections::BTreeSet<String>,
     marked: Vec<(std::path::PathBuf, String)>,
     looked: bool,
-) -> bool {
+) -> Vec<(String, String)> {
     let (r, run, granted) = (r.clone(), run.to_string(), granted.clone());
     crate::util::off_worker(move || {
         let mut left = vec![];
@@ -185,9 +189,16 @@ pub(crate) async fn commits_checked(
             } else {
                 r.look(root, since).1
             };
-            left.push(!looked || redact::checked(root, &run, &granted));
+            let marks = if looked {
+                redact::checked(root, &run, &granted)
+            } else {
+                redact::unchecked(root, "HEAD", &[])
+            };
+            let unread = (!looked).then(|| (UNREAD.to_string(), redact::head(root)));
+            let marks = marks.into_iter().map(|mark| (mark, String::new()));
+            left.push(unread.into_iter().chain(marks).collect());
         }
-        left.first() == Some(&true)
+        left.into_iter().next().unwrap_or_default()
     })
     .await
 }

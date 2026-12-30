@@ -28,7 +28,7 @@ use super::{
     scrub_reply, served, serves_session, session_key, source_continue, start_refusal,
     stateless_chat, thread_updates, tools_settled, unstopped, uses_turn_user, voice, Beside, Drove,
     Fail, Flags, Fresh, Meter, CHECKOUT_TIMEOUT, CONTINUE_LOST, OWN_INTERRUPT, RENEW_INTERVAL,
-    VOICE_INTERRUPT_WAIT,
+    UNREAD, VOICE_INTERRUPT_WAIT,
 };
 
 #[cfg(test)]
@@ -2101,13 +2101,31 @@ impl Runner {
                         reasons.insert(name, why);
                     }
                 }
-                let who = bot.clone();
-                for name in self
+                let (who, checkout) = (bot.clone(), execution_path.display().to_string());
+                let kept: Vec<(String, String)> = tree
+                    .held
+                    .iter()
+                    .map(|id| (id.clone(), String::new()))
+                    .chain(unchecked.iter().cloned())
+                    .collect();
+                let looked = tree.looked;
+                // The reply of a turn that goes on later may reach nobody, so the one it ends with says it.
+                let goes_on = drove.yielded;
+                let (left_out, untold) = self
                     .state
-                    .off(move |s| s.unreported(&who, &stamps))
-                    .await
-                    .unwrap_or_default()
-                {
+                    .off(move |s| {
+                        let left_out = s.unreported(&who, &stamps).unwrap_or_default();
+                        let told = if goes_on {
+                            None
+                        } else {
+                            s.report(&checkout, &kept, looked).ok()
+                        };
+                        let untold =
+                            told.unwrap_or_else(|| kept.into_iter().map(|(c, _)| c).collect());
+                        (left_out, untold)
+                    })
+                    .await;
+                for name in left_out {
                     let line = format!("left out of the commit: {name} ({})", reasons[&name]);
                     reply = if reply.is_empty() {
                         line
@@ -2115,22 +2133,39 @@ impl Runner {
                         format!("{reply}\n\n{line}")
                     };
                 }
-                if tree.committed || tree.held || unchecked {
-                    committed_secret = true;
-                    let why = if tree.committed {
-                        "a commit made this turn contains a secret"
-                    } else if tree.held {
-                        "an earlier commit contains a secret"
+                committed_secret = tree.committed || !tree.held.is_empty() || !unchecked.is_empty();
+                if committed_secret {
+                    log(&format!(
+                        "Tico runner: {bot}: nothing was pushed: a commit contains a secret or is not checked for one"
+                    ));
+                }
+                // The turn that made the commit always says so, and a later one only what no reply said yet.
+                let mut whys = vec![];
+                if tree.committed {
+                    whys.push("a commit made this turn contains a secret");
+                } else if untold.iter().any(|cause| tree.held.contains(cause)) {
+                    whys.push("an earlier commit contains a secret");
+                }
+                // While git cannot read the commits, that is the one cause: each turn leaves a mark of its own then.
+                let new = |cause: &String| {
+                    if looked {
+                        unchecked.iter().any(|(mark, _)| mark == cause)
                     } else {
-                        "what a turn that was cut off committed is not checked for secrets yet"
-                    };
+                        whys.is_empty() && cause == UNREAD
+                    }
+                };
+                if untold.iter().any(new) {
+                    whys.push(
+                        "what a turn that was cut off committed is not checked for secrets yet",
+                    );
+                }
+                for why in whys {
                     let line = format!("not pushed: {why}");
                     reply = if reply.is_empty() {
                         line
                     } else {
                         format!("{reply}\n\n{line}")
                     };
-                    log(&format!("Tico runner: {bot}: {why}; nothing was pushed"));
                 }
             }
         }
