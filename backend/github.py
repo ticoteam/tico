@@ -2964,7 +2964,7 @@ def _handle(headers, body, app: FastAPI, settings, store):
             if not _signal_matches(c, event, payload):
                 return {"ok": True, "tasks": 0}
     # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         from .item_sources import github as GS
 
         # A delivery GitHub sends again (a retry, a redelivery) is taken once (docs/dev/pipelines-v3.md "GitHub").

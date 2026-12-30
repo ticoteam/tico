@@ -946,6 +946,7 @@ class Store:
         self.blobs = None
         self.credential_vault = None
         self._replay_auth = None
+        self.hears_others = False  # the server, while other processes can ring it (events.hear_other_processes)
         # The flight recorder (backend/flight.py) times every statement and write transaction when one is given.
         self.recorder = recorder
         self.factory = sqlite3.Connection
@@ -1380,11 +1381,11 @@ class Store:
 
                 commit_chain_reads(self, audits)
 
-    def write_if_due(self, work, *, notify=False):
+    def write_if_due(self, work):
         """`work(c)`'s answer, in a write transaction only when it writes. It runs first on a read snapshot that refuses
         any write, so a periodic pass with nothing to change never takes the writer, and what decides that is the pass
         itself. A pass that would write runs again from the start on live rows, so what it does outside the database must
-        bear a second run, and it must let the refusal through. `notify` is the write transaction's."""
+        bear a second run, and it must let the refusal through."""
         from . import provenance_clock
 
         with self.read() as c:
@@ -1408,7 +1409,7 @@ class Store:
                 finally:
                     if not reset:
                         c.tainted = True  # it may still refuse writes: closed, never lent to the next caller
-        with self.transaction(notify=notify) as c:
+        with self.transaction() as c:
             return work(c)
 
     @contextmanager
@@ -1634,13 +1635,13 @@ class Store:
                 self.plan_exit_policy = policy
 
     @contextmanager
-    def transaction(self, durable=False, *, notify=False):
+    def transaction(self, durable=False):
         """One write transaction. `durable` makes its commit reach the disk before the call returns, for a write
         that authorises an outside effect (finance's claim of a money transfer before the provider is called): the
         connection runs synchronous=FULL for this transaction and goes back to the pool at its default. SQLite refuses
         to change the setting inside a transaction, so it is set before BEGIN, from `checkout`.
-        `notify` wakes open streams after background writes that produce changes. Request writes handle this in
-        `write` or `mutate`, which also record the caller."""
+        A commit that logged changes wakes the streams they are for (backend/events.py `ring`), whoever writes: a
+        request, the scheduler or a worker. `write` and `mutate` also record the caller."""
         from . import events
         from .flight import begin
 
@@ -1673,12 +1674,11 @@ class Store:
                 from . import provenance_clock
 
                 c.provenance_start = provenance_clock.current(c)
-                since = events.mark(c) if notify else None
+                since = events.mark(c)
                 yield c
                 message_links.refresh_dirty(c)
                 H.owed_sync(c)
-                if notify:
-                    logged = events.claim(c, since, None)
+                logged = events.logged(c, since)
                 if c.plan_exit_policy != initial_policy:  # pyright: ignore[reportOptionalMemberAccess, reportAttributeAccessIssue]
                     self._commit_plan_exit(c)  # pyright: ignore[reportArgumentType] - checkout holds a connection
                 else:
@@ -1938,7 +1938,7 @@ class Store:
         ) and is_poll(operation, None)
         hashed = None if defer_hash else digest(encode(body))
         principal = self._principal(identity)
-        result = refusal = logged = None
+        result = refusal = None
         # Only a money write asks for the durable commit; every other keyed write keeps the plain call.
         with self.transaction(durable=True) if durable else self.transaction() as c:
             # Authenticate leases again under the same write lock as the mutation.
@@ -1959,10 +1959,9 @@ class Store:
                 since = changes.mark(c)
                 try:
                     result = fn(c)
-                    logged = changes.claim(c, since, identity.actor)
+                    changes.sign(c, since, identity.actor)
                     c.execute("RELEASE domain_write")
                 except H.Refused as exc:
-                    logged = None  # rolled back with the write
                     refusal = refused(c, identity, exc)
                     # What is missing and the commands allowed next ride with a refusal (Problem.extra). A private
                     # task's are its own words, so its receipt keeps only the version; any other keeps what may be kept
@@ -2005,7 +2004,6 @@ class Store:
                     )
         if row is not None:
             return self._replay(identity, operation, body, row, hashed, retry_body, receipt)
-        self.ring(logged)
         if refusal:
             # This key now records a rolled-back operation, not an earlier successful delivery.
             refusal.extra["idempotency_refused"] = True
@@ -2044,7 +2042,7 @@ class Store:
         identity check under the write lock, and the same all-or-nothing refusal. `validate=False` is for a write the
         server makes for itself on a bot's behalf (backend/files.py, a review page): it has no credential to check, and
         `fn` checks the records it writes."""
-        refusal = logged = None
+        refusal = None
         with self.transaction() as c:
             if validate:
                 from .auth import validate_identity
@@ -2057,12 +2055,10 @@ class Store:
             since = changes.mark(c)
             try:
                 result = fn(c)
-                logged = changes.claim(c, since, identity.actor)
+                changes.sign(c, since, identity.actor)
                 c.execute("RELEASE domain_write")
             except H.Refused as exc:
-                logged = None  # rolled back with the write
                 refusal = refused(c, identity, exc)
-        self.ring(logged)
         if refusal:
             raise refusal
         return result

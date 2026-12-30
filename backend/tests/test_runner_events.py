@@ -221,7 +221,7 @@ def test_a_stop_for_a_running_turn_asks_its_computer_to_renew_now_if_it_takes_th
             since = E.mark(c)
             c.execute("SAVEPOINT stopping")
             record(c)
-            E.claim(c, since, "runner:" + computer["runner_id"])
+            E.sign(c, since, "runner:" + computer["runner_id"])
             told = c.execute("SELECT subject_id,bot FROM changes WHERE seq>? AND kind='renew'", (since,)).fetchall()
             if not keep:
                 c.execute("ROLLBACK TO stopping")

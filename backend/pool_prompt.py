@@ -963,7 +963,7 @@ def _wake_job_runners(store: Any, q: PromptJobQueue, job_id: str, runner_ids: fr
     to_wake = q.runners_to_wake(job_id, runner_ids)
     if not to_wake:
         return
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         claude_login._tell(c, to_wake)
     q.mark_notified(job_id, runner_ids, to_wake)
 

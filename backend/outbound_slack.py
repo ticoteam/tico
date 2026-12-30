@@ -5,12 +5,12 @@ import json
 import logging
 import re
 import socket
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager
 from pathlib import Path
-from collections.abc import Generator
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from . import hubdb as _H
+from . import process_bell
 from .store import Problem
 
 if TYPE_CHECKING:
@@ -104,46 +104,14 @@ def status(row: Any) -> str:
     return STATES.get(state, state)
 
 
-def _socket_path(db_path: str | Path) -> str:
-    path = Path(db_path).resolve()
-    return str(path.with_name(path.name + ".slack.sock"))
-
-
 def ring(db_path: str | Path | None) -> None:
-    """Best effort across the API and gateway processes. The gateway's normal tick catches a missed ring."""
-    if not db_path or not hasattr(socket, "AF_UNIX"):
-        return
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as bell:
-            bell.setblocking(False)
-            bell.sendto(b"1", _socket_path(db_path))
-    except OSError:
-        pass
+    """Wake the gateway, a process of its own. Its normal tick catches a missed ring."""
+    process_bell.ring(db_path, CHANNEL)
 
 
-@contextmanager
-def listener(db_path: str | Path) -> Generator[socket.socket | None]:
+def listener(db_path: str | Path) -> AbstractContextManager[socket.socket | None]:
     """A gateway already owns the workspace connection. A second listener falls back to its normal tick."""
-    if not hasattr(socket, "AF_UNIX"):
-        yield None
-        return
-    import fcntl
-
-    path = _socket_path(db_path)
-    with ExitStack() as stack:
-        try:
-            lock = stack.enter_context(open(path + ".lock", "a"))
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            Path(path).unlink(missing_ok=True)
-            bell = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
-            bell.bind(path)
-        except OSError:
-            yield None
-            return
-        try:
-            yield bell
-        finally:
-            Path(path).unlink(missing_ok=True)
+    return process_bell.listener(db_path, CHANNEL)
 
 
 def conflict(message_id: str) -> NoReturn:

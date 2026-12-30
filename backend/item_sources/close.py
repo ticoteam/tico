@@ -220,7 +220,7 @@ def prefetch(store: Any, vault: Any, item: tuple[str, str, str, str]) -> Reading
     )
     if read and read.status == 429:
         # The connection must back off even if the task is never filed.
-        with store.transaction(notify=True) as conn:
+        with store.transaction() as conn:
             save(conn, read)
         return None
     return read
@@ -314,7 +314,7 @@ def refresh(store: Any, vault: Any, now: str | None = None) -> int:
         read = _read(store, vault, (SOURCE, OPPORTUNITY, key, connection_id), deadline, retry, due_seen)
         if read is None:
             continue
-        with store.transaction(notify=True) as conn:
+        with store.transaction() as conn:
             saved = save(conn, read)
         if saved is not None:
             changed += int(saved)

@@ -405,7 +405,7 @@ def idle(timeout: float = 10.0) -> bool:
 def _tell(store: Any, person: str) -> None:
     from . import events
 
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         events.inbox_ranked(c, person)
 
 

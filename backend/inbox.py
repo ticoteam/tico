@@ -1521,7 +1521,7 @@ def _reread_mail(store: Any, who: Any, me: str, shown: dict[str, Any]) -> None:
     try:
         found = _prefetch_mail(store, who, me)
         if found is not None and found[1] != shown:
-            with store.transaction(notify=True) as c:
+            with store.transaction() as c:
                 events.inbox_ranked(c, me)
     except Exception as exc:  # noqa: BLE001 - nobody waits on this read: the next count starts another
         LOG.warning("Inbox mail not read again: %s", type(exc).__name__)

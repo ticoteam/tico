@@ -423,7 +423,7 @@ def _save(store: Any, person: str, stage: str, order: list[str] | None, claimed:
     """Save `order` (None: keep the saved one), stamp `sorted_at` when a sort was made or tried (`sorted_`), clear the
     claim and tell the person's open lists of the stage."""
     key = (person, stage)
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         kept = ids_of(load(c, ORDERS, key))
         if finish(c, ORDERS, key, kept if order is None else order, claimed, sorted_):
             events.stage_order_moved(c, person, stage)

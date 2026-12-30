@@ -1672,7 +1672,7 @@ class Hub:
     def _go_intake(self, run, token):
         from . import channel_hooks, outside_intake
 
-        with self.store.transaction(notify=True) as c:
+        with self.store.transaction() as c:
             current = c.execute("SELECT * FROM automation_runs WHERE id=?", (run["id"],)).fetchone()
             if not current or current["claim_token"] != token:
                 return False

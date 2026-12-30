@@ -685,7 +685,7 @@ class Voice:
                 self._set(voice, bot, "listening")
             return []
         if warm:
-            events.queue_voice_inputs(c, self.store, row["id"], bot)
+            events.queue_voice_inputs(c, row["id"], bot)
         turn_id, call_id = selected[0]["id"], row["id"]
         c.after_commit.append(hold_writer(lambda: self._published(call_id, voice, reservation, bot, turn_id, question)))
         return [bot]
@@ -705,7 +705,7 @@ class Voice:
     def _pass_canceled(self, call_id: str, turn_id: str) -> None:
         report: Any = _report()
         try:
-            with self.store.transaction(notify=True) as c:
+            with self.store.transaction() as c:
                 turn = c.execute("SELECT * FROM live_meeting_turns WHERE id=?", (turn_id,)).fetchone()
                 if turn:
                     live_meetings._finish_pass(c, turn["meeting_id"], turn, "canceled")
@@ -724,7 +724,7 @@ class Voice:
                 return
         reserved = None
         try:
-            with self.store.transaction(notify=True) as c:
+            with self.store.transaction() as c:
                 row = c.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
                 reserved = self._reserve(call_id, voice) if row is not None else None
                 if reserved is None:
@@ -787,7 +787,7 @@ class Voice:
             self._set(voice, bot, "listening")
             return False
         if warm:
-            events.queue_voice_inputs(c, self.store, row["id"], bot)
+            events.queue_voice_inputs(c, row["id"], bot)
         self._opened(voice, bot, selected[0]["id"], question)
         return True
 
@@ -855,7 +855,7 @@ class Voice:
     def _move(self, call_id: str, voice: CallVoice, current: dict[str, Any] | None, now: float) -> None:
         """The tick's writes: end a turn past its deadline, free the call from one that is over, ask the next."""
         moved = False
-        with self.store.transaction(notify=True) as c:
+        with self.store.transaction() as c:
             row = c.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
             if not row or row["state"] != "live" or row["ending_at"]:
                 c.after_commit.append(hold_writer(lambda: self.forget(call_id)))
@@ -874,7 +874,7 @@ class Voice:
                     self._note(voice, f"{_name(c, current['bot'])} couldn't answer in time")
                 if status == "skipped":
                     # A resident still answering a skipped turn stops at once, not at its next backup read.
-                    events.queue_voice_inputs(c, self.store, call_id, current["bot"])
+                    events.queue_voice_inputs(c, call_id, current["bot"])
                 if status == "replied":
                     with voice.lock:
                         replied_at = voice.open.get("replied_at") if voice.open else None
@@ -1026,10 +1026,10 @@ class Voice:
         to drop the rest of it."""
         report: Any = _report()
         try:
-            with self.store.transaction(notify=True) as c:
+            with self.store.transaction() as c:
                 turn = c.execute("SELECT * FROM live_meeting_turns WHERE id=?", (turn_id,)).fetchone()
                 if turn and live_meetings._finish_pass(c, turn["meeting_id"], turn, "interrupted"):
-                    events.queue_voice_inputs(c, self.store, call_id, bot)
+                    events.queue_voice_inputs(c, call_id, bot)
                 self.touch(call_id, c)
         except Exception as exc:  # noqa: BLE001 - the voice already stopped; a failed write leaves the turn to its deadline
             report("calls_voice", call_id, exc, logger="tico.call_voice")

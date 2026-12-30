@@ -534,7 +534,7 @@ class Manager:
             if idle[w["bot"]] != w["active_at"] or (idle[w["bot"]] or at) + CM.BURST_COOLDOWN_S <= at
         ]
         if updates or hint and hint != self.burst_hint:
-            with self.store.transaction(notify=True) as c:
+            with self.store.transaction() as c:
                 if hint:
                     current_slot, _ = (
                         CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c), job)
@@ -657,7 +657,7 @@ class Manager:
                 if returning:
                     CM.compute_pool.return_guests(c, runner_id)
 
-        self.store.write_if_due(look, notify=True)
+        self.store.write_if_due(look)
 
     @staticmethod
     def burst_offline(c: Any, runner_id: Any):
@@ -1334,7 +1334,7 @@ class Manager:
             if managed and current["state"] == "stopped":
                 return self.remove_stopped_burst(hq, current, at)
             if overdue or ready or timed_out:
-                with self.store.transaction(durable=True, notify=True) as c:
+                with self.store.transaction(durable=True) as c:
                     live = CM.row(c, key)
                     if (
                         not live
@@ -1416,7 +1416,7 @@ class Manager:
                 self.act(hq, current, "heartbeat", {}, at)
                 return "heartbeat"
             if managed and current["state"] == "running" and current["ttl_s"] is not None and CM.lease_low(current, at):
-                with self.store.transaction(notify=True) as c:
+                with self.store.transaction() as c:
                     live = CM.row(c, key)
                     if live and live["machine_id"] == current["machine_id"] and live["drain_started_at"] is None:
                         self.drain_expiring_burst(c, live, at)
@@ -1524,7 +1524,7 @@ class Manager:
         with self.store.read() as c:
             if _got(current)["problem"] == CM.WEDGED and not CM.parked(c, _got(current)["runner_id"]):
                 return
-        with self.store.transaction(notify=True) as c:
+        with self.store.transaction() as c:
             live = CM.row(c, key)
             if (
                 not live
@@ -1644,7 +1644,7 @@ class Manager:
         managed = bool(burst and current["burst_managed"])
         if not reserved and action in ("stop", "delete"):
             # A restart may hand turns back (`reserve`): other computers waiting for work hear of it.
-            with self.store.transaction(notify=action == "stop") as c:
+            with self.store.transaction() as c:
                 current = CM.reserve(c, self.settings, key, action, current["machine_id"], self.execution)
             if current is None:
                 return  # a claim came first, or the facts changed: not now
@@ -1776,7 +1776,7 @@ class Manager:
                 if burst and (ttl is None or ttl < 0 or not managed and not ttl):
                     raise CM.Refused("bad_answer")
                 self.hybrid_answered("frozen")
-                with self.store.transaction(notify=managed) as c:
+                with self.store.transaction() as c:
                     live = CM.row(c, key)
                     if live and live["machine_id"] == current["machine_id"]:
                         lease = {}

@@ -462,7 +462,7 @@ class RemoteRegistry:
             model_links_changed = (epoch, links) != self.model_links
             recorded = None
             if reports or usage or prune or model_links_changed:
-                with self.store.transaction(notify=model_links_changed) as c:
+                with self.store.transaction() as c:
                     for report in reports:
                         self._record(c, report)
                     recorded = browser_exit.record_batch(c, boot, usage)

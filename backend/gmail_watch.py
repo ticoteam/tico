@@ -321,7 +321,7 @@ def check(store: Any, box: Json, budget: Left | None = None) -> int:
     _TRIED.pop(address, None)
     on_mail = cast("Callable[..., Any]", automations.on_mail)
     bounces = channel_hooks.mail().record_bounces
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         current = c.execute("SELECT * FROM mailboxes WHERE id=?", (box["id"],)).fetchone()
         if (
             not current

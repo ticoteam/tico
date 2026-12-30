@@ -235,8 +235,7 @@ def withdraw_requester(label: str, tid: str, token: str, deps: Injected):
     with deps.store.transaction() as c:
         since = events.mark(c)
         result = withdraw(c, tid, token)
-        logged = events.claim(c, since, 'external:roadmap')
-    deps.store.ring(logged)
+        events.sign(c, since, 'external:roadmap')
     return result
 
 

@@ -1864,7 +1864,7 @@ class Calls:
         """Store and route one clip. The segmenter only submits clips with enough voiced audio to be speech, so
         even an empty Gateway result asks for a repeat in a 1:1 bot call."""
         identity, buffer, text = clip["identity"], clip["buffer"], clip["text"]
-        with self.store.transaction(notify=True) as c:
+        with self.store.transaction() as c:
             row = c.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
             if not row or row["state"] != "live":
                 return "ended"
