@@ -621,8 +621,8 @@ class Doorbell:
             self.generation += 1
             waiters = list(self._waiters)
             for place in ended:
-                self._ended.pop(place, None)  # put back last: the first ones are the oldest
-                self._ended[place] = seq
+                # Put back last, so the first ones are the oldest; two writes may ring in the other order.
+                self._ended[place] = max(seq or 0, self._ended.pop(place, 0))
                 waiters += self._gathering.get(place, ())
             while len(self._ended) > ENDED_KEPT:  # a stream that needed a forgotten one waits its window out
                 del self._ended[next(iter(self._ended))]
@@ -635,10 +635,11 @@ class Doorbell:
     async def gather(self, places, cursor, seconds):
         """Wait `seconds` for more changes to send together, but only LEAD_SECONDS once a turn ended, or a person was
         asked, past `cursor` in one of `places` (what the stream follows): its last words and its end go out at once.
-        The stream reads the log in order all the same, so the end never overtakes what came before it."""
+        The stream reads the log in order all the same, so the end never overtakes what came before it. True when the
+        wait was cut short."""
         if not places or seconds <= LEAD_SECONDS:
             await asyncio.sleep(seconds)
-            return
+            return False
         entry = (asyncio.get_running_loop(), asyncio.Event())
         with self._lock:
             ended = any(self._ended.get(place, 0) > cursor for place in places)
@@ -649,7 +650,7 @@ class Doorbell:
             try:
                 await asyncio.wait_for(entry[1].wait(), seconds)
             except asyncio.TimeoutError:
-                return
+                return False
             finally:
                 with self._lock:
                     for place in places:
@@ -659,6 +660,7 @@ class Doorbell:
                             if not here:
                                 del self._gathering[place]
         await asyncio.sleep(LEAD_SECONDS)  # turns that end together share one read
+        return True
 
     def observe(self, seq):
         """A newer change number seen by a read; rings if it is news."""
@@ -3507,6 +3509,7 @@ async def events(
             quiet_since = time.monotonic()
             due = True  # the first read catches up from `after`
             read_at = gone_at = 0.0
+            early = False  # the next read cuts its window short; the window runs on, so streams keep sharing rounds
             poll_failures = 0
             while True:
                 # Asking costs the event loop a task group each time: once a second, not on every wake.
@@ -3516,7 +3519,8 @@ async def events(
                     gone_at = time.monotonic()
                 generation = doorbell.generation
                 if due or doorbell.latest > cursor:
-                    read_at = time.monotonic()
+                    read_at = read_at if early else time.monotonic()
+                    early = False
                     try:
                         sent, next_cursor, reset, more = await served.poll(check, poll, cursor, threads_scope)
                     except Problem:
@@ -3578,7 +3582,7 @@ async def events(
                     # and the end of a turn in it does not wait for the window.
                     followed = (*conversations, *threads_scope)
                     window = gathered(GATHER_CHAT_SECONDS if followed else GATHER_SECONDS, read_at)
-                    await doorbell.gather(followed, cursor, window)
+                    early = await doorbell.gather(followed, cursor, window)
                 # Due whether or not the bell rang: rings for changes this viewer may not see send nothing.
                 if (
                     time.monotonic() - quiet_since >= every

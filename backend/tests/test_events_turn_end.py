@@ -94,3 +94,5 @@ def test_a_doorbell_forgets_the_oldest_ends_first(monkeypatch):
     for seq, place in enumerate(("a", "b", "a", "c"), 1):
         bell.ring(seq, {place})
     assert bell._ended == {"a": 3, "c": 4}
+    bell.ring(2, {"c"})  # an older write that rings late takes back nothing
+    assert bell._ended == {"a": 3, "c": 4}
