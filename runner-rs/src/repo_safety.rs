@@ -119,7 +119,8 @@ fn git_identity(path: &Path) -> Result<Vec<PathBuf>, String> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                // Git answers in a few milliseconds, and a turn's start checks its checkout several times over.
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             _ => {
                 let _ = child.kill();

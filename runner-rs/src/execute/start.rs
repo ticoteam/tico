@@ -139,8 +139,8 @@ impl Runner {
 
     /// `wait_start_place` for a turn that may still hold the place the hub granted it moments ago (KEEP_GRANT_FOR):
     /// only the local checks run (stop, lease, this computer's memory and turn limit), with no start-place round
-    /// trip. Used only where no harness is allocated before `started`, which asks the hub's same admission
-    /// (start_places.reserve) again; a place given back, refused or older asks the hub as before.
+    /// trip. Used where no process is about to start: `started` asks the hub's same admission
+    /// (start_places.reserve) again. A place given back, refused or older asks the hub as before.
     pub(super) async fn keep_start_place(
         &self,
         attempt: &Value,
