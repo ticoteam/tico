@@ -993,6 +993,14 @@ fn strays_of(claude: u32, kept: &[u32]) -> Vec<u32> {
     strays
 }
 
+/// Stops Claude (`claude`) where it is, if it is still the child of its reaping parent (`reaper`).
+fn hold(claude: u32, reaper: u32) {
+    if parents().get(&claude) == Some(&reaper) {
+        // SAFETY: Claude, the reaping parent's child a moment ago.
+        unsafe { libc::kill(claude as i32, libc::SIGSTOP) };
+    }
+}
+
 /// The pid of each shell Claude (`claude`) runs for one of `tasks`, by the output file Claude points its stdout at
 /// (`.../tasks/<task_id>.output`).
 fn shells_of(claude: u32, tasks: &[Value]) -> Vec<Value> {
@@ -3117,7 +3125,7 @@ impl ClaudeHost {
     /// The turn has waited its bound on nothing but its shells: it ends as completed and its shells run on. Claude is
     /// killed outright, since a stop lets it end them first.
     async fn end_waiting(&self) -> bool {
-        let (pid, held, waited) = {
+        let (pid, reaper, held, waited) = {
             let mut inner = self.inner();
             let inner = &mut *inner;
             let Some(p) = inner.pipe.as_mut() else {
@@ -3151,7 +3159,9 @@ impl ClaudeHost {
                 Some(path) => crate::reap::claude(path),
                 None => p.pid,
             };
-            (claude, held, p.wait.unwrap_or_default())
+            // The parent that is to learn the shells' exit codes.
+            let reaper = p.reaping.as_ref().and(p.pid);
+            (claude, reaper, held, p.wait.unwrap_or_default())
         };
         // `ps` and `lsof` (per shell, on a Mac) run on the blocking pool, not on one of the runtime's async workers, and
         // the strays they find are stopped there too, with no await between finding and signalling them.
@@ -3161,6 +3171,11 @@ impl ClaudeHost {
         let (kept, strays) = crate::util::off_worker(move || {
             #[cfg(test)]
             tests::before_discovery(&host);
+            // Claude is held still from here until it is killed: it reaps a shell that ends meanwhile, and the exit code
+            // would go with it. A shell it cannot reap goes to the reaping parent when Claude dies.
+            if let (Some(claude), Some(reaper)) = (pid, reaper) {
+                hold(claude, reaper);
+            }
             let kept = pid.map(|pid| shells_of(pid, &tasks)).unwrap_or_default();
             let kept_pids: Vec<u32> = kept
                 .iter()
@@ -3192,6 +3207,10 @@ impl ClaudeHost {
                     }
                     None => p.stopper.kill(),
                 }
+            } else if let (Some(claude), Some(_)) = (pid, reaper) {
+                // The turn was cut short meanwhile. What stops it asks Claude to end first.
+                // SAFETY: SIGCONT does nothing to a process that runs.
+                unsafe { libc::kill(claude as i32, libc::SIGCONT) };
             }
             (ids, reaping)
         };
