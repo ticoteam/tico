@@ -2481,7 +2481,8 @@ pub async fn worktree_base(
     }
     // A clone found here without Tico's mark is a person's own. It is marked as theirs, so that Tico never deletes it.
     let mut theirs = false;
-    if path.exists() {
+    let cloned = !path.exists();
+    if !cloned {
         if !real_dir(&path.join(".git")) {
             return Err("Base clone folder is not a Git repository".into());
         }
@@ -2668,6 +2669,12 @@ pub async fn worktree_base(
         }
     }
     let mut branch = repo.get("default_branch").map(text_of).unwrap_or_default();
+    // Nobody has said which branch it is, and the base clone knows only which one it was at the last worktree.
+    if branch.is_empty() && mirror_url.is_empty() && !cloned {
+        if let Some(found) = origin_default(&path, &local_env, &extra).await {
+            branch = found;
+        }
+    }
     if branch.is_empty() {
         let out = g(
             s(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]),
@@ -2686,23 +2693,35 @@ pub async fn worktree_base(
     {
         return Err("Repository default branch is missing; refresh Repositories".into());
     }
-    let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let mut args = extra.clone();
-    args.extend(s(&[
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--",
-        &source,
-        &spec,
-    ]));
-    let fetched = g(
-        args,
-        local_env.clone(),
-        if mirror_url.is_empty() { 15 } else { 30 },
-    )
-    .await;
+    let fetch = |branch: &str| {
+        let mut args = extra.clone();
+        args.extend(s(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            &source,
+            &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+        ]));
+        g(
+            args,
+            local_env.clone(),
+            if mirror_url.is_empty() { 15 } else { 30 },
+        )
+    };
+    let mut fetched = fetch(&branch).await;
+    if mirror_url.is_empty() && fetched.as_ref().is_ok_and(|o| !o.ok()) {
+        // The server's name can be from before a rename. The old branch's last known commit is still here, and a
+        // worktree must not start from it while origin says another branch is the default.
+        if let Some(found) = origin_default(&path, &local_env, &extra)
+            .await
+            .filter(|found| *found != branch)
+        {
+            branch = found;
+            fetched = fetch(&branch).await;
+        }
+    }
     let (ok, fetch_error) = match fetched {
         Ok(o) if o.ok() => (true, String::new()),
         Ok(o) => (
@@ -2773,6 +2792,21 @@ pub async fn worktree_base(
         return Err("Could not record base default branch".into());
     }
     Ok((path, branch))
+}
+
+/// The default branch the base clone's origin names now. None when it does not answer or names none.
+async fn origin_default(path: &Path, env: &Env, settings: &[String]) -> Option<String> {
+    let mut args: Vec<&str> = settings.iter().map(String::as_str).collect();
+    args.extend(["ls-remote", "--symref", "--", "origin", "HEAD"]);
+    let head = gitrun::remote_ungated_as_bot(path, env, &args, 15)
+        .await
+        .ok()?;
+    let name = symref_branch(&head.stdout).filter(|name| head.ok() && !name.starts_with('-'))?;
+    // A name read from a remote goes into a refspec from here on.
+    gitrun::bare(env, &["check-ref-format", "--branch", &name], 15)
+        .await
+        .is_ok_and(|o| o.ok())
+        .then_some(name)
 }
 
 /// Clone into a new `path`: None, or why not (git's own reason). What a failed clone left is removed.
@@ -4826,6 +4860,101 @@ mod tests {
             for made in ["workspace", "state"] {
                 std::fs::remove_dir_all(f.root.join(made)).unwrap();
             }
+        }
+    }
+
+    /// A base clone with no mirror (this computer's own git sign-in) reads its origin itself. `named` is the branch
+    /// the server says, when it says one.
+    #[tokio::test]
+    async fn a_worktree_without_a_mirror_starts_from_the_default_branch_origin_has_now() {
+        let f = RepoFixture::new().await;
+        let name = format!("file://{}", f.remote.display());
+        let workspace = f.root.join("workspace");
+        let asked = |named: Option<&str>| {
+            json!({"full_name": name, "machine_git": true, "default_branch": named})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        // (what the server says, whether the old branch stays on origin beside the new default)
+        for (named, kept) in [(None, false), (Some("main"), false), (None, true)] {
+            let case = format!("named: {named:?}, kept: {kept}");
+            let (base, branch) = worktree_base(&workspace, &mut asked(named), &f.env)
+                .await
+                .unwrap();
+            assert_eq!(branch, "main", "{case}");
+            let old = sh(&base, &["rev-parse", "refs/remotes/origin/main"]);
+
+            if kept {
+                sh(&f.remote, &["branch", "trunk", "main"]);
+                sh(&f.remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+            } else {
+                sh(&f.remote, &["branch", "-m", "main", "trunk"]);
+            }
+            let head = commit(&f.seed, &case);
+            sh(&f.seed, &["push", "-q", "origin", "HEAD:trunk"]);
+            let mut repo = asked(named);
+            let (_, branch) = worktree_base(&workspace, &mut repo, &f.env).await.unwrap();
+            assert_eq!(branch, "trunk", "{case}");
+            assert!(repo.get("fetch_warning").is_none(), "{case}: {repo:?}");
+            assert_eq!(
+                sh(&base, &["rev-parse", "refs/remotes/origin/trunk"]),
+                head,
+                "{case}"
+            );
+            assert_eq!(
+                sh(&base, &["symbolic-ref", "refs/remotes/origin/HEAD"]),
+                "refs/remotes/origin/trunk",
+                "{case}"
+            );
+            // Commits seen on the old branch still count as published: its last known place is not taken away.
+            assert_eq!(
+                sh(&base, &["rev-parse", "refs/remotes/origin/main"]),
+                old,
+                "{case}"
+            );
+
+            std::fs::remove_dir_all(&workspace).unwrap();
+            if kept {
+                sh(&f.remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+                sh(&f.remote, &["branch", "-D", "trunk"]);
+            } else {
+                sh(&f.remote, &["branch", "-m", "trunk", "main"]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worktree_without_a_mirror_uses_the_last_known_branch_when_origin_cannot_say() {
+        let f = RepoFixture::new().await;
+        let name = format!("file://{}", f.remote.display());
+        let workspace = f.root.join("workspace");
+        let asked = |named: Option<&str>| {
+            json!({"full_name": name, "machine_git": true, "default_branch": named})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        let (base, _) = worktree_base(&workspace, &mut asked(None), &f.env)
+            .await
+            .unwrap();
+        let head = commit(&f.seed, "later");
+        sh(&f.seed, &["push", "-q", "origin", "main"]);
+        // Origin's HEAD names a branch it does not have, so it says no default branch; main is still there.
+        sh(&f.remote, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+        let mut repo = asked(None);
+        let (_, branch) = worktree_base(&workspace, &mut repo, &f.env).await.unwrap();
+        assert_eq!(branch, "main");
+        assert!(repo.get("fetch_warning").is_none(), "{repo:?}");
+        assert_eq!(sh(&base, &["rev-parse", "refs/remotes/origin/main"]), head);
+
+        std::fs::rename(&f.remote, f.root.join("away.git")).unwrap();
+        for named in [None, Some("main")] {
+            let mut repo = asked(named);
+            let (_, branch) = worktree_base(&workspace, &mut repo, &f.env).await.unwrap();
+            assert_eq!(branch, "main");
+            assert!(text_of(&repo["fetch_warning"]).contains("Could not refresh origin"));
+            assert_eq!(sh(&base, &["rev-parse", "refs/remotes/origin/main"]), head);
         }
     }
 

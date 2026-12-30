@@ -786,7 +786,7 @@ def preparable(c, row, detail):
 
 def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
     rows = {r['id']: r for r in inventory(c, who.runner_id)}
-    saved = []  # left-behind checkouts this computer has just saved and removed
+    saved = []  # checkouts this computer has just saved and removed
     for report in reports or []:
         row = rows.get(report.link_id)
         if not row:
@@ -924,8 +924,7 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
         if report.state == 'removed' and not stale and detail.get('cleanup_requested'):
             if row['state'] != 'removed':
                 released_event(c, row, detail)
-                if left_behind(c, row, who.runner_id):
-                    saved.append(row['id'])
+                saved.append(row['id'])
             detail['removed_by'] = 'cleanup'
         reported = report.model_dump(
             exclude_none=True,
@@ -1128,6 +1127,8 @@ def heartbeat(c, who, reports, capable, default_org="", live_tasks=None):
             and not (detail.get('current_branch') or detail.get('last_commit'))
         ):  # nothing reported on disk
             cancel_pending(c, row, detail, 'No longer needed: ' + reason)
+            if away and detail.get('recovery'):
+                carry_over(c, row['id'], who.runner_id)  # the bot moved on before its saved work was set up here
             continue
         # A tree released in this same pass is not told to retry its setup: the retry would only be removed again.
         if (
@@ -1373,8 +1374,10 @@ def follow_replacement(c, gone, computer, bots):
 def carry_over(c, link_id, computer):
     """A left-behind checkout `computer` has just saved and removed: an open task its bot still owns gets it back on
     the bot's current computer, as the same queued recovery a retired computer's checkout gets (runner-rs
-    recover_retired: the task branch or the newer wip/ copy this computer pushed). A finished task, or one that changed
-    hands, gets nothing back: reopening it restores the checkout, and a new owner adds its own."""
+    recover_retired: the task branch or the newer wip/ copy this computer pushed). That is `computer` itself when the
+    bot came back while it was being removed. A finished task, or one that changed hands, gets nothing back: reopening
+    it restores the checkout, and a new owner adds its own. Called once, by whichever report of the removal comes
+    first: the task link's or the heartbeat's."""
     row = c.execute(
         f"SELECT l.*,{WORKTREE_OWNER} AS owner_id,t.status AS task_status,t.owner_id AS task_owner "
         "FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE l.id=? AND l.state='removed' AND l.computer_id=?",
@@ -1383,7 +1386,8 @@ def carry_over(c, link_id, computer):
     if not row or not row['repo'] or row['task_status'] in CLOSED or row['owner_id'] != row['task_owner']:
         return False
     detail = json.loads(row['detail'] or '{}')
-    if detail.get('delete_requested') or not (to := left_behind(c, dict(row), computer)):
+    to = home_computer(c, H.actor_id(row['owner_id'])) if H.is_bot(row['owner_id'] or '') else None
+    if detail.get('delete_requested') or not to or to == computer and not detail.get('left_behind'):
         return False
     _recovery(row, detail)
     _reallocate(c, row, detail, to, row['owner_id'])
@@ -1868,6 +1872,8 @@ def update(request: Request, tid: str, link_id: str, body: Update, deps: Injecte
             'UPDATE task_links SET ' + ','.join(k + '=?' for k in fields) + ' WHERE id=?',
             (*fields.values(), link_id),
         )
+        if body.cleanup and body.state == 'removed' and link['state'] != 'removed':
+            carry_over(c, link_id, who.runner_id)
         # A worktree set up, failed or removed may be what a waiting task needs, or the place it waits for.
         owner = detail.get('owner') or H.task(c, task_id)['owner_id']
         waits.serve(c, [owner], store.settings.github_owner)
