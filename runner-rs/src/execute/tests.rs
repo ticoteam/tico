@@ -3645,22 +3645,25 @@ async fn claude_rig_each_turn(
     let (url, seen, server) = recording_server().await;
     let path = dir.join("runner.json");
     std::fs::write(&path, json!({"url": url, "token": "synthetic", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
-    let config = crate::config::Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    let runner = Arc::new(Runner::new(
-        config,
-        client,
-        crate::state::State::open(&dir.join("state")).unwrap(),
-    ));
+    let start = || {
+        let config = crate::config::Config::load(&path).unwrap();
+        let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let state = crate::state::State::open(&dir.join("state")).unwrap();
+        Arc::new(Runner::new(config, client, state))
+    };
+    let mut runner = start();
     for (n, turn) in turns.iter().enumerate() {
         before_turn(n, &dir.join("projects"));
+        if turn["restarts"] == true {
+            runner = start();
+        }
         let mut config = json!({"runtime": "claude", "harness": "claude", "model": "synthetic-primary", "session": "bot"});
         config.as_object_mut().unwrap().extend(
             turn.as_object()
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|(k, _)| k != "attempt" && k != "dies"),
+                .filter(|(k, _)| !["attempt", "dies", "restarts"].contains(&k.as_str())),
         );
         let mut attempt = json!({"id": format!("a-claude-{n}"), "job_id": format!("j{n}"), "bot": "ops", "token": "synthetic-turn", "lease_seconds": 120,
                              "conversation": {"id": "c1", "kind": "chat"},
@@ -6998,7 +7001,7 @@ fn notes_ready(projects: &Path, first: &str, later: usize) {
 }
 
 /// A turn that commits its own token, then one for each of `later`, a token of its own each, that commits an innocent
-/// note in the same checkout. The remote is `remote.git` in the returned folder.
+/// note in the same checkout, on a runner started again. The remote is `remote.git` in the returned folder.
 async fn turns_after_a_leak(
     place: Value,
     later: &[&str],
@@ -7007,7 +7010,7 @@ async fn turns_after_a_leak(
     let turns: Vec<Value> = [LEAKED]
         .iter()
         .chain(later)
-        .map(|token| json!({"session": "task", "attempt": {"token": token}}))
+        .map(|token| json!({"session": "task", "restarts": true, "attempt": {"token": token}}))
         .collect();
     let (_, _, completions, _, _, dir) = claude_rig_each_turn(
         &turns,
@@ -7035,18 +7038,15 @@ fn assert_held(dir: &Path, checkout: &Path) {
     assert!(!sent.contains(LEAKED), "the secret went out: {sent}");
 }
 
-/// The next turn in a checkout holds back the commit an earlier one left there and says so, whether it was given the
-/// secret in it or not.
+/// The next turn in a checkout holds back the commit an earlier one left there, whether it was given the secret in it or
+/// not. The turn that made the commit said so, and nothing else is held, so this one says nothing.
 async fn next_turn_holds_it(place: Value, checkout: &str) {
     for token in [LEAKED, "synthetic-other-value"] {
         let (completions, dir) = turns_after_a_leak(place.clone(), &[token], |_, _| ()).await;
         assert_eq!(completions[1]["outcome"], "completed", "{completions:?}");
         assert_held(&dir, &dir.join("projects").join(checkout));
         let said = text_of(&completions[1]["text"]);
-        assert!(
-            said.contains("not pushed: an earlier commit contains a secret"),
-            "{token}: {said}"
-        );
+        assert!(!said.contains("not pushed"), "{token}: {said}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -7117,21 +7117,34 @@ async fn a_secret_committed_before_the_runner_died_does_not_go_out_when_it_start
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The turns after it in its checkout hold the commit, whether they were granted the secret in it or not.
+/// The turns after it in its checkout hold the commit, whether they were granted the secret in it or not. The first says
+/// why, and a later one only when it knows more.
 async fn later_turns_hold_it(place: Value, checkout: &str) {
     let first = format!("key={LEAKED}\n");
-    for later in [&[false][..], &[true], &[true, false]] {
+    let unchecked =
+        "not pushed: what a turn that was cut off committed is not checked for secrets yet";
+    let secret = "not pushed: an earlier commit contains a secret";
+    for (later, expected) in [
+        (&[false][..], Some(unchecked)),
+        (&[false, false], None),
+        (&[false, true], Some(secret)),
+        (&[true], Some(secret)),
+        (&[true, false], None),
+    ] {
         let (completions, dir) = turns_after_a_death(place.clone(), &first, later).await;
         let last = completions.last().unwrap();
         assert_eq!(last["outcome"], "completed", "{completions:?}");
         assert_held(&dir, &dir.join("projects").join(checkout));
-        let expected = if later[0] {
-            "not pushed: an earlier commit contains a secret"
-        } else {
-            "not pushed: what a turn that was cut off committed is not checked for secrets yet"
-        };
         let said = text_of(&last["text"]);
-        assert!(said.contains(expected), "{later:?}: {said}");
+        assert_eq!(
+            said.matches("not pushed").count(),
+            usize::from(expected.is_some()),
+            "{later:?}: {said}"
+        );
+        assert!(
+            said.contains(expected.unwrap_or("Done.")),
+            "{later:?}: {said}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

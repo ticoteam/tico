@@ -2101,13 +2101,30 @@ impl Runner {
                         reasons.insert(name, why);
                     }
                 }
-                let who = bot.clone();
-                for name in self
+                let (who, checkout) = (bot.clone(), execution_path.display().to_string());
+                let kept: Vec<(String, String)> = tree
+                    .held
+                    .iter()
+                    .chain(&unchecked)
+                    .map(|cause| (cause.clone(), String::new()))
+                    .collect();
+                // The reply of a turn that goes on later may reach nobody, so the one it ends with says it.
+                let goes_on = drove.yielded;
+                let (left_out, untold) = self
                     .state
-                    .off(move |s| s.unreported(&who, &stamps))
-                    .await
-                    .unwrap_or_default()
-                {
+                    .off(move |s| {
+                        let left_out = s.unreported(&who, &stamps).unwrap_or_default();
+                        let told = if goes_on {
+                            None
+                        } else {
+                            s.unreported(&checkout, &kept).ok()
+                        };
+                        let untold =
+                            told.unwrap_or_else(|| kept.into_iter().map(|(c, _)| c).collect());
+                        (left_out, untold)
+                    })
+                    .await;
+                for name in left_out {
                     let line = format!("left out of the commit: {name} ({})", reasons[&name]);
                     reply = if reply.is_empty() {
                         line
@@ -2115,22 +2132,31 @@ impl Runner {
                         format!("{reply}\n\n{line}")
                     };
                 }
-                if tree.committed || tree.held || unchecked {
-                    committed_secret = true;
-                    let why = if tree.committed {
-                        "a commit made this turn contains a secret"
-                    } else if tree.held {
-                        "an earlier commit contains a secret"
-                    } else {
-                        "what a turn that was cut off committed is not checked for secrets yet"
-                    };
+                committed_secret = tree.committed || !tree.held.is_empty() || !unchecked.is_empty();
+                if committed_secret {
+                    log(&format!(
+                        "Tico runner: {bot}: nothing was pushed: a commit contains a secret or is not checked for one"
+                    ));
+                }
+                // The turn that made the commit always says so, and a later one only what no reply said yet.
+                let mut whys = vec![];
+                if tree.committed {
+                    whys.push("a commit made this turn contains a secret");
+                } else if untold.iter().any(|cause| tree.held.contains(cause)) {
+                    whys.push("an earlier commit contains a secret");
+                }
+                if untold.iter().any(|cause| unchecked.contains(cause)) {
+                    whys.push(
+                        "what a turn that was cut off committed is not checked for secrets yet",
+                    );
+                }
+                for why in whys {
                     let line = format!("not pushed: {why}");
                     reply = if reply.is_empty() {
                         line
                     } else {
                         format!("{reply}\n\n{line}")
                     };
-                    log(&format!("Tico runner: {bot}: {why}; nothing was pushed"));
                 }
             }
         }

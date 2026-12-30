@@ -167,15 +167,15 @@ pub(crate) async fn scrub_changes(
 }
 
 /// Look through what turn `run` committed in the other checkouts it was given too, and drop its marks (`redact::mark`).
-/// `marked` is every checkout and the commit the turn started from, its own first, which `looked` says was read. Whether
-/// that one still has commits nobody has checked.
+/// `marked` is every checkout and the commit the turn started from, its own first, which `looked` says was read. What
+/// that one still has that nobody has checked, by names that stay the same from turn to turn.
 pub(crate) async fn commits_checked(
     r: &Arc<Redactor>,
     run: &str,
     granted: &std::collections::BTreeSet<String>,
     marked: Vec<(std::path::PathBuf, String)>,
     looked: bool,
-) -> bool {
+) -> Vec<String> {
     let (r, run, granted) = (r.clone(), run.to_string(), granted.clone());
     crate::util::off_worker(move || {
         let mut left = vec![];
@@ -185,9 +185,13 @@ pub(crate) async fn commits_checked(
             } else {
                 r.look(root, since).1
             };
-            left.push(!looked || redact::checked(root, &run, &granted));
+            left.push(if looked {
+                redact::checked(root, &run, &granted)
+            } else {
+                vec!["its commits could not be read".to_string()]
+            });
         }
-        left.first() == Some(&true)
+        left.into_iter().next().unwrap_or_default()
     })
     .await
 }

@@ -602,7 +602,8 @@ impl State {
     }
 
     /// The files in `files` (path, stamp) not yet reported for this bot at that stamp; remembers them all, and
-    /// forgets a file gone from the list so it is reported again if it comes back.
+    /// forgets a file gone from the list so it is reported again if it comes back. What keeps a checkout's commits from
+    /// being pushed is kept the same way, under the checkout's path instead of a bot.
     pub fn unreported(&self, bot: &str, files: &[(String, String)]) -> Result<Vec<String>, String> {
         self.with(|c| {
             let tx = c.transaction()?;
