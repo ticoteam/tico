@@ -387,6 +387,25 @@ impl Keeper {
         n
     }
 
+    /// Stop the longest-idle session whose background work, if any, has ended, in the background (`prune_later`):
+    /// memory is short and a turn waits for it. False when there is none.
+    pub fn end_oldest(&self) -> bool {
+        let ending = {
+            let mut state = lock(&self.state);
+            let oldest = state
+                .kept
+                .iter()
+                .filter(|(_, k)| !k.background.as_ref().is_some_and(|busy| busy()))
+                .min_by_key(|(_, k)| k.used)
+                .map(|(thread, _)| thread.clone());
+            let out = oldest.and_then(|t| state.kept.remove(&t));
+            self.counted(&mut state, out.into_iter().collect())
+        };
+        let any = !ending.is_empty();
+        self.end_later(ending);
+        any
+    }
+
     /// The sessions to stop as of `now` (`overdue`), after `put` is kept in place of the one it replaces, taken out of
     /// `kept` and counted ending for their threads in the same critical section (`settled`).
     fn take_out(&self, now: Instant, close: bool, put: Option<Kept>) -> Vec<(Kept, Ending)> {
@@ -965,6 +984,24 @@ mod tests {
         k.put("thread-e", key("a"), Fake::default(), None).await;
         k.prune(true).await;
         assert_eq!((k.count(), killed.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn a_wait_for_memory_ends_the_longest_idle_session_without_background_work() {
+        let k = Keeper::new(std::env::temp_dir().join("tico-keeper-unused"), 8);
+        let busy = Fake::default();
+        busy.busy.store(true, Ordering::SeqCst);
+        let (a, b) = (Fake::default(), Fake::default());
+        let (a_stops, b_stops) = (a.stops.clone(), b.stops.clone());
+        k.put("thread-busy", key("a"), busy, None).await;
+        k.put("thread-a", key("a"), a, None).await;
+        k.put("thread-b", key("a"), b, None).await;
+        assert!(k.end_oldest());
+        assert!(settled(|| a_stops.load(Ordering::SeqCst) == 1).await);
+        assert_eq!((k.count(), b_stops.load(Ordering::SeqCst)), (2, 0));
+        assert!(k.end_oldest());
+        assert!(!k.end_oldest(), "background work stays");
+        k.prune(true).await;
     }
 
     #[tokio::test]

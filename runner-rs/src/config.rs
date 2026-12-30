@@ -170,11 +170,33 @@ fn cgroup_memory() -> Option<u64> {
 /// cgroups (v2) are mounted. A limit on any of them holds for all below it. In a container `own` can name a path of the
 /// computer outside it, which is not there to read; the container's own limit is then at `root`.
 fn lowest_memory(own: &str, root: &Path) -> Option<u64> {
-    let path = own.lines().find_map(|l| l.strip_prefix("0::"))?;
-    Path::new(path.trim_start_matches('/'))
-        .ancestors()
-        .flat_map(|dir| ["memory.max", "memory.high"].map(|file| root.join(dir).join(file)))
-        .filter_map(|file| std::fs::read_to_string(file).ok()?.trim().parse().ok())
+    cgroups(own, root)
+        .iter()
+        .filter_map(|dir| memory_limit(dir))
+        .min()
+}
+
+/// The folders of the cgroups `lowest_memory` reads, the process's own first.
+pub(crate) fn cgroups(own: &str, root: &Path) -> Vec<PathBuf> {
+    let path = own.lines().find_map(|l| l.strip_prefix("0::"));
+    path.map(|path| Path::new(path.trim_start_matches('/')))
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .map(|dir| root.join(dir))
+        .collect()
+}
+
+/// The memory the cgroup in `dir` may use, in bytes; None without a limit of its own.
+pub(crate) fn memory_limit(dir: &Path) -> Option<u64> {
+    ["memory.max", "memory.high"]
+        .iter()
+        .filter_map(|file| {
+            std::fs::read_to_string(dir.join(file))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
         .min()
 }
 

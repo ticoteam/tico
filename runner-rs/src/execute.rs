@@ -42,6 +42,7 @@ pub use history::{publish_history, pull_repo, push_repo};
 pub use meter::billing_for;
 use meter::served;
 pub(crate) use meter::{count, Meter};
+pub(crate) use start::Starting;
 
 /// A run with no max_run_minutes of its own may last a day (backend run_diagnostics MAX_RUN_MINUTES), as long as the Gateway
 /// already holds a run to: long builds and reviews finish in one turn. A computer that goes quiet loses its lease in minutes.

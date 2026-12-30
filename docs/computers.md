@@ -151,7 +151,10 @@ From 20%, Tico also ends an agent's search over the whole computer (`find /`) th
 
 The Linux runner also checks current memory before starting a harness or preparing its thread, including when a
 fallback is the first harness for the turn. Its local hold uses the same 85% and 80% thresholds, even with diagnostics
-off. While waiting it gives its start place back and keeps its delivery lease. The run, Computers and Health say
+off. It reads whichever leaves the least room: the computer, or the memory limit of a container, a service or the
+slice turns run in. A turn that started in the last 20 seconds counts as 300 MB still to come, so a burst starts only
+as many turns as fit and the others wait; one turn alone may always start. While turns wait for memory, the runner
+ends the harnesses it keeps between turns, longest idle first, except those with background work. While waiting it gives its start place back and keeps its delivery lease. The run, Computers and Health say
 **waiting: computer busy: memory N%**. Memory admission ends only when a harness process actually launches or the turn
 acquires a live pooled process. Preparing a lazy host or its thread (such as Claude before its first send) does not
 cross that boundary: waits for sign-in renewal still check current memory before launching. The runner reports an

@@ -75,6 +75,10 @@ pub struct Runner {
     pub places: Mutex<HashSet<String>>,
     /// Fresh Linux memory readings hold preparation at 85% until below 80%, independently of diagnostics.
     pub(crate) memory_hold: Mutex<bool>,
+    /// Turns that got their place moments ago, whose memory a reading does not show yet (execute/start.rs).
+    pub(crate) starting: Mutex<Vec<crate::execute::Starting>>,
+    /// When a kept harness was last let go for a start that waits for memory.
+    pub(crate) idle_freed: Mutex<Option<Instant>>,
     /// The disk of the runner's state is too full to take work (`holds_for_disk`).
     disk_hold: AtomicBool,
     /// Fresh Linux PSI memory pressure (`some avg10`) holds preparation at 10% until below 5%.
@@ -283,6 +287,8 @@ impl Runner {
             active: Mutex::new(HashSet::new()),
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
+            starting: Mutex::default(),
+            idle_freed: Mutex::default(),
             disk_hold: AtomicBool::new(false),
             psi_hold: Mutex::new(false),
             push_lock: tokio::sync::Mutex::new(()),

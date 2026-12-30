@@ -946,7 +946,7 @@ pub struct Pool {
     limit: usize,
     idle: Duration,
     kept: Mutex<HashMap<String, Kept>>,
-    /// Background `Kept::end` tasks spawned by `prune(false)`, joined on `prune(true)`.
+    /// Background `Kept::end` tasks (`end_later`), joined on `prune(true)`.
     ending: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1071,6 +1071,27 @@ impl Pool {
         true
     }
 
+    /// Stop the longest-idle process, whatever it holds, off the caller's path: memory is short and a turn waits for it.
+    pub fn end_oldest(&self) -> bool {
+        let oldest = {
+            let mut kept = self.kept();
+            let thread = kept
+                .iter()
+                .min_by_key(|(_, k)| k.used)
+                .map(|(t, _)| t.clone());
+            thread.and_then(|t| kept.remove(&t))
+        };
+        let Some(oldest) = oldest else { return false };
+        self.end_later(oldest);
+        true
+    }
+
+    fn end_later(&self, k: Kept) {
+        let mut ending = self.ending.lock().unwrap_or_else(|p| p.into_inner());
+        ending.retain(|h| !h.is_finished());
+        ending.push(tokio::spawn(k.end()));
+    }
+
     /// Stop the processes past their idle time, dead, or over the limit (oldest first); every one with `close`.
     pub async fn prune(&self, close: bool) {
         let stopping: Vec<Kept> = {
@@ -1095,9 +1116,7 @@ impl Pool {
             if close || k.held.is_empty() {
                 k.end().await
             } else {
-                let mut ending = self.ending.lock().unwrap_or_else(|p| p.into_inner());
-                ending.retain(|h| !h.is_finished());
-                ending.push(tokio::spawn(k.end()));
+                self.end_later(k);
             }
         }
         if close {
