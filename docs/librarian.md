@@ -102,9 +102,10 @@ In **Library > Files**, use **Add > Connect source** to link a source or **Add >
 a file ([Docs](docs.md#external-sources)).
 
 The guided setup is still in the API (`backend/librarian_setup.py`; what a person chose is their own row in `preferences`).
-`docs.show` is true while Docs holds nothing a person wrote or linked (the Librarian's own `_librarian/` map and `FAQ.md` do not
-count), no setup task was filed and the person has not skipped it. Posting `sources` and a `note` adds each link as a source at
-once and files one task, "Set up Docs", to the Librarian. Its `playbooks/docs-setup.md` walks each source, builds the map
+`docs.show` is true when the Librarian is available, Docs holds nothing a person wrote or linked (the Librarian's own
+`_librarian/` map and `FAQ.md` do not count), no setup task was filed and the person has not skipped it.
+Posting `sources` and a `note` adds each link as a source and files one task, "Set up Docs", to the Librarian.
+Its `playbooks/docs-setup.md` walks each source, builds the map
 (`_librarian/index.md`, `where-things-live.md`, `glossary.md`) and lists in `_librarian/missing.md` any place it could not read, with
 what a person can do about it. `{skip: true}` is the person's own choice.
 

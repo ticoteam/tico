@@ -169,8 +169,9 @@ The code is `backend/docs.py` (with `backend/docs_import.py` for file conversion
 ## Archived docs
 
 Archive removes a doc from the active list and search. To bring one back, choose **More > Show archived** in
-**Library > Files**, then **Restore** in that doc's own **More** menu. An archived doc does not open from the list. Restore
-keeps its history; if another doc has taken its path, Tico gives the restored doc a new path.
+**Library > Files**, then **Restore** in that doc's own **More** menu. An archived doc does not open from the list.
+Restoring a doc keeps its history. If another active doc uses the same path, Tico refuses the restore and leaves the
+doc archived.
 
 ## Source API
 
