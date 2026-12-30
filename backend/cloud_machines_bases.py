@@ -243,10 +243,11 @@ def forget(c: Any, key: Any):
     """Its Pool gave up Base `key`, and HQ has no machine of it and is making none. A later Base may take its number, so nothing of this
     one stays for it. Base 1's row stays for the settings it holds, but not for the refusal of a slot nobody wants."""
     from .cloud_machines_autoscale import SLOT_JOB_KEY
+    from .pool_scheduler import STARVED_KEY, TOOK_KEY
 
     CM = _CM()
     c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (key,))
-    marks = (SLOT_JOB_KEY, MOVED_KEY, GENTLE_KEY, CM.REPLACES_KEY, CM.HELD_KEY)
+    marks = (STARVED_KEY, TOOK_KEY, SLOT_JOB_KEY, MOVED_KEY, GENTLE_KEY, CM.REPLACES_KEY, CM.HELD_KEY)
     c.executemany("DELETE FROM registry_metadata WHERE key=?", [(mark + key,) for mark in marks])
     c.execute(
         "DELETE FROM enrollments WHERE code_hash IN (SELECT code_hash FROM cloud_machine_codes WHERE bot=?)", (key,)

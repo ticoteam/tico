@@ -183,13 +183,18 @@ this.
     takes priority over the readiness report. A missing reading alone does not hold work. Health, the chat and
     the Turns line name the hold (`disk_full` in `backend/wait_reasons.py`). The old computer also checks for
     [generated files left after moves](worktrees.md#low-disk).
-  - **Out of room.** Work never waits on an exhausted computer while another of the Pool has room. Under the hard
-    disk floor, every look moves one bot with waiting work, once its running turns end, to a computer that is up and has
-    room. When none has, work stuck there for 10 minutes wakes a sleeping one with room, and on Auto adds a Tico machine
-    (`disk_full`) when every computer is low. A computer that holds new turns for its CPU, its memory or missing readings gives up
-    one bot whose work has waited 10 minutes, every five minutes, to a computer that is up. Such a bot's task worktrees
-    follow it: the old computer saves each to GitHub and removes it. A queued turn that must go on in a session saved on
-    the old computer stays queued, and the bot goes back for it once that computer is up with room and the bot is idle.
+  - **Out of room.** Work never waits on an exhausted computer while another of the Pool has room and can run it.
+    Under the hard disk floor, every look moves one bot with work that could start elsewhere, once its running turns
+    end, to a computer that is up and has room. After 10 unbroken minutes such work also wakes a sleeping one with
+    room, and on Auto adds a Tico machine (`disk_full`) when every computer is low. A computer that has held new turns
+    for its CPU, its memory or missing readings for 10 unbroken minutes gives up one such bot every five minutes, to a
+    computer that is up. A computer takes at most one of these bots a minute, so its next disk reading counts what the
+    last one brought. The bot's task worktrees follow it: the old computer saves each to GitHub and removes it, and a
+    turn on that task starts after that.
+  - **Saved sessions.** A queued turn that must go on in a session saved on the computer its bot left stays queued. The
+    bot goes back for it, when idle, once that computer can take it, awake or asleep, with at least 8% and 8 GB free.
+    Auto keeps a machine such a turn waits for, unless its disk is under that. If the computer is removed, the turn
+    starts fresh, or waits for a person when its run had already done some work.
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.

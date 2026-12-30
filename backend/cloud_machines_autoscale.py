@@ -258,6 +258,8 @@ def _asleep_for_good(c, m, bots, siblings, at):
         or compute_jobs.busy(c, rid)
         or compute_jobs.woken_for(c, m["key"])
         or any(scheduler.claimable_work(c, bot) for bot in bots)
+        # One nearly full takes no bot back, so a session saved there would keep it for ever.
+        or (not critical_disk(m["disk"]) and scheduler.awaited(c, rid))
     ):
         return False
     if not bots:
@@ -294,6 +296,8 @@ def _least_missed(c, pid, members, homes, paid, floor, disks, at):
     for key in sorted(
         reversed(keys), key=lambda k: (bool(bots[k]), members[k]["cloud"]["state"] != "stopped", len(bots[k]))
     ):
+        if members[key]["id"] and scheduler.awaited(c, members[key]["id"]):
+            continue
         rest = own + [k for k in paid if k != key]
         moving = bases.moving_bytes(members[key]["doc"], bots[key])
         if not bots[key] or (
