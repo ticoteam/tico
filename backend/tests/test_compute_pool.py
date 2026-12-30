@@ -630,12 +630,12 @@ def test_a_look_over_guests_takes_the_writer_only_to_recall_or_return_one(api, f
             "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
             (H.shift(H.now(), seconds=-3600), burst["runner_id"]),
         )
-    assert look() == ([{"notify": True}], "drain")  # gone offline: due back once its turn there ends
+    assert look() == ([{}], "drain")  # gone offline: due back once its turn there ends
     assert look() == ([], "drain")
     assert placement(store) == (burst["runner_id"], attempt["generation"])
     with store.transaction() as c:
         c.execute("UPDATE attempts SET state='completed',finished_at=? WHERE id=?", (H.now(), turn["id"]))
-    assert look() == ([{"notify": True}], None)
+    assert look() == ([{}], None)
     assert placement(store)[1] == attempt["generation"] + 1
     assert look() == ([], None)
 
