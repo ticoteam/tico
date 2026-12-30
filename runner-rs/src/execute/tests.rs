@@ -964,25 +964,27 @@ async fn a_codex_start_waits_for_the_ones_coming_up_and_a_stop_ends_the_wait() {
         .expect("one came up, so the next one starts")
         .unwrap();
     drop((up, started));
-    tokio::time::timeout(
+    let all = tokio::time::timeout(
         Duration::from_secs(5),
         runner.codex_starts.acquire_many(places as u32),
     )
     .await
     .expect("every start gives its turn back")
     .unwrap();
+    drop(all);
 
     let slow = CodexStart::hold(
         runner.codex_starts.clone().acquire_owned().await.unwrap(),
         Duration::from_millis(20),
     );
-    tokio::time::timeout(
+    let all = tokio::time::timeout(
         Duration::from_secs(5),
         runner.codex_starts.acquire_many(places as u32),
     )
     .await
     .expect("a slow start stops holding the others")
     .unwrap();
+    drop(all);
     drop(slow);
     std::fs::remove_dir_all(dir).unwrap();
 }
