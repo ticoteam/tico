@@ -605,6 +605,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
 
         loops = loops_registry.Loops(workers, stop)
         app.state.loops = loops
+        # The Slack gateway, a process of its own, rings this server's event streams through it.
+        from . import events
+
+        workers.task("other_processes", events.hear_other_processes(store, stop))
         workers.on_exit("loops_state", lambda: _forget_loops(app, loops))
         # Always runs: local 90-day retention must not depend on the inbound key or HQ (sync itself stays off).
         loops.start(app.state.inbound.periodic())

@@ -693,7 +693,7 @@ def openrouter_remove(request: Request, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     vault: Vault = request.app.state.vault
-    with deps.store.transaction(notify=True) as c:  # a key that goes tells the computers
+    with deps.store.transaction() as c:  # a key that goes tells the computers
         return openrouter_key.remove(c, _openrouter_admin(auth, c, who), vault, assistant)
 
 
@@ -707,7 +707,7 @@ def gateway_save(request: Request, body: M.GatewayConnectionSave, deps: Injected
     who = request.state.identity
     auth.domain(who)
     vault: Vault = request.app.state.vault
-    with store.transaction(notify=True) as c:  # a key that comes or goes tells the computers (_write)
+    with store.transaction() as c:  # a key that comes or goes tells the computers (_write)
         from .auth import validate_identity
 
         live = auth.fresh_identity(c, who)
@@ -739,7 +739,7 @@ def gateway_clear(request: Request, deps: Injected):
     settings = deps.settings
     who = request.state.identity
     auth.domain(who)
-    with store.transaction(notify=True) as c:  # a key that comes or goes tells the computers (_write)
+    with store.transaction() as c:  # a key that comes or goes tells the computers (_write)
         from .auth import validate_identity
 
         live = auth.fresh_identity(c, who)

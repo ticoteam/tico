@@ -36,16 +36,16 @@ the backlog once it reads again. One read sends at most READ_BYTES of events and
 the rest for the next read, so one poll's work and its payload stay bounded however busy the team is: it checks and
 builds only the changes that budget can carry, estimated from their stored sizes first (_within_budget).
 
-Delivery has no per-client polling. `Store.mutate` and `Store.write` ring an in-process doorbell
-after a write that logged changes commits; one shared reader per event loop also looks for
-changes every couple of seconds, for writes from other processes (the Slack gateway, the
-scheduler) and from code that writes outside those two. On a ring, the streams that are due are
+Delivery has no per-client polling. `Store.transaction`, which every write goes through, rings an in-process doorbell
+after a commit that logged changes, and another process (the Slack gateway) rings the server over a socket beside the
+database (backend/process_bell.py). One shared reader per event loop also looks every couple of seconds, only for a
+ring that got lost. On a ring, the streams that are due are
 served together (Rounds): one thread, one snapshot and one read of the newest changes, each stream
 then taking the rows after its own cursor and deciding them for its own viewer. A busy stream gathers what comes
 within its window into one read. A write that ends a turn, brings its first words or asks a person something cuts that
 window short for the streams that follow its conversation or thread, and for no others (Doorbell.gather).
 
-The write's own identity is stamped on its rows in the same transaction (`claim`), so a page
+The write's own identity is stamped on its rows in the same transaction (`sign`), so a page
 can say who changed something. Writes outside a request (the scheduler, a migration) stay
 unsigned.
 """
@@ -69,6 +69,7 @@ from fastapi.responses import StreamingResponse
 
 from . import api_routing
 from . import org_chain
+from . import process_bell
 from . import runs
 from . import read_cache
 from . import visuals as V
@@ -179,8 +180,8 @@ TOPICS = (
 )
 AGENT_TOPICS = ("messages", "threads")  # what an external agent's standing token may follow (outside a turn)
 KEEP_HOURS = 24  # a client away longer than this reads in full
-FALLBACK_SECONDS = 1.5  # the shared look for changes another process wrote
-RUNNER_FALLBACK_SECONDS = 5  # the same for computers' streams: work another process queued waits this long at most
+FALLBACK_SECONDS = 1.5  # the shared look for a ring that got lost (`ring`, `hear_other_processes`)
+RUNNER_FALLBACK_SECONDS = 5  # the same for computers' streams
 BACKLOG_MAX = 5000  # changes a stream may fall behind before it is reset rather than replayed (a slow consumer)
 POLL_THREADS = 4  # threads serving rounds of people's streams: one at a time per store (Rounds)
 ROUND_MAX = 512  # streams one round's snapshot serves; the rest wait for the next round
@@ -280,7 +281,7 @@ def _own(who):
 def tell_runners(c, kind, runners, params=()):
     """A `runner` row of `kind` for each computer `runners` (a SELECT of one column, `rid`, taking `params`) yields:
     the statement the change-log triggers run (`_tell`), written by the code that made the change, in its transaction.
-    A request's commit rings the computers' streams; a write outside one is found within RUNNER_FALLBACK_SECONDS."""
+    Its commit rings their streams (Store.transaction)."""
     c.execute(_tell(kind, runners), params)
 
 
@@ -290,14 +291,10 @@ def ask_renewals(c, bot):
     c.execute(_tell("renew", _RENEWING, "?1"), (bot,))
 
 
-def queue_voice_inputs(c, store, call_id, bot):
+def queue_voice_inputs(c, call_id, bot):
     """Wake the computer running this bot's resident voice session to read its inputs (a new turn, or its turn
     ended): written in the caller's transaction."""
-    inserted = c.execute(_QUEUE_VOICE_INPUTS, (call_id, bot))
-    if inserted.rowcount:
-        seq = inserted.lastrowid
-        # Transcription and the voice ticker write outside a request's change-log wrapper.
-        c.after_commit.append(lambda: runner_bell(store).observe(seq))
+    c.execute(_QUEUE_VOICE_INPUTS, (call_id, bot))
 
 
 def _trigger_sql(name, event, table, when, body):
@@ -365,22 +362,26 @@ def mark(c):
         return None
 
 
-def claim(c, since, actor):
-    """Sign the changes a write made with who made it, and return the newest change number (None
-    when the write logged nothing). The write holds the database's write lock from `mark` to
-    here, so every row after `since` is its own."""
+def sign(c, since, actor):
+    """Sign the changes a write made with who made it. The write holds the database's write lock from `mark` to here, so
+    every row after `since` is its own."""
+    if since is not None and actor:
+        c.execute("UPDATE changes SET actor=? WHERE seq>? AND actor IS NULL", (str(actor), since))
+
+
+def logged(c, since):
+    """What a transaction about to commit logged since `mark`, for `ring` after it: the newest change number and whom it
+    concerns, or None when it logged nothing."""
     if since is None:
         return None
-    if actor:
-        c.execute("UPDATE changes SET actor=? WHERE seq>? AND actor IS NULL", (str(actor), since))
     newest = c.execute("SELECT COALESCE(MAX(seq),0) FROM changes").fetchone()[0]
     if newest <= since:
         return None
-    logged = Logged(newest)
-    logged.runners = dict(c.execute(RUNNER_NEWS, (since,)).fetchall())
-    logged.runner = max(logged.runners.values(), default=None)
-    logged.ended = _ended_in(c, since)
-    return logged
+    found = Logged(newest)
+    found.runners = dict(c.execute(RUNNER_NEWS, (since,)).fetchall())
+    found.runner = max(found.runners.values(), default=None)
+    found.ended = _ended_in(c, since)
+    return found
 
 
 # A run event that is the reply's own words, as `_live_text` tells them.
@@ -418,7 +419,7 @@ def _ended_in(c, since):
     return found
 
 
-# The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
+# The newest `runner` row of each computer past a change number: what a write logged for them (logged), or what another
 # process wrote since the last look (RunnerDoorbell). On changes_runner_seq, so it reads only the entries past that
 # number and never the table: the planner would otherwise walk all of changes_runner for the grouping it is ordered by.
 RUNNER_NEWS = (
@@ -439,11 +440,58 @@ class Logged(int):
 
 def ring(store, seq):
     """After a commit that logged changes: wake the open streams, and the computers' only when the
-    write logged something for a computer, so run output never wakes a runner's stream."""
+    write logged something for a computer, so run output never wakes a runner's stream. The streams are the server's,
+    so any other process (the Slack gateway) rings it to look."""
     if seq:
         bell(store).ring(seq, getattr(seq, "ended", ()))
         if getattr(seq, "runner", None):
             runner_bell(store).ring_for(seq.runners)
+        if not store.hears_others:
+            process_bell.ring(store.settings.db_path, OTHERS)
+
+
+OTHERS = "events"  # the server's socket beside the database (backend/process_bell.py)
+OTHERS_RETRY_SECONDS = 30.0  # a server just replaced may still hold the socket
+
+
+async def hear_other_processes(store, stop):
+    """The server's side of `ring` from another process: look at once for what it wrote, until `stop`. Without the
+    socket the shared readers' looks still find it, within FALLBACK_SECONDS and RUNNER_FALLBACK_SECONDS."""
+    loop, stopped = asyncio.get_running_loop(), asyncio.create_task(stop.wait())
+
+    def look():
+        with store.read() as c:
+            return latest(c), runner_bell(store)._look(c)
+
+    try:
+        while not stopped.done():
+            with process_bell.listener(store.settings.db_path, OTHERS) as sock:
+                if sock is None:
+                    await asyncio.wait({stopped}, timeout=OTHERS_RETRY_SECONDS)
+                    continue
+                sock.setblocking(False)
+                store.hears_others = True
+                try:
+                    while True:
+                        rung = asyncio.ensure_future(loop.sock_recv(sock, 1))
+                        await asyncio.wait({rung, stopped}, return_when=asyncio.FIRST_COMPLETED)
+                        if stopped.done():
+                            rung.cancel()
+                            await asyncio.wait({rung})
+                            return
+                        rung.result()
+                        await asyncio.sleep(LEAD_SECONDS)  # writes that come together share one look
+                        process_bell.drain(sock)
+                        try:
+                            newest, computers = await asyncio.to_thread(look)
+                        except sqlite3.Error:
+                            continue
+                        bell(store)._noticed(newest)
+                        runner_bell(store)._noticed(computers)
+                finally:
+                    store.hears_others = False
+    finally:
+        stopped.cancel()
 
 
 def runner_latest(c):

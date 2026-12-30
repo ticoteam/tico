@@ -1718,10 +1718,10 @@ def _write(store: Any, booking_id: str, *, last: bool = False) -> None:
             failed, retryable = "", False
     if failed:
         if last or not retryable:
-            with store.transaction(notify=True) as c:
+            with store.transaction() as c:
                 _fail(c, ep, row, failed)
         return
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         done = _move(
             c,
             row["caller"],
@@ -1796,7 +1796,7 @@ def _retire(store: Any, booking_id: str) -> None:
                 c.execute("UPDATE availability_bookings SET updated_at=? WHERE id=?", (H.now(), booking_id))
             return
         refusal = refused.code
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         if not _move(c, row["caller"], booking_id, "confirmed", "rescheduled", reason=refusal):
             return
         if host is not None:
@@ -1843,7 +1843,7 @@ def _elsewhere(store: Any, ep: Row, hosts: list[Row], row: Row, verdict: Row, bu
 
 def _apply(store: Any, ep: Row, row: Row, verdict: Row, free: list[Free], live: Mapping[str, State]) -> None:
     """Settle a claim and write it; 503, with the claim given back, when the calendars would not say."""
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         settled = _settle(c, ep, row, verdict, free, live)
     if settled == "unreadable":
         _release(store, row, "unreadable")
@@ -2416,18 +2416,18 @@ def _resume(store: Any, booking_id: str) -> None:
                     (H.now(), booking_id),
                 )
             return
-        with store.transaction(notify=True) as c:
+        with store.transaction() as c:
             if _move(c, H.TICO_ACTOR, booking_id, "evaluating", "writing"):
                 _fail(c, ep, row, "unreadable")
         return
     verdict = {**NO_VERDICT, "verdict": "warn", "error": "interrupted"}
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         _settle(c, ep, row, verdict, [], live)
     _write(store, booking_id)
 
 
 def _expire(store: Any, booking_id: str) -> None:
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         row = _booking(c, booking_id)
         if _move(c, H.TICO_ACTOR, booking_id, "held", "declined", reason="expired"):
             _close_task(c, row, "Nobody answered in time, so the booking was declined.")
@@ -2452,7 +2452,7 @@ GROUP BY b.id, ch.name ORDER BY b.start_at LIMIT 20"""
 def _remind(store: Any, booking_id: str, *, channel: str, minutes: int) -> None:
     """Send one reminder of a booking that still stands. It is recorded in the same write, sent or not, so it never goes
     twice; one that cannot go is logged and not tried again."""
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         row = _booking(c, booking_id)
         if row["status"] != "confirmed" or row["reason"] == CANCELLING or _replaced(c, booking_id):
             return

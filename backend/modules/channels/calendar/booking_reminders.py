@@ -109,7 +109,7 @@ def _text(c: Any, store: Any, reminder: Reminder, key: str) -> str:
 
 def withdraw(store: Any, booking_id: str) -> None:
     """Take back the reminders of a booking that is over, moved or cancelled, where they have not gone yet."""
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         for row in c.execute(
             "SELECT a.* FROM outbound_actions a JOIN availability_reminders r ON r.sent_id=a.id "
             "WHERE r.booking_id=? AND a.state IN ('waiting_approval','queued')",

@@ -662,7 +662,7 @@ def test_voice_inputs_wake_only_the_runner_holding_the_attempt(meet, tmp_path, a
 
         # A hint written while this computer held the attempt is not sent once the bot has moved away.
         with store.transaction() as c:
-            events.queue_voice_inputs(c, store, call["id"], "ops")
+            events.queue_voice_inputs(c, call["id"], "ops")
         assert len(sent(store, rid, start)) == 1
         with store.transaction() as c:
             c.execute(

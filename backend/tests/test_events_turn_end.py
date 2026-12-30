@@ -99,7 +99,7 @@ def test_a_question_to_a_person_goes_out_at_once(api, live, monkeypatch):  # noq
         said = person_asks.mention(c, "bot:ops", task["id"], "human:ana", "Which date works?")
     stream = live("ana-test", f"?topics=messages&thread={said['conversation_id']}")
     ready(stream)
-    with store.transaction(notify=True) as c:
+    with store.transaction() as c:
         asked = person_asks.mention(c, "bot:ops", task["id"], "human:ana", "Which room should I book?")
     got = stream.until(topic("messages", id=asked["id"]), timeout=SOON)
     assert "Which room" in json.dumps(got["data"])

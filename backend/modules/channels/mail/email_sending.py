@@ -1639,7 +1639,7 @@ def _report_cutover(store):
     with store.read() as c:
         if not c.execute(_CUTOVER_EXISTS).fetchone():
             return
-    with store.transaction(durable=True, notify=True) as c:
+    with store.transaction(durable=True) as c:
         rows = c.execute(_CUTOVER_BATCH).fetchall()
         for row in rows:
             OE.update(c, row["id"], cutover_unconfirmed=None)
@@ -1695,7 +1695,7 @@ def drain(store, auth, limit=20, budget=None):
                     gone = problem.code == "not_connected" and not google_tokens.covered(c, mailbox)
                     refused = problem if problem.code == "read_only" or gone else None
         if refused is not None:
-            with store.transaction(durable=True, notify=True) as c:
+            with store.transaction(durable=True) as c:
                 for row in _due(c, mailbox, H.now(), limit):
                     _finish(c, row, "failed", "", refused.detail)
             continue
@@ -1722,7 +1722,7 @@ def drain(store, auth, limit=20, budget=None):
             if not drains.left(budget):
                 break  # the rest waits for the next pass
             try:
-                with store.transaction(durable=True, notify=True) as c:
+                with store.transaction(durable=True) as c:
                     row = _lease(c, auth, mailbox, SERVER, permit=True, lease=token is not None)
             except Problem as unread:
                 LOG.info("email drain left an inbox for later: %s", unread.code)
@@ -1731,7 +1731,7 @@ def drain(store, auth, limit=20, budget=None):
                 break
             status, message, detail, thread_id = gmail_live.send(mailbox, token, row["raw"], row["thread_id"])
             receipt_id = None
-            with store.transaction(durable=True, notify=True) as c:
+            with store.transaction(durable=True) as c:
                 current = OE.get(c, row["id"])
                 if current and current["state"] == "dispatching" and current["lease_id"] == row["lease_id"]:
                     receipt_id = _finish(c, current, status, message, detail, thread_id=thread_id)
@@ -1739,7 +1739,7 @@ def drain(store, auth, limit=20, budget=None):
             if receipt_id:
                 provider_timestamp_ms = gmail_live.sent_timestamp_ms(mailbox, token, message, thread_id)
                 if provider_timestamp_ms is not None:
-                    with store.transaction(notify=True) as c:
+                    with store.transaction() as c:
                         receipt = c.execute(
                             "UPDATE messages SET refs=json_set(refs,'$.provider_timestamp_ms',?) "
                             "WHERE id=? AND deleted_at IS NULL RETURNING conversation_id, seq",
