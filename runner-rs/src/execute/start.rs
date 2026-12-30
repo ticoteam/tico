@@ -57,7 +57,7 @@ const CODEX_START_MOST: Duration = Duration::from_secs(10);
 /// at once end no sooner: they only end together, the first as late as the last.
 pub(crate) fn codex_starts() -> Arc<tokio::sync::Semaphore> {
     let processors = std::thread::available_parallelism().map_or(2, |n| n.get());
-    Arc::new(tokio::sync::Semaphore::new(processors.max(2)))
+    Arc::new(tokio::sync::Semaphore::new(2 * processors.max(2)))
 }
 
 /// A turn whose Codex app-server is coming up. Dropping it, or CODEX_START_MOST, lets the next one start.
