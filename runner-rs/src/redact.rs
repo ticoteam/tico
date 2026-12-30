@@ -1077,7 +1077,7 @@ pub fn checked(root: &Path, run: &str, granted: &BTreeSet<String>) -> Vec<String
 
 /// The marks of turns that made commits `rev` has to push and nobody has checked. `known` turns still run and are looked
 /// at by what they know.
-fn unchecked(root: &Path, rev: &str, known: &[(String, Arc<Redactor>)]) -> Vec<String> {
+pub(crate) fn unchecked(root: &Path, rev: &str, known: &[(String, Arc<Redactor>)]) -> Vec<String> {
     marks(root)
         .iter()
         .filter(|mark| !known.iter().any(|(run, _)| *run == mark.run))

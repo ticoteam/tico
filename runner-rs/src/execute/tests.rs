@@ -7149,6 +7149,60 @@ async fn later_turns_hold_it(place: Value, checkout: &str) {
     }
 }
 
+/// While git cannot read the checkout, one reply says that nothing goes out. What was held before is not news after it.
+#[tokio::test]
+async fn a_checkout_git_cannot_read_is_held_and_said_once() {
+    let was = std::cell::RefCell::new(String::new());
+    let (completions, dir) = turns_after_a_leak(
+        json!({"lane": "main"}),
+        &["synthetic-other-value"; 3],
+        |n, projects| {
+            let checkout = projects.join("bot-ops");
+            let branch = checkout.join(".git/refs/heads/main");
+            if n == 1 {
+                *was.borrow_mut() = repo_git(&checkout, &["rev-parse", "HEAD"]);
+                std::fs::write(branch, "not a commit\n").unwrap();
+            } else if n == 3 {
+                std::fs::write(branch, format!("{}\n", was.borrow().trim())).unwrap();
+            }
+        },
+    )
+    .await;
+    let said: Vec<_> = completions.iter().map(|c| text_of(&c["text"])).collect();
+    assert!(
+        said[1].contains("is not checked for secrets yet"),
+        "{said:?}"
+    );
+    assert!(!said[2].contains("not pushed"), "{said:?}");
+    assert!(!said[3].contains("not pushed"), "{said:?}");
+    assert_held(&dir, &dir.join("projects/bot-ops"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A checkout with no commits yet has nothing to hold back, and the first one made in it goes nowhere unseen.
+#[tokio::test]
+async fn a_checkout_with_no_commits_yet_holds_nothing() {
+    let turns = [0, 1].map(|_| json!({"session": "task", "attempt": {"token": LEAKED}}));
+    let (_, _, completions, _, _, dir) = claude_rig_each_turn(
+        &turns,
+        &[],
+        &[],
+        &[],
+        json!({"lane": "main"}),
+        |projects| {
+            repo_git(&projects.join("bot-ops"), &["init", "-q"]);
+            let leak = format!("key={LEAKED}\n");
+            std::fs::write(projects.parent().unwrap().join("notes-1"), leak).unwrap();
+        },
+        |_, _| (),
+    )
+    .await;
+    let said: Vec<_> = completions.iter().map(|c| text_of(&c["text"])).collect();
+    assert!(!said[0].contains("not pushed"), "{said:?}");
+    assert!(said[1].contains("contains a secret"), "{said:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Work with no secret in it waits for no more than the next turn that is granted what the one cut off was.
 #[tokio::test]
 async fn a_note_committed_before_the_runner_died_goes_out_with_the_next_turn_that_can_check_it() {
