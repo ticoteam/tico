@@ -432,11 +432,11 @@ def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_t
         runs_on = str(jobs[name]["runs-on"])
         first = "ceiling" if name == "candidate" else "candidate"
         full = f"needs.{first}.outputs.github_full != 'true' && "
-        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && " + full), name
+        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && ") and full in runs_on, name
         assert "inputs.anchor" not in runs_on and first in str(jobs[name]["needs"]), name
         assert "runs-on=" in runs_on, name
     gate = str(jobs["gate"]["runs-on"])
-    assert gate.startswith("${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' || ")
+    assert gate.startswith("${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' && ")
     assert jobs["candidate"]["outputs"]["github_full"] == "${{ needs.ceiling.outputs.github_full }}"
     assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
     assert "runs-on=" in gate

@@ -1492,13 +1492,16 @@ def test_every_linux_job_runs_on_github_first_and_on_our_own_machines_only_behin
                     "${{ needs.candidate.outputs.github_full != 'true' && (vars.TICO_CI_HOSTED != 'false' ",
                 )
             ), where
+            # GitHub's runners cost nothing only on a public repository: a private one with a pool goes to the pool.
+            free = "(github.event.repository.visibility == 'public' || vars.TICO_CI_POOL != 'true')"
+            assert f"vars.TICO_CI_HOSTED != 'false' && {free} " in choice, where
             assert "'ubuntu-24.04'" in choice and ("arm64" not in own or "'ubuntu-24.04-arm'" in choice), where
             for step in job.get("steps", []):
                 if "/opt/ghc" in str(step.get("run", "")):
                     assert step.get("if") == "runner.environment == 'github-hosted'", where
     assert switched == {"ci.yml", "main-red.yml", "remote-run.yml"}
     remote = yaml.safe_load((ROOT / ".github/workflows/remote-run.yml").read_text())["jobs"]["run"]["runs-on"]
-    assert remote.startswith("${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || ")
+    assert " && inputs.cpus == '4') && 'ubuntu-24.04' || " in remote
     pool = "|| vars.TICO_CI_POOL == 'true' && format('tico-public-{0}cpu-x64', inputs.cpus) || format('runs-on="
     assert pool in remote
 

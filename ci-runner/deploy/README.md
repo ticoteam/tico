@@ -40,10 +40,19 @@ each other.
 
 ## Use it, and go back
 
-A workflow names a runner set in `runs-on`. Put the choice behind an organization variable, so one change moves every
-job back to its old runners:
+A workflow names a runner set in `runs-on`. Put the choice behind two organization variables, so one change moves every
+job:
 
-    runs-on: ${{ vars.TICO_CI_POOL == 'true' && 'tico-2cpu-x64' || 'ubuntu-24.04' }}
+| Variable | What it does |
+| --- | --- |
+| `TICO_CI_POOL` | `true` uses the pool. Anything else sends every job back to GitHub's runners |
+| `TICO_CI_HOSTED` | Public repositories use GitHub's free runners first. `false` sends them to the pool too |
+
+One line then works in public and private repositories alike:
+
+    runs-on: ${{ vars.TICO_CI_POOL == 'true' && (vars.TICO_CI_HOSTED == 'false' || github.event.repository.visibility != 'public') && 'tico-2cpu-x64' || 'ubuntu-24.04' }}
+
+A scheduled run does not say whether its repository is public, so it uses the pool.
 
 GitHub gives no job of a public repository to a runner group unless the group allows it. Leave the default group as it
 is. Make another group for that one repository, allow public repositories there, and limit it to the workflow files that
