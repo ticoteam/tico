@@ -1904,6 +1904,17 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         self.auto_reconcile(c, attempt_id=aid)
     # A borrowed turn that published its checkout and holds nothing for recovery keeps its bot on the pool computer.
     E.compute_pool.settle(c, row, stay=not checkout and not recovery)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
+    if (
+        body.outcome == "interrupted"
+        and job_state == "uncertain"
+        and not (timeout_cut or recovery)
+        and E.runner_versions.at_least(c, row["runner_id"], E.runner_versions.ENDS_LEFT_TURNS)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped runner_versions.at_least and attempt row
+    ):
+        # Judged now, by the sweep's own rules, not on its next 10-second pass. Only for a runner that ended the run's
+        # processes before it reported: an older one may leave them alive, so its report keeps the sweep's pace. An error
+        # here undoes only this step, and the sweep settles the run.
+        with E.isolated(c, "settle_interrupted", aid):
+            self.auto_reconcile(c, attempt_id=aid)
     if voice_closed:
         return E.CH.CLOSED_COMPLETION.copy()
     return {  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
