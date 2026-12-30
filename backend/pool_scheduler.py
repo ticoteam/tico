@@ -16,6 +16,7 @@ GUIDING_KEY = "pool-keeper-guiding:"  # + Pool: when the keeper last had a decis
 GUIDING_FOR = 3600
 NOT_READY_KEY = "pool-not-ready-moved:"  # + bot: when it last left a computer that could not start its turns. It rests
 # GUIDED_REST before it leaves another for that, so one that can start nowhere does not go round the Pool.
+STARVED = ("disk_hold", "load_hold")  # its computer starts no turns: what waits there is worth more than staying put
 
 
 def fleet(c, pid, at):
@@ -259,18 +260,27 @@ def movable(c, m, reason, at):
     from .lifecycle import claim_message_sql
     from .execution_claims import queued_jobs_sql, source_idle
 
-    evacuate = reason in ("offline", "disk_hold", "not_ready")
+    starved = reason in STARVED
+    evacuate = starved or reason in ("offline", "not_ready")
+    leaves_checkouts = starved or reason in ("offline", "drain", "session")
+    # These may leave a queued turn whose session is saved here: it waits, and `reunite` brings the bot back to it.
+    any_session = starved or reason == "session"
     # A computer being emptied that is not running takes none of its queue: that work goes with its bot.
-    any_queue = reason == "drain" and not m["online"]
+    any_queue = reason == "session" or reason == "drain" and not m["online"]
     discretionary = reason in ("reclaim", "gentle")
     queued = f"""EXISTS (SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id
         WHERE j.bot_id=a.bot AND j.state='queued' AND j.held=0 AND {claim_message_sql()})"""
     rows = c.execute(
         f"""SELECT a.bot,a.generation FROM assignments a JOIN bot_pools b ON b.bot=a.bot
-        WHERE a.runner_id=? AND b.pool_id=? AND {compute_pool.stays_put(reason not in ('offline', 'drain'))}
+        WHERE a.runner_id=? AND b.pool_id=? AND {compute_pool.stays_put(not leaves_checkouts)}
         AND NOT EXISTS (SELECT 1 FROM cloud_machines p WHERE p.bot=a.bot AND p.mode='cloud' AND
             (p.placement='own' OR coalesce(p.base,'_shared')<>?))
-        AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)
+        {
+            ""
+            if any_session
+            else """AND NOT EXISTS (SELECT 1 FROM jobs q
+            WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)"""
+        }
         {"" if any_queue else f"AND {'' if evacuate else 'NOT'} {queued}"}
         AND NOT EXISTS (SELECT 1 FROM bot_control d WHERE d.bot=a.bot AND d.draining=1)""",
         (m["id"], m["pool_id"], m["key"]),
@@ -279,7 +289,7 @@ def movable(c, m, reason, at):
         r["bot"]: r
         for r in rows
         if leaves_nothing(bot_readiness(m["doc"], r["bot"]), reason)
-        and (reason not in ("disk_hold", "not_ready") or source_idle(c, m["id"], r["bot"]))
+        and (not starved and reason not in ("not_ready", "session") or source_idle(c, m["id"], r["bot"]))
         and (not discretionary or not bases.settled(c, r["bot"], at) and not bases.warm(c, r["bot"], at))
         and (reason not in ("reclaim", "guided") or elapsed(c, GUIDED_KEY + r["bot"], at, GUIDED_REST))
         and (reason != "gentle" or elapsed(c, GUIDED_KEY + r["bot"], at, bases.SETTLED_FOR))
@@ -287,12 +297,46 @@ def movable(c, m, reason, at):
         and (
             not evacuate
             or any(
-                j["free"] and j["in_scope"] and j["lane_head"] and j["quarantine_free"]
+                j["free"]
+                and j["in_scope"]
+                and j["lane_head"]
+                and j["quarantine_free"]
+                and not (starved and session_home(c, j))
                 for j in c.execute(queued_jobs_sql(), (r["bot"],))
             )
         )
     }
     return [found[bot] for bot in bases.move_order(c, found, m.get("doc"), at)]
+
+
+def session_home(c, job):
+    """The computer whose saved session this queued job must go on in, or None when it can start anywhere."""
+    from .execution import continuation_run
+
+    saved = continuation_run(c, job["id"]) if job["attempt_id"] else None
+    return saved["runner_id"] if saved and not saved["retired"] else None
+
+
+def stuck(c, m, at):
+    """Whether work an agent could start has waited on this computer for OFFLINE_EVICT_DELAY."""
+    from .lifecycle import claim_message_sql
+
+    return bool(
+        c.execute(
+            f"""SELECT 1 FROM assignments a JOIN bot_pools b ON b.bot=a.bot AND b.pool_id=?
+            JOIN jobs j ON j.bot_id=a.bot AND j.state='queued' AND j.held=0 AND j.created_at<=?
+            JOIN messages m ON m.id=j.message_id WHERE a.runner_id=? AND {claim_message_sql()} LIMIT 1""",
+            (m["pool_id"], CM.stamp(at - OFFLINE_EVICT_DELAY), m["id"]),
+        ).fetchone()
+    )
+
+
+def stranded_by_disk(c, members, at):
+    """Whether work is stuck on a computer under the disk floor and no computer of the Pool has room for it."""
+    takes = [m for m in members.values() if available(c, m)]
+    return not any(CM.roomy(m["disk"]) or not m["id"] for m in takes) and any(
+        CM.out_of_disk(m["disk"]) and stuck(c, m, at) for m in takes
+    )
 
 
 def transfer(c, execution, source, targets, reason, at, only=None):
@@ -311,6 +355,7 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                         bot,
                         SimpleNamespace(runner_id=target["id"], expected_generation=row["generation"]),
                         automatic=True,
+                        leave_sessions=reason in STARVED,
                     )
                 else:
                     reserve(c, bot, target["key"], H.TICO_ACTOR)
@@ -324,7 +369,9 @@ def transfer(c, execution, source, targets, reason, at, only=None):
                 bases.unsettle(c, bot)
                 CM.put_meta(c, GUIDED_KEY + bot, str(at))
                 CM.put_meta(c, GUIDED_KEY + source["key"], str(at))
-            elif reason in ("offline", "disk_hold") and not (target["tier"] and target["cloud"]["always_on"]):
+            elif reason == "session":
+                bases.unsettle(c, bot)
+            elif reason in ("offline", *STARVED) and not (target["tier"] and target["cloud"]["always_on"]):
                 bases.unsettle(c, bot)  # it goes home once its computer is well, not a week later
             else:
                 bases.settle(c, bot, at)
@@ -392,6 +439,55 @@ def rescue(c, execution, m, others, at):
         able = [t for t in warm if may_start(c, settings, t, bot, now["job"])]
         if able and transfer(c, execution, m, able, "not_ready", at, bot):
             CM.put_meta(c, NOT_READY_KEY + bot, str(at))
+            return True
+    return False
+
+
+def rescue_full(c, execution, m, roomy, at):
+    """Move one bot with waiting work off an online computer under the disk floor, where no turn can start: to one that
+    is up and has room, else, once that work is `stuck`, to one that is asleep."""
+    warm = [t for t in roomy if t["online"] and has_capacity(c, t, slow_disk=True)]
+    if warm and transfer(c, execution, m, warm, "disk_hold", at):
+        return True
+    asleep = [t for t in roomy if t["id"] and not t["online"]]
+    return bool(asleep) and stuck(c, m, at) and transfer(c, execution, m, asleep, "disk_hold", at)
+
+
+def relieve(c, execution, m, others, at):
+    """Move one bot whose work is `stuck` on an online computer that holds new turns for its CPU, memory or missing
+    readings to one that is up and has room. Never wakes or rents a machine."""
+    if (
+        not elapsed(c, bases.MOVED_KEY + m["key"], at, bases.CRITICAL_MOVE_GAP)
+        or not stuck(c, m, at)
+        or not start_places.computer_hold(c, m["id"], row=m)
+    ):
+        return False
+    warm = [t for t in others if t["online"] and CM.roomy(t["disk"]) and has_capacity(c, t)]
+    if not warm or not transfer(c, execution, m, warm, "load_hold", at):
+        return False
+    CM.put_meta(c, bases.MOVED_KEY + m["key"], str(at))
+    return True
+
+
+def reunite(c, execution, members, targets, pid, at):
+    """Bring one idle bot back to the computer that saved the session a queued turn of its must go on in, once that
+    computer is up and has room: a move off a full or busy computer (STARVED) leaves such a turn waiting."""
+    by_runner = {m["id"]: m for m in members.values() if m["id"]}
+    ready = {t["id"]: t for t in targets if t["online"] and CM.roomy(t["disk"])}
+    for job in c.execute(
+        """SELECT j.*,a.runner_id AS placed FROM jobs j JOIN assignments a ON a.bot=j.bot_id
+        JOIN bot_pools b ON b.bot=j.bot_id
+        WHERE j.state='queued' AND j.held=0 AND j.attempt_id IS NOT NULL AND b.pool_id=? ORDER BY j.created_at,j.id""",
+        (pid,),
+    ).fetchall():
+        source, home = by_runner.get(job["placed"]), ready.get(session_home(c, job))
+        if (
+            source
+            and home
+            and source is not home
+            and has_capacity(c, home)
+            and transfer(c, execution, source, [home], "session", at, job["bot_id"])
+        ):
             return True
     return False
 
@@ -639,27 +735,24 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 if seen and at - seen >= OFFLINE_EVICT_DELAY:
                     changed |= transfer(c, execution, m, others, "offline", at)
             elif CM.low_disk(m["disk"]):
-                if not bases.move_due(c, key, m["disk"], at):
-                    continue
                 roomy = [t for t in others if CM.roomy(t["disk"]) or not t["id"]]
-                # Below the claim floor the queue cannot drain. Prefer a published, idle bot
-                # with work over moving an empty one. Keep worktree affinity and never wake a
-                # paid machine just to rescue a queue.
-                rescued = False
-                if m["online"] and CM.out_of_disk(m["disk"]):
-                    warm = [t for t in roomy if t["online"] and has_capacity(c, t, slow_disk=True)]
-                    if warm:
-                        rescued = transfer(c, execution, m, warm, "disk_hold", at)
-                if rescued or (roomy and transfer(c, execution, m, roomy, "low_disk", at)):
+                # Below the claim floor the queue cannot drain, so a bot with waiting work goes at every look, before
+                # an empty one, which waits for the gap between two moves for room.
+                full = m["online"] and CM.out_of_disk(m["disk"])
+                if (full and rescue_full(c, execution, m, roomy, at)) or (
+                    roomy and bases.move_due(c, key, m["disk"], at) and transfer(c, execution, m, roomy, "low_disk", at)
+                ):
                     changed = True
                     CM.put_meta(c, bases.MOVED_KEY + key, str(at))
-            elif m["online"] and rescue(c, execution, m, others, at):
+            elif m["online"] and (rescue(c, execution, m, others, at) or relieve(c, execution, m, others, at)):
                 changed = True
             elif not steady(m, at) and not guided:
                 # An agent left on a sleeping rented machine would wake it, which costs more than a slow disk.
                 byo = [t for t in others if reclaimable(c, t, at, not m["online"])]
                 if byo:
                     changed |= transfer(c, execution, m, byo, "reclaim", at)
+        if not drain_only and not changed:
+            changed |= reunite(c, execution, members, targets, pid, at)
         if not drain_only and "gentle" in looks and not changed and not guided:
             changed |= gentle(c, execution, members, targets, pid, at)
         any_changed |= changed

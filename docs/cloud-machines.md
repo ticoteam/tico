@@ -134,7 +134,7 @@ this.
     `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
-    job, work, quiet, consolidated, off or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
+    job, work, disk_full, quiet, consolidated, off or create_failed; `by`). Each change is a `cloud_machine.bases_changed` event.
   - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
     Each Pool shows working and assigned agents, machine status and free disk where reported.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
@@ -146,8 +146,9 @@ this.
     a Base itself. It also adds one when turns waited on a Base 60% of the last 3 hours, with overflow on or off
     (load, from the pool pressure ledger, `cloud-pool-pressure`). A Pool on Automatic also adds one when a compute job
     has waited 15 minutes for room that no computer has and a new machine would (job; one that needs Docker counts on
-    the sizes HQ says run it), or when a bot has work that could start and no computer of the Pool can take it (work);
-    the 6 hours then count only from the last machine added for either. Before that, a paused machine with the room is
+    the sizes HQ says run it), or when a bot has work that could start and no computer of the Pool can take it (work),
+    or that is stuck under the disk floor while every computer is low (disk_full);
+    the 6 hours then count only from the last machine added for any of these. Before that, a paused machine with the room is
     woken for a job. One idle bot from the fullest or busiest Base moves to a new Base at once, when one can.
   - **Auto removes a Base** above the floor 24 hours after any change, when each of the last 3
     days had no waiting turn and at most an hour of overflow, the Bases left would average at least 45% free disk with
@@ -182,17 +183,24 @@ this.
     takes priority over the readiness report. A missing reading alone does not hold work. Health, the chat and
     the Turns line name the hold (`disk_full` in `backend/wait_reasons.py`). The old computer also checks for
     [generated files left after moves](worktrees.md#low-disk).
+  - **Out of room.** Work never waits on an exhausted computer while another of the Pool has room. Under the hard
+    disk floor, every look moves one bot with waiting work, once its running turns end, to a computer that is up and has
+    room. When none has, work stuck there for 10 minutes wakes a sleeping one with room, and on Auto adds a Tico machine
+    (`disk_full`) when every computer is low. A computer that holds new turns for its CPU, its memory or missing readings gives up
+    one bot whose work has waited 10 minutes, every five minutes, to a computer that is up. Such a bot's task worktrees
+    follow it: the old computer saves each to GitHub and removes it. A queued turn that must go on in a session saved on
+    the old computer stays queued, and the bot goes back for it once that computer is up with room and the bot is idle.
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
-    Bots idle for 15 minutes go first, then the one whose sessions take the most space. No bot leaves the computer
+    Bots idle for 15 minutes go first, then the one whose sessions take the most space. Otherwise no bot leaves the computer
     where a queued turn must go on in its saved session. If that computer was removed, the turn starts fresh, or
     waits for a person when its run had already done some work.
     Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
     turns waited in the last day (with running **Always on** Tico machines, at any time and every half hour), gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days (one moved off a silent or full computer goes home as soon as that computer is well); nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
-    Only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
+    Apart from **Out of room**, only a bot that loses nothing moves: no turn running, none queued that could start now or must resume there (a
     paused bot's or a held turn waits for it wherever it goes), no live call, no pin, its checkout published, and no
     task worktree.
   - **Fewer Bases** empties the highest ones the same way, one such bot a look, except that a bot with idle task

@@ -653,11 +653,12 @@ def assigned(self: Any, c: Any, who: Any):
     return result
 
 
-def keep_sessions(c: Any, bot: Any, runner: Any):
+def keep_sessions(c: Any, bot: Any, runner: Any, leave: Any = False):
     """Refuse a move to computer `runner` away from a session one of the bot's queued turns must go on in: it could
     never start there. Asked where the move is written, so a turn that saved its session while the move was being
     prepared still stops it. A session on a computer that was removed is gone. Its turn starts fresh, or waits for a
-    person when the run that saved it had done anything: a fresh start could do that again."""
+    person when the run that saved it had done anything: a fresh start could do that again. `leave`: the computer it is
+    on starts no turns, so the bot goes and such a turn waits for it to come back (pool_scheduler.reunite)."""
     E = _E()
     for job in c.execute(
         "SELECT * FROM jobs WHERE bot_id=? AND state='queued' AND attempt_id IS NOT NULL ORDER BY created_at,id", (bot,)
@@ -666,6 +667,8 @@ def keep_sessions(c: Any, bot: Any, runner: Any):
         if not saved or saved["runner_id"] == runner["id"]:
             continue
         if not saved["retired"]:
+            if leave:
+                continue
             home = c.execute("SELECT label FROM runners WHERE id=?", (saved["runner_id"],)).fetchone()
             raise E.Problem(
                 "continuation_home",
@@ -702,10 +705,18 @@ def keep_sessions(c: Any, bot: Any, runner: Any):
 
 
 def assign(
-    self: Any, c: Any, who: Any, bot: Any, body: Any, *, verified_repository: Any = None, automatic: Any = False
+    self: Any,
+    c: Any,
+    who: Any,
+    bot: Any,
+    body: Any,
+    *,
+    verified_repository: Any = None,
+    automatic: Any = False,
+    leave_sessions: Any = False,
 ):
     """Put a bot on a computer. `automatic`: Tico chose it, not `who`, so an admin's right to place a member's bot on a
-    closed computer does not apply (can_run)."""
+    closed computer does not apply (can_run). `leave_sessions`: keep_sessions' `leave`."""
     E = _E()
     bot = (E.H.resolve_bot(c, bot) or cast("dict[Any, Any]", {})).get("id", bot)
     from .shared_bots import check_runner  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -779,7 +790,7 @@ def assign(
             blocked := E.stranded(c, self.store.settings, bot, old["runner_id"], body.runner_id, verified_repository)
         ):
             raise E.Problem("repository_unpublished", blocked, 409)
-        keep_sessions(c, bot, runner)
+        keep_sessions(c, bot, runner, leave_sessions)
         # Read from who sits where before this move. Not stored any earlier: a placement refused above writes nothing,
         # so the Pool scheduler can try it each look without taking the writer.
         E.inbox_isolation.inbox_only(c, people, save=True)
