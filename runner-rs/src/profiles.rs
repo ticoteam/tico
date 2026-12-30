@@ -890,15 +890,11 @@ pub async fn report(
                                         "{}{}",
                                         String::from_utf8_lossy(&out.stdout),
                                         String::from_utf8_lossy(&out.stderr)
-                                    )
-                                    .to_lowercase();
+                                    );
                                     signed = if status.check == "command" {
-                                        json!(
-                                            out.status.success()
-                                                && text.contains(&status.ready)
-                                                && (status.not_ready.is_empty()
-                                                    || !text.contains(&status.not_ready))
-                                        )
+                                        json!(status
+                                            .command_says(out.status.success(), &text)
+                                            .is_some_and(|(on, _)| on))
                                     } else {
                                         serde_json::from_slice::<Value>(&out.stdout)
                                             .ok()
@@ -1458,6 +1454,32 @@ pub(crate) mod tests {
         crate::accounts::forget("out-test", "claude");
         forget_report();
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A profile whose Codex home holds a key login reads signed in, in the words Codex had before 0.180 and since.
+    #[tokio::test]
+    async fn a_profile_signed_in_with_a_key_is_reported_signed_in() {
+        let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let fixture = crate::readiness::probe_tests::fake_runtimes("codex-cli 0.180.0");
+        let config =
+            json!({"profiles": {"key-test": {"dir": fixture.root.join("key").to_string_lossy()}}});
+        for (said, exit, signed_in) in [
+            ("Logged in using an API key - sk-***", 0, true),
+            ("API key configured - sk-made-***bcdef", 0, true),
+            ("Not logged in", 1, false),
+        ] {
+            crate::util::write_script(
+                &fixture.root.join("bin/codex"),
+                &format!(
+                    "#!/bin/sh\n[ \"$1 $2\" = 'login status' ] || exit 2\necho '{said}'\nexit {exit}\n"
+                ),
+            );
+            forget_report();
+            let rows = report(config.as_object().unwrap(), &|_, _| false).await;
+            let row = rows.iter().find(|r| r["name"] == "key-test").unwrap();
+            assert_eq!(row["runtimes"]["codex"]["signed_in"], signed_in, "{said}");
+        }
+        forget_report();
     }
 
     #[tokio::test]

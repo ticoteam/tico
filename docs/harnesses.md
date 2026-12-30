@@ -463,6 +463,7 @@ what they print with the runner's own code (`runner-rs/src/cli_contract.rs`):
 - each Connect-capable manifest has live sign-in coverage and a readable `--version`;
 - the commands and flags the runner passes to Claude Code and Codex still exist;
 - signed out, `claude auth status --json`, `codex login status` and `agy models` answer as the status check expects;
+- `codex login --with-api-key` stores a made-up key, and `codex login status` then reads as signed in with an API key;
 - `claude setup-token`, in the terminal the runner opens, shows a link and a prompt for the code; a made-up code is
   never in what the runner reports or logs (masked or drawn) and gives the "OAuth error … Press Enter to retry" screen;
 - `claude auth login --claudeai` (a full Claude login's Connect) shows a link back to the manual-code page and a
@@ -567,7 +568,7 @@ another bot's home; all turns use the original login in its own home.
 | Capability | Means | Absent |
 |---|---|---|
 | `terminal_login` | What a person runs on the computer to sign in (after the executable) | No interactive sign-in; keys only |
-| `sign_in_status` | How readiness checks the sign-in: `check` = `command` (`args`, `ready`, `not_ready` text), `json` (`args`, `field`, `method_field`), `bot-key` (each bot's key grant) or `none`; `ready_detail`, `missing_detail`, `timeout_s` | `none`: reported as `unknown` |
+| `sign_in_status` | How readiness checks the sign-in: `check` = `command` (`args`; `ready`, a list of texts any of which means signed in; `not_ready` text, which overrides them), `json` (`args`, `field`, `method_field`), `bot-key` (each bot's key grant) or `none`; `ready_detail`, `missing_detail`, `timeout_s` | `none`: reported as `unknown` |
 | `api_keys` | Who holds `auth.api_key_env`: `computer` (one key signs every bot in; the company can give it to every computer) or `bot` (each bot's own Credential, the first name) | Keys are not wired by Tico |
 | `api_key_login` | The command that turns a computer's key into a stored login (key on stdin) | The key in the environment is the sign-in |
 | `api_key_check` | A command that asks the provider about the key in its environment, run in an empty home so no other login answers; it passes on exit 0 with no `"is_error": true` in its JSON. Listed among the harness's capabilities; no runner job reads it now | Not listed |

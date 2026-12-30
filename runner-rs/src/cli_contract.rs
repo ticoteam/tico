@@ -36,6 +36,9 @@ use crate::login::parse;
 /// Never a real code. Claude's codes are `code#state`.
 const MADE_UP_CODE: &str = "tico-contract-not-a-code#tico-contract-not-a-state";
 
+/// Never a real key.
+const MADE_UP_KEY: &str = "sk-tico-contract-not-a-key";
+
 /// An empty home for one test, with `open` and `xdg-open` that do nothing so no CLI opens a browser.
 struct Home(PathBuf, Env);
 
@@ -514,18 +517,40 @@ fn a_signed_out_cli_says_so_in_the_words_the_status_check_reads() {
     // Codex: its signed-out words (the "command" check), whatever its exit code.
     let status = manifest("codex").capabilities.sign_in_status;
     assert_eq!(status.check, "command");
-    let (_, out) = home.run("codex", &status.args, "", status.timeout_s);
-    assert!(
-        out.to_lowercase().contains(&status.not_ready),
-        "`codex login status` in an empty home does not say {:?}: a signed-out Codex would read as unknown",
+    let (code, out) = home.run("codex", &status.args, "", status.timeout_s);
+    assert_eq!(
+        status.command_says(code == Some(0), &out),
+        Some((false, String::new())),
+        "`codex login status` in an empty home does not say {:?}: a signed-out Codex would read as unknown. It says: {out}",
         status.not_ready
     );
-    assert!(
-        !out.to_lowercase()
-            .replace(&status.not_ready, "")
-            .contains(&status.ready),
-        "`codex login status` in an empty home says {:?}",
-        status.ready
+}
+
+#[test]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
+fn a_codex_signed_in_with_a_key_says_so_in_the_words_the_status_check_reads() {
+    // The CLI stores a key without asking OpenAI about it, so a made-up one signs this home in.
+    let home = Home::new();
+    let m = manifest("codex");
+    let status = m.capabilities.sign_in_status;
+    let (code, out) = home.run("codex", &m.capabilities.api_key_login, MADE_UP_KEY, 30);
+    assert_eq!(
+        code,
+        Some(0),
+        "`codex login --with-api-key` refused a made-up key: {out}"
+    );
+    let (code, out) = home.run("codex", &status.args, "", status.timeout_s);
+    assert_eq!(
+        status.command_says(code == Some(0), &out),
+        Some((true, "Signed in with an API key".to_string())),
+        "a Codex signed in with a key would read as signed out. `codex login status` says: {out}"
+    );
+    home.run("codex", &m.login.unwrap().logout, "", 30);
+    let (code, out) = home.run("codex", &status.args, "", status.timeout_s);
+    assert_eq!(
+        status.command_says(code == Some(0), &out),
+        Some((false, String::new())),
+        "after `codex logout`, `codex login status` says: {out}"
     );
 }
 

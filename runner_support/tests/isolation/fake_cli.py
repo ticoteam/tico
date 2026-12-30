@@ -293,7 +293,7 @@ def main():
         if status["check"] == "json":
             print(json.dumps({status["field"]: True, status.get("method_field") or "authMethod": "fake"}))
         else:
-            print(status["ready"])
+            print((status.get("ready") or [""])[0])
         return
     if args[:1] == ["models"]:
         return
