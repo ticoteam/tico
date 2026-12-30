@@ -15,7 +15,8 @@ writes nothing. Every company with a shared Base has a Pool that counts it (`hub
     overflow machines cover for them;
   - job: a compute job has waited for room that only a new machine would have
     (`compute_jobs.wants_machine`), whatever the last change but another of FOR_WORK;
-  - work: a bot has work that could start and no computer of the Pool can take it, on the same terms.
+  - work: a bot has work that could start and no computer of the Pool can take it, on the same terms;
+  - disk_full: work is stuck on a computer under the disk floor and no computer is roomy, on the same terms.
   A disk's wait goes on through a missing reading, ends at one with room, and adds a Base only at a fresh low one.
   The new Base is a slot (`cloud_machine_pools`), and the slot is what has it made (`cloud_machines.facts`),
   so it needs no bot that can move at that moment: queued work moves once it is up. One bot that can move goes at once,
@@ -57,7 +58,7 @@ FIT_PEAK = 0.6  # and their turn places would have held the week's busiest hour 
 SLOT_JOB_KEY = "cloud-machine-slot-job:"  # + Base key: the compute job that Base was added for (`pool_scale`)
 # Changes made for one job or bot that could not start at all. The next such add skips the wait after any other change,
 # but not after one of these: a machine HQ will not make is not asked for again at every look.
-FOR_WORK = ("job", "work", "create_failed")
+FOR_WORK = ("job", "work", "disk_full", "create_failed")
 
 
 def _CM() -> Any:
@@ -257,6 +258,8 @@ def _asleep_for_good(c, m, bots, siblings, at):
         or compute_jobs.busy(c, rid)
         or compute_jobs.woken_for(c, m["key"])
         or any(scheduler.claimable_work(c, bot) for bot in bots)
+        # One nearly full takes no bot back, so a session saved there would keep it for ever.
+        or (not critical_disk(m["disk"]) and scheduler.awaited(c, rid))
     ):
         return False
     if not bots:
@@ -293,6 +296,9 @@ def _least_missed(c, pid, members, homes, paid, floor, disks, at):
     for key in sorted(
         reversed(keys), key=lambda k: (bool(bots[k]), members[k]["cloud"]["state"] != "stopped", len(bots[k]))
     ):
+        home = members[key]
+        if home["id"] and not critical_disk(home["disk"]) and scheduler.awaited(c, home["id"]):
+            continue
         rest = own + [k for k in paid if k != key]
         moving = bases.moving_bytes(members[key]["doc"], bots[key])
         if not bots[key] or (
@@ -391,6 +397,8 @@ def pool_scale(c, execution, pool, members, at, looks, cloud):
                     reason = "job"
                 elif unhoused := _unhoused(c, pid, members, at):
                     reason = "work"
+                elif scheduler.stranded_by_disk(c, members, at):
+                    reason = "disk_full"
             if reason:
                 target += 1
         added = change.get("to", 0) > change.get("from", 0)
