@@ -76,8 +76,8 @@ def test_an_idle_or_not_due_queue_takes_no_write_lock(api, monkeypatch):
     store = api.app.state.store
     real, me, writes = store.transaction, threading.get_ident(), []
 
-    # Only this thread's writes count: the server's own loops write meanwhile (inbound mail's retention pass runs as the
-    # server starts, then every 15 s).
+    # Only this thread's writes count: the server's own loops may write meanwhile (inbound mail's first retention pass
+    # runs beside the test as the server starts).
     def counting(*args, **kwargs):
         if threading.get_ident() == me:
             writes.append(1)
