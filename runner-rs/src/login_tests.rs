@@ -1078,6 +1078,45 @@ fn a_switch_cut_off_by_a_stop_is_undone_at_the_next_start() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A person who signs in while the runner is down keeps that login, however far the switch had got.
+#[test]
+fn a_sign_in_made_after_a_switch_was_cut_off_stays() {
+    let root = std::env::temp_dir().join(format!("tico-switch-own-{}", uuid::Uuid::new_v4()));
+    let (home, state) = (root.join("home"), root.join("state"));
+    let env: Env = [
+        ("HOME".to_string(), home.display().to_string()),
+        ("PATH".to_string(), std::env::var("PATH").unwrap()),
+    ]
+    .into();
+    let (creds, settings) = (".claude/.credentials.json", ".claude.json");
+    let files = vec![creds.to_string(), settings.to_string()];
+    for moved in 0..=files.len() {
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        for rel in &files {
+            std::fs::write(home.join(rel), "old").unwrap();
+        }
+        let mut note = begin_switch("claude", "own1", &env, None, &state).unwrap();
+        std::fs::create_dir_all(note.side.join(".claude")).unwrap();
+        for rel in &files {
+            std::fs::write(note.side.join(rel), "new").unwrap();
+        }
+        note.start_moving(&files, &state).unwrap();
+        assert!(adopt_files(&files[..moved], &home, &note.side, &env).is_ok());
+        for rel in &files {
+            std::fs::write(home.join(rel), "own").unwrap();
+        }
+        end_switches(&state);
+        for rel in &files {
+            let now = std::fs::read_to_string(home.join(rel)).unwrap();
+            assert_eq!(now, "own", "{rel}, {moved} moved");
+        }
+        assert!(!note.side.exists(), "{moved} moved");
+        let notes = std::fs::read_dir(SideNote::folder(&state)).unwrap();
+        assert_eq!(notes.count(), 0, "{moved} moved");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// A turn may start at any moment of a switch, and a Codex that finds no `auth.json` ends it as signed out.
 #[test]
 fn a_switch_never_leaves_the_home_without_a_login() {
