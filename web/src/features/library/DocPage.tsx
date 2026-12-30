@@ -14,11 +14,12 @@ import { docQuery, docVersionQuery, docVersionsQuery, externalDocAtQuery, extern
 import type { DocSearch } from './search';
 import './library.css';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
-import { readPref, removePref, writePref } from '@/prefs';
+import { docDraftKey, dropDocDraft, readDocDraft, savedDocDraft, storeDocDrafts, typeDocDraft } from './docDraft';
+import { pressedAt } from './pressedAt';
 
 /* One doc (files.js docPage): its text at the reading measure, an outline beside it, the version in the head. There is
-   no edit mode: the title renames in place, and pressing the text types in it; leaving it saves. `/library/new` is a
-   new doc, and `/library/ext:<id>` a doc read from an outside source. */
+   no edit mode: the title renames in place, and pressing the text types in it where it was pressed; leaving it saves,
+   and until a save is answered this browser keeps what was typed (docDraft.ts). `/library/new` is a new doc, and `/library/ext:<id>` a doc read from an outside source. */
 
 
 export function DocPage({ doc, search }: { doc: string; search: DocSearch }) {
@@ -48,7 +49,8 @@ function OneDoc({ id, search }: { id: string; search: DocSearch }) {
   const body = unTitled(past?.body ?? doc.body, past?.title ?? doc.title);
   const outline = headings(body);
   // A locked doc changes only by an owner (docs-page.ts canChange; the server lets agent administrators too).
-  const owner = useQuery(meQuery).data?.role === 'owner';
+  const me = useQuery(meQuery).data;
+  const owner = me?.role === 'owner';
   const canChange = owner || !doc.locked;
   const typable = canChange && !requested;
 
@@ -105,7 +107,8 @@ function OneDoc({ id, search }: { id: string; search: DocSearch }) {
             <b>{past ? past.actor_name : doc.updated_by_name}</b>
             <span>{when(past ? past.created_at : doc.updated_at)}</span>
           </p>
-          {typable ? <TypeHere doc={doc} /> : <Markdown text={body} />}
+          {/* a page loaded afresh draws before it knows the person, whose unsaved text this may be */}
+          {typable && me ? <TypeHere doc={doc} who={me.id} /> : <Markdown text={body} />}
         </>
       }
       foot={
@@ -126,46 +129,60 @@ function OneDoc({ id, search }: { id: string; search: DocSearch }) {
   );
 }
 
-/** The text as it reads; pressed (or reached by Tab), the same place takes typing, and leaving it saves. A refused
-    save keeps what was typed. A link in the text still opens. */
-/** Text held by the iPhone keyboard's drag whose save on leaving is not answered yet, and the version it was typed on. */
-type HeldDraft = { text: string; version: number };
-
-function TypeHere({ doc }: { doc: Doc }) {
-  // Text the iPhone keyboard's drag held is saved only once the doc is gone from the screen, so until that save is
-  // answered it is kept on this device too, with the version it was typed on. Refused, it comes back here the next
-  // time this person opens the doc: straight into the editor while the doc is still that version, and otherwise
-  // beside the newer text, which no blur may overwrite; the person uses it or drops it.
-  const who = useQuery(meQuery).data?.id ?? '';
-  const heldKey = `doc-draft.v2:${who}:${doc.id}`;
-  const [held, setHeld] = useState(() => readPref<HeldDraft | null>(heldKey, null));
-  const stale = held != null && held.text !== doc.body && held.version !== doc.version ? held : null;
+/** The text as it reads; pressed (or reached by Tab), the same place takes typing, and leaving it saves. A drag selects
+    the words instead. A refused save keeps what was typed. A link in the text still opens. */
+function TypeHere({ doc, who }: { doc: Doc; who: string }) {
+  // What is typed is kept on this device, with the version it was typed on, until a save of it is answered. Left there
+  // by a reload, a closed tab or a refusal, it comes back here the next time this person opens the doc: straight into
+  // the editor while the doc is still that version, and otherwise beside the newer text, which no blur may overwrite;
+  // the person uses it or drops it.
+  const key = docDraftKey(who, doc.id);
+  // text typed on a version someone changed since, apart from what is typed now, so typing on never covers it
+  const staleKey = `${key}:stale`;
+  const [left] = useState(() => {
+    const was = readDocDraft(key);
+    if (!was || was.version === doc.version) return was?.text === doc.body ? null : was;
+    dropDocDraft(key);
+    // the same words: the save landed, though its answer never came
+    if (was.text !== doc.body) typeDocDraft(staleKey, was);
+    return null;
+  });
+  const [stale, setStale] = useState(() => readDocDraft(staleKey));
   // The doc as typing began: a save shows at once and a refusal puts it back, but the version sent stays this one.
-  const [typing, setTyping] = useState<{ from: Doc; text: string; back?: true } | null>(() =>
-    held != null && held.text !== doc.body && held.version === doc.version ? { from: doc, text: held.text, back: true } : null,
-  );
+  const [typing, setTyping] = useState<{ from: Doc; text: string; back?: true } | null>(() => (left ? { from: doc, text: left.text, back: true } : null));
   const textRef = useRef(typing?.text ?? '');
   const focusedRef = useRef(false);
+  // a pointer is what focused the text: its click says whether to type there, or to leave the words it selected
+  const pointed = useRef(false);
+  // where the cursor goes once the editor is there; null when it takes no focus
+  const caret = useRef<number | null>(null);
   // text the iPhone keyboard's drag left unsaved stays on screen, and is saved when the doc is left
   const { hold, release } = useKeyboardHold();
-  const drop = () => {
-    removePref(heldKey);
-    setHeld(null);
+  const start = (at: number) => {
+    caret.current = at;
+    focusedRef.current = true;
+    textRef.current = doc.body;
+    setTyping({ from: doc, text: doc.body });
   };
-  const kept = stale && !typing && (
+  const dropStale = () => {
+    dropDocDraft(staleKey);
+    setStale(null);
+  };
+  const kept = stale && (
     <div className="doc-held" role="status">
       <span>Your text from before was not saved: this doc changed meanwhile.</span>
       <Button
         variant="quiet"
         onClick={() => {
           textRef.current = stale.text;
+          typeDocDraft(key, { text: stale.text, version: doc.version });
           setTyping({ from: doc, text: stale.text, back: true });
-          setHeld(null);
+          dropStale();
         }}
       >
         Use mine
       </Button>
-      <Button variant="quiet" onClick={drop}>
+      <Button variant="quiet" onClick={dropStale}>
         Drop it
       </Button>
     </div>
@@ -178,11 +195,27 @@ function TypeHere({ doc }: { doc: Doc }) {
           className="doc-type"
           tabIndex={0}
           aria-label="Text"
+          onPointerDown={() => {
+            pointed.current = true;
+          }}
           onFocus={(e) => {
-            if (e.target !== e.currentTarget) return;
-            focusedRef.current = true;
-            textRef.current = doc.body;
-            setTyping({ from: doc, text: doc.body });
+            if (e.target === e.currentTarget && !pointed.current) start(0);
+          }}
+          onBlur={(e) => {
+            // still the page's focus when only the window lost it: coming back to it is no Tab into the text
+            if (document.activeElement !== e.target) pointed.current = false;
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.target !== e.currentTarget) return;
+            e.preventDefault();
+            start(0);
+          }}
+          onClick={(e) => {
+            const on = e.target as Element;
+            // a link or a code block's button does its own work, and so does what it opens over the page
+            if (!e.currentTarget.contains(on) || on.closest('a, button')) return;
+            if (getSelection()?.isCollapsed === false) return;
+            start(pressedAt(e.currentTarget, doc.body, doc.title));
           }}
         >
           <Markdown text={unTitled(doc.body, doc.title)} />
@@ -198,51 +231,73 @@ function TypeHere({ doc }: { doc: Doc }) {
     }
     const next = await keep(savedFrom, { body: savedText });
     if (!next) return;
-    if (typing.back) removePref(heldKey);
+    savedDocDraft(key, savedText, next.version);
     if (!focusedRef.current && textRef.current === savedText) {
       setTyping(null);
     } else {
-      setTyping((cur) => (cur ? { ...cur, from: next.version >= cur.from.version ? next : cur.from } : null));
+      setTyping((cur) => (cur ? { text: cur.text, from: next.version >= cur.from.version ? next : cur.from } : null));
     }
   };
   return (
-    <textarea
-      className="doc-text t-read"
-      aria-label="Text"
-      value={typing.text}
-      onFocus={() => {
-        focusedRef.current = true;
-        release();
-      }}
-      onChange={(e) => {
-        const v = e.target.value;
-        textRef.current = v;
-        setTyping((cur) => (cur ? { ...cur, text: v } : null));
-      }}
-      onBlur={() => {
-        focusedRef.current = false;
-        const from = typing.from;
-        const later = () => {
-          const text = textRef.current;
-          if (text === from.body) return removePref(heldKey);
-          writePref<HeldDraft>(heldKey, { text, version: from.version });
-          void keep(from, { body: text }, 'Not saved. Your text is kept: open the doc again to finish it.').then((saved) => {
-            if (saved && readPref<HeldDraft | null>(heldKey, null)?.text === text) removePref(heldKey);
-          });
-        };
-        const held = hold(later);
-        if (held) {
-          // Persist the held draft immediately so a background iOS app kill cannot lose unsaved text.
-          const text = textRef.current;
-          if (text === from.body) removePref(heldKey);
-          else writePref<HeldDraft>(heldKey, { text, version: from.version });
-        } else {
-          void done();
-        }
-      }}
-      autoFocus={!typing.back}
-      spellCheck
-    />
+    <>
+      {typing.back && (
+        // pressing these is no leaving of the text, which would save it first
+        <div className="doc-held" role="status" onMouseDown={(e) => e.preventDefault()}>
+          <span>Your text from before is not saved yet.</span>
+          <Button variant="quiet" onClick={done}>
+            Save
+          </Button>
+          <Button
+            variant="quiet"
+            onClick={() => {
+              dropDocDraft(key);
+              setTyping(null);
+            }}
+          >
+            Drop it
+          </Button>
+        </div>
+      )}
+      <textarea
+        className="doc-text t-read"
+        aria-label="Text"
+        ref={(el) => {
+          const at = caret.current;
+          if (!el || at === null) return;
+          caret.current = null;
+          // the place first: focus then scrolls to it
+          el.setSelectionRange(at, at);
+          el.focus();
+        }}
+        value={typing.text}
+        onFocus={() => {
+          focusedRef.current = true;
+          release();
+        }}
+        onChange={(e) => {
+          const v = e.target.value;
+          textRef.current = v;
+          if (v === typing.from.body) dropDocDraft(key);
+          else typeDocDraft(key, { text: v, version: typing.from.version });
+          setTyping((cur) => (cur ? { ...cur, text: v } : null));
+        }}
+        onBlur={() => {
+          focusedRef.current = false;
+          const from = typing.from;
+          const later = () => {
+            const text = textRef.current;
+            if (text === from.body) return;
+            void keep(from, { body: text }, 'Not saved. Your text is kept: open the doc again to finish it.').then((saved) => {
+              if (saved) savedDocDraft(key, text, saved.version);
+            });
+          };
+          // a background iOS app can be ended without a word: what is typed is stored before anything else
+          storeDocDrafts();
+          if (!hold(later)) void done();
+        }}
+        spellCheck
+      />
+    </>
   );
 }
 
@@ -259,16 +314,37 @@ function Outline({ items }: { items: { id: string; text: string }[] }) {
 }
 
 /** The same page, empty: the title in the head, the text under it. Naming it makes the doc, with what is typed so far,
-    and opens it. */
+    and opens it. Until then this browser keeps the text, and it is here again when the person comes back. */
 function NewDoc() {
-  const [body, setBody] = useState('');
+  const key = docDraftKey(useSuspenseQuery(meQuery).data.id, 'new');
+  const [body, setBody] = useState(() => readDocDraft(key)?.text ?? '');
+  const make = async (title: string) => {
+    if (await press('docs.create', { title, body }, 'Not made')) savedDocDraft(key, body, 0);
+  };
   return (
     <Document
       title="Title"
       path="/library/new"
       className="lib"
-      onRename={(title) => void press('docs.create', { title, body }, 'Not made')}
-      body={<textarea className="doc-text t-read" aria-label="Text" value={body} onChange={(e) => setBody(e.target.value)} placeholder="Write here" spellCheck />}
+      onRename={(title) => void make(title)}
+      body={
+        <>
+          {body && <p className="read-note t-small">Kept in this browser only. Give it a title to make the doc.</p>}
+          <textarea
+            className="doc-text t-read"
+            aria-label="Text"
+            value={body}
+            onChange={(e) => {
+              const text = e.target.value;
+              setBody(text);
+              if (text) typeDocDraft(key, { text, version: 0 });
+              else dropDocDraft(key);
+            }}
+            placeholder="Write here"
+            spellCheck
+          />
+        </>
+      }
     />
   );
 }
