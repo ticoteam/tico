@@ -184,7 +184,8 @@ interface DocSaves {
 const docSaves = new Map<string, DocSaves>();
 let docSaveCount = 0;
 
-const editOf = ({ version: _version, ...rest }: DocChange) => rest;
+// The save action passes omitted fields as undefined. They leave the cached doc's fields as they were.
+const editOf = ({ version: _version, ...rest }: DocChange) => Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined));
 
 /** Save a doc's text or title. `version` is the one the person was editing: the server refuses a stale one (409). */
 export function saveDoc(id: string, change: DocChange) {
