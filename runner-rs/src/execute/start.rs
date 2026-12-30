@@ -64,7 +64,7 @@ pub(crate) fn codex_starts() -> Arc<tokio::sync::Semaphore> {
 pub(super) struct CodexStart(tokio::task::JoinHandle<()>);
 
 impl CodexStart {
-    fn hold(permit: tokio::sync::OwnedSemaphorePermit, most: Duration) -> Self {
+    pub(super) fn hold(permit: tokio::sync::OwnedSemaphorePermit, most: Duration) -> Self {
         Self(tokio::spawn(async move {
             tokio::time::sleep(most).await;
             drop(permit);
