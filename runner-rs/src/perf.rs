@@ -591,8 +591,61 @@ pub fn memory_percent() -> Option<f64> {
 /// Snapshot of Linux memory utilization and PSI stall percentage for start admission.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryReading {
+    /// Of the computer, or of a container with a limit of its own (`memory_percent`).
     pub mem_pct: Option<f64>,
     pub psi_some10: Option<f64>,
+    /// Under the limit that leaves one more turn the least room (`tightest_memory`).
+    pub room_pct: Option<f64>,
+    /// What one more turn adds to `room_pct` (TURN_MEMORY).
+    pub turn_pct: f64,
+}
+
+/// What a turn's harness grows to in its first seconds, in bytes: a start is admitted with this much still to come.
+const TURN_MEMORY: u64 = 300 << 20;
+
+/// (used, limit) bytes where one more turn fits worst: on the computer (`host`), or under a memory limit on any of
+/// `cgroups`. A cgroup's file cache and reclaimable kernel memory are left out, as MemAvailable leaves out the
+/// computer's: they go when memory is short.
+fn tightest_memory(host: (u64, u64), cgroups: &[PathBuf]) -> (u64, u64) {
+    let with_turn = |(used, limit): (u64, u64)| (used + TURN_MEMORY) as f64 / limit.max(1) as f64;
+    let limited = cgroups.iter().filter_map(|dir| {
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).ok();
+        let limit = crate::config::memory_limit(dir)?;
+        let current: u64 = read("memory.current")?.trim().parse().ok()?;
+        let stat = read("memory.stat").unwrap_or_default();
+        let cache: u64 = stat
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix("inactive_file ")
+                    .or_else(|| l.strip_prefix("active_file "))
+                    .or_else(|| l.strip_prefix("slab_reclaimable "))
+            })
+            .filter_map(|v| v.trim().parse::<u64>().ok())
+            .sum();
+        Some((current.saturating_sub(cache), limit))
+    });
+    limited
+        .chain((host.1 > 0).then_some(host))
+        .max_by(|a, b| with_turn(*a).total_cmp(&with_turn(*b)))
+        .unwrap_or(host)
+}
+
+/// Memory as a start sees it.
+#[cfg(not(test))]
+fn memory_for_starts() -> MemoryReading {
+    let host = memory();
+    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let mut cgroups = crate::config::cgroups(&own, std::path::Path::new(CGROUP));
+    cgroups.extend(crate::turn_limits::work_dir().map(PathBuf::from));
+    let used = host.total.saturating_sub(host.available);
+    let (used, limit) = tightest_memory((used, host.total), &cgroups);
+    let pct = |bytes: u64| 100.0 * bytes as f64 / limit.max(1) as f64;
+    MemoryReading {
+        mem_pct: memory_percent(),
+        psi_some10: memory_psi(),
+        room_pct: (limit > 0).then(|| pct(used)),
+        turn_pct: pct(TURN_MEMORY),
+    }
 }
 
 /// Linux start waiters share a memory + PSI reading for at most a second, independently of diagnostics.
@@ -606,12 +659,9 @@ pub async fn start_memory() -> MemoryReading {
             return value;
         }
     }
-    let value = tokio::task::spawn_blocking(|| MemoryReading {
-        mem_pct: memory_percent(),
-        psi_some10: memory_psi(),
-    })
-    .await
-    .unwrap_or_default();
+    let value = tokio::task::spawn_blocking(memory_for_starts)
+        .await
+        .unwrap_or_default();
     *kept = Some((Instant::now(), value));
     value
 }
@@ -788,6 +838,41 @@ mod tests {
         assert_eq!(top[0]["cpu"], json!(60.0));
         assert_eq!(top[0]["count"], json!(2));
         assert!(top.iter().any(|t| t["name"] == "postgres"));
+    }
+
+    #[test]
+    fn a_start_reads_the_limit_that_leaves_a_turn_the_least_room() {
+        const MIB: u64 = 1 << 20;
+        let root = std::env::temp_dir().join(format!("room-{}", uuid::Uuid::new_v4().simple()));
+        let service = root.join("work.slice/runner.service");
+        std::fs::create_dir_all(&service).unwrap();
+        let set = |file: &str, value: String| std::fs::write(root.join(file), value).unwrap();
+        let host = (1024 * MIB, 16384 * MIB);
+        let cgroups = crate::config::cgroups("0::/work.slice/runner.service\n", &root);
+        assert_eq!(tightest_memory(host, &cgroups), host);
+        set("work.slice/memory.max", (2048 * MIB).to_string());
+        set("work.slice/memory.current", (1700 * MIB).to_string());
+        set(
+            "work.slice/memory.stat",
+            format!(
+                "anon 1\ninactive_file {}\nactive_file {}\nslab_reclaimable {}\nslab_unreclaimable {}\n",
+                100 * MIB,
+                50 * MIB,
+                40 * MIB,
+                30 * MIB
+            ),
+        );
+        assert_eq!(
+            tightest_memory(host, &cgroups),
+            (1510 * MIB, 2048 * MIB),
+            "a service's own limit, without what the kernel can take back"
+        );
+        assert_eq!(
+            tightest_memory((3900 * MIB, 4096 * MIB), &cgroups),
+            (3900 * MIB, 4096 * MIB),
+            "a computer fuller than the limit"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -445,6 +445,14 @@ pub fn work_bytes() -> Result<u64, String> {
     ceiling(&s.slice).map(|now| now.min(bytes))
 }
 
+/// The work slice's cgroup folder, which the runner's own cgroup is not in; None where turns run without one.
+#[cfg(not(test))]
+pub fn work_dir() -> Option<&'static Path> {
+    setup()
+        .filter(|s| s.work.is_ok())
+        .map(|s| s.slice.as_path())
+}
+
 /// The memory Docker's containers may use together, where that and the work slice leave the computer its share.
 pub fn docker_bytes() -> Result<u64, String> {
     let work = work_bytes()?;

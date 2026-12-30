@@ -35,6 +35,31 @@ pub(super) const KEEP_GRANT_FOR: Duration = Duration::from_secs(30);
 const HUB_AWAY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
 const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
+/// How full memory may get before no turn starts, in percent.
+const MEMORY_HOLD_AT: f64 = 85.0;
+
+/// How long a harness grows after its start: until then a reading may not show its memory, so it is counted whole.
+const GROWS_FOR: Duration = Duration::from_secs(20);
+
+/// A turn that got its place less than GROWS_FOR ago.
+pub(crate) struct Starting {
+    aid: String,
+    at: Instant,
+    /// Memory in use when it got it, in percent.
+    used: f64,
+}
+
+/// Memory in use once the turns of `starting` (oldest first) and one more have grown to `turn` percent each: `now`, or
+/// what a start found plus that start and those after it, whichever is more.
+fn memory_with(starting: &[Starting], now: f64, turn: f64) -> f64 {
+    let grown = starting
+        .iter()
+        .rev()
+        .zip(1..)
+        .map(|(s, turns)| s.used + turn * f64::from(turns));
+    grown.fold(now, f64::max) + turn
+}
+
 /// Whether the turn holds a start place the hub granted it less than KEEP_GRANT_FOR ago and has not given back.
 fn grant_kept(flags: &Flags) -> bool {
     flags
@@ -156,17 +181,11 @@ impl Runner {
                         }
                     }),
             ),
-            psi_some10: None,
+            ..Default::default()
         };
-        self.place_with_memory(
-            attempt,
-            flags,
-            reading.mem_pct,
-            reading.psi_some10,
-            crate::runner::platform(),
-            keep,
-        )
-        .await
+        // On the heap: a turn's future holds this one more than once, and is near what a thread's stack takes.
+        let platform = crate::runner::platform();
+        Box::pin(self.place_with_memory(attempt, flags, reading, platform, keep)).await
     }
 
     #[cfg(test)]
@@ -177,7 +196,7 @@ impl Runner {
         memory: Option<f64>,
         platform: &str,
     ) -> Result<bool, Fail> {
-        self.place_with_memory(attempt, flags, memory, None, platform, false)
+        self.start_place_with_memory_and_psi(attempt, flags, memory, None, platform)
             .await
     }
 
@@ -190,8 +209,65 @@ impl Runner {
         psi: Option<f64>,
         platform: &str,
     ) -> Result<bool, Fail> {
-        self.place_with_memory(attempt, flags, memory, psi, platform, false)
+        let reading = crate::perf::MemoryReading {
+            mem_pct: memory,
+            psi_some10: psi,
+            ..Default::default()
+        };
+        self.place_with_memory(attempt, flags, reading, platform, false)
             .await
+    }
+
+    /// A start on Linux with `memory` percent in use, where each turn grows to `turn` percent.
+    #[cfg(test)]
+    pub(super) async fn start_place_with_turns_of(
+        &self,
+        attempt: &Value,
+        flags: &Flags,
+        memory: f64,
+        turn: f64,
+    ) -> Result<bool, Fail> {
+        let reading = crate::perf::MemoryReading {
+            mem_pct: Some(memory),
+            room_pct: Some(memory),
+            turn_pct: turn,
+            ..Default::default()
+        };
+        self.place_with_memory(attempt, flags, reading, "linux", false)
+            .await
+    }
+
+    /// A start on a Linux computer with memory to spare, where a slice or a service has `room` percent of its own
+    /// limit in use.
+    #[cfg(test)]
+    pub(super) async fn start_place_in_slice(
+        &self,
+        attempt: &Value,
+        flags: &Flags,
+        room: f64,
+    ) -> Result<bool, Fail> {
+        let reading = crate::perf::MemoryReading {
+            mem_pct: Some(10.0),
+            room_pct: Some(room),
+            turn_pct: 1.0,
+            ..Default::default()
+        };
+        self.place_with_memory(attempt, flags, reading, "linux", false)
+            .await
+    }
+
+    /// Memory is short: the longest-idle kept harness of each kind goes, at most one a second, so a turn never waits
+    /// behind harnesses that wait for theirs.
+    fn free_idle(&self) {
+        {
+            let mut freed = self.idle_freed.lock().unwrap();
+            if freed.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                return;
+            }
+            *freed = Some(Instant::now());
+        }
+        self.keeper.end_oldest();
+        self.pi.end_oldest();
     }
 
     /// Whether the turn may still start: no Stop, and its lease and this runner still hold.
@@ -261,8 +337,7 @@ impl Runner {
         &self,
         attempt: &Value,
         flags: &Flags,
-        memory: Option<f64>,
-        psi: Option<f64>,
+        reading: crate::perf::MemoryReading,
         platform: &str,
         keep: bool,
     ) -> Result<bool, Fail> {
@@ -272,12 +347,12 @@ impl Runner {
         self.may_start(flags)?;
         let linux_unallocated =
             platform == "linux" && !flags.harness_allocated.load(Ordering::SeqCst);
-        let memory = memory.filter(|_| linux_unallocated);
-        let psi = psi.filter(|_| linux_unallocated);
+        let memory = reading.mem_pct.filter(|_| linux_unallocated);
+        let psi = reading.psi_some10.filter(|_| linux_unallocated);
         let memory_held = {
             let mut held = self.memory_hold.lock().unwrap();
             if let Some(mem) = memory {
-                *held = mem >= 85.0 || (*held && mem >= 80.0);
+                *held = mem >= MEMORY_HOLD_AT || (*held && mem >= 80.0);
             }
             memory.is_some() && *held
         };
@@ -288,6 +363,9 @@ impl Runner {
             }
             psi.is_some() && *held
         };
+        if memory_held {
+            self.free_idle();
+        }
         if memory_held || psi_held {
             // The server's minute-old sample may still say there is room. Keep the delivery lease, but release
             // an unstarted place before allocating a harness. An acknowledged turn keeps its running place.
@@ -310,7 +388,7 @@ impl Runner {
         if attempt.get("start_reservation_seconds").is_none() {
             return Ok(true); // an older server still owns its original capacity gate
         }
-        let local_free = {
+        let (local_free, tight, short) = {
             let limit = self.turn_limit.load(Ordering::SeqCst);
             let limit = if crate::drive::in_person_name(&attempt["message"]) {
                 limit
@@ -318,13 +396,39 @@ impl Runner {
                 crate::config::routine_limit(limit)
             };
             let mut places = self.places.lock().unwrap();
-            if places.contains(&aid) || places.len() < limit {
+            let mut starting = self.starting.lock().unwrap();
+            starting.retain(|s| s.at.elapsed() < GROWS_FOR && places.contains(&s.aid));
+            // Counted already, or not to be counted (not Linux, or its harness runs).
+            let counted = starting.iter().any(|s| s.aid == aid);
+            let memory = reading.room_pct.filter(|_| linux_unallocated && !counted);
+            // One turn alone may always start under these limits, however small they are or whatever else fills them.
+            // Its place is taken before this lock goes, so the next of a burst finds it.
+            let others = places.iter().any(|p| *p != aid && p != "<claim>");
+            let room = places.contains(&aid) || places.len() < limit;
+            let tight = memory
+                .map(|now| memory_with(&starting, now, reading.turn_pct))
+                .filter(|then| room && *then >= MEMORY_HOLD_AT);
+            let short = tight.filter(|_| others);
+            let free = room && short.is_none();
+            if free {
                 places.insert(aid.clone());
-                true
-            } else {
-                false
+                starting.extend(memory.map(|used| Starting {
+                    aid: aid.clone(),
+                    at: Instant::now(),
+                    used,
+                }));
             }
+            (free, tight.is_some(), short)
         };
+        if tight {
+            self.free_idle();
+        }
+        if let Some(pct) = short {
+            let pct = pct.min(100.0).round() as u8;
+            self.wait_before_start(attempt, flags, &format!("computer busy: memory {pct}%"))
+                .await?;
+            return Ok(false);
+        }
         if !local_free {
             return Ok(false);
         }

@@ -928,6 +928,96 @@ async fn memory_pressure_parks_a_granted_start_until_memory_recovers() {
 }
 
 #[tokio::test]
+async fn a_burst_counts_the_memory_of_turns_that_just_started() {
+    let reserved = (200, r#"{"reserved":true}"#);
+    let waiting = (200, r#"{"reserved":false}"#);
+    let mut answers = vec![reserved; 5];
+    answers.extend([waiting, waiting, reserved, reserved]);
+    let (url, seen) = crate::client::tests::serve(answers).await;
+    let (runner, dir) = lease_runner(&url, "memory-burst");
+    runner.turn_limit.store(64, Ordering::SeqCst);
+    let turn = |n: usize| json!({"id": format!("a{n}"), "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    // 2 GB, 5% in use, each turn growing to 300 MB: no reading shows any of them yet.
+    for n in 0..5 {
+        assert!(runner
+            .start_place_with_turns_of(&turn(n), &flags, 5.0, 14.65)
+            .await
+            .unwrap());
+    }
+    for memory in [5.0, 78.0] {
+        assert!(!runner
+            .start_place_with_turns_of(&turn(5), &flags, memory, 14.65)
+            .await
+            .unwrap());
+        assert!(!runner.places.lock().unwrap().contains("a5"));
+    }
+    assert!(seen.lock().unwrap()[5].contains("computer busy: memory 93%"));
+    for ended in ["a0", "a1"] {
+        runner.places.lock().unwrap().remove(ended);
+    }
+    assert!(
+        runner
+            .start_place_with_turns_of(&turn(5), &flags, 49.0, 14.65)
+            .await
+            .unwrap(),
+        "a waiting turn starts once others have ended"
+    );
+    runner.places.lock().unwrap().clear();
+    assert!(
+        runner
+            .start_place_with_turns_of(&turn(6), &flags, 79.0, 29.3)
+            .await
+            .unwrap(),
+        "one turn alone starts on the smallest computer"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_full_slice_holds_a_turn_only_while_another_has_a_place() {
+    let reserved = (200, r#"{"reserved":true}"#);
+    let waiting = (200, r#"{"reserved":false}"#);
+    let answers = vec![reserved, waiting, waiting, reserved, waiting];
+    let (url, seen) = crate::client::tests::serve(answers).await;
+    let (runner, dir) = lease_runner(&url, "slice-memory");
+    runner.turn_limit.store(64, Ordering::SeqCst);
+    let turn = |id: &str| json!({"id": id, "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    assert!(
+        runner
+            .start_place_in_slice(&turn("a1"), &flags, 90.0)
+            .await
+            .unwrap(),
+        "a job that fills the slice does not keep a lone turn waiting"
+    );
+    for next in ["a2", "a3"] {
+        assert!(
+            !runner
+                .start_place_in_slice(&turn(next), &flags, 90.0)
+                .await
+                .unwrap(),
+            "the first start is counted before the next one asks"
+        );
+    }
+    assert!(seen.lock().unwrap()[1].contains("computer busy: memory 92%"));
+    runner.places.lock().unwrap().remove("a1");
+    assert!(runner
+        .start_place_in_slice(&turn("a2"), &flags, 90.0)
+        .await
+        .unwrap());
+    runner.places.lock().unwrap().clear();
+    assert!(
+        !runner
+            .start_place_with_turns_of(&turn("a3"), &flags, 90.0, 1.0)
+            .await
+            .unwrap(),
+        "a full computer holds a lone turn too"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn memory_pressure_holds_legacy_starts_and_a_stop_still_wins() {
     let (runner, dir) = lease_runner("http://127.0.0.1:9", "legacy-memory-admission");
     let turn = json!({"id": "a1"});
@@ -3685,7 +3775,9 @@ async fn claude_rig_each_turn(
             assert!(died.unwrap_err().is_panic());
             continue;
         }
-        tokio::time::timeout(Duration::from_secs(60), runner.clone().execute(attempt))
+        // Too big a future for a test thread's stack.
+        let work = Box::pin(runner.clone().execute(attempt));
+        tokio::time::timeout(Duration::from_secs(60), work)
             .await
             .expect("the turn did not end")
             .unwrap();
