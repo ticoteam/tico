@@ -97,7 +97,8 @@ def test_runs_waiting_out_a_claim_error_add_no_statements_to_an_idle_claim(api):
 
 def test_a_claim_reads_its_candidates_ahead_a_window_at_a_time(api, monkeypatch):
     """The claim read every candidate's continuation and worktree links before trying the first: a deep queue cost a
-    read of all of it on every claim (and under the writer on a reselection), though the first job usually goes."""
+    read of all of it on every claim (and under the writer on a reselection), though the first job usually goes. The
+    jobs behind the first are read only once it is passed over."""
     from backend import execution
 
     machine = seed(api, "window", 5)
@@ -109,9 +110,13 @@ def test_a_claim_reads_its_candidates_ahead_a_window_at_a_time(api, monkeypatch)
 
     monkeypatch.setattr(execution, "PRIME_QUEUED", 2)
     monkeypatch.setattr(execution, "prime_job_continuations", prime)
-    answer, _ = claim(api, machine)
-    assert answer.get("attempt"), answer
+    busy = {"bot": None, "start_places": True, "busy_lanes": [f"window-{n:02d}|main" for n in range(4)]}
+    passed = api.post("/api/v2/jobs/claim", json=busy, headers=headers(machine["token"])).json()
+    assert passed["attempt"]["bot"] == "window-04", passed
     assert primed and max(primed) <= 2, primed
+    primed.clear()
+    answer, _ = claim(api, machine)
+    assert answer["attempt"]["bot"] == "window-00" and not primed, primed
 
 
 def test_idle_claim_stays_readonly_when_last_seen_is_stale_and_queue_is_empty(api):

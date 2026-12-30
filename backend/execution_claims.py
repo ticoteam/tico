@@ -489,7 +489,8 @@ def _claim_refusal(
     (None, config) when it may look at the bot's jobs. The claim (Execution.candidate) and Health (bot_refusal) use
     this one rule, so Health never calls work the claim holds on purpose a Tico bug. `held_bots`: bots the runner
     says are busy (a lane runner sends only the bots whose worktrees it is maintaining) and, for a runner without
-    lanes, every bot with a running turn. `ready` is the computer's readiness document. `loads`: see claim_refusal."""
+    lanes, every bot with a running turn. `ready` is the computer's readiness document. `config_json`: the bot's stored
+    settings, as text or already read. `loads`: see claim_refusal."""
     E = _E()
     ready = E.runner_readiness.local_sign_ins(ready)
     if draining:
@@ -510,14 +511,16 @@ def _claim_refusal(
             return "readiness_unknown", None
         ready = E.relationship_readiness(ready)
     try:
-        config = json.loads(config_json)
+        config = config_json if isinstance(config_json, dict) else json.loads(config_json)
     except (ValueError, TypeError):
         config = None
     if not isinstance(config, dict):
         return "config", None
+    config = cast("dict[Any, Any]", config)
     from .subscriptions import login_upgrade  # pyright: ignore[reportUnknownVariableType] - untyped module
 
-    if cast(Any, login_upgrade)(runner, ready, bot=bot):
+    one_login = loads is not None and loads.one_login(c, runner["id"])
+    if not one_login and cast(Any, login_upgrade)(runner, ready, bot=bot):
         return "login_upgrade", None
     record = loads.record if loads is not None else E.providers.load(c, settings)
     filled = E.providers.fill(record, config)

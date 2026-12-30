@@ -7,9 +7,10 @@ the code reaches execution's names through `_E()` at call time, so a test that p
 `Execution.<name>` still reaches it.
 """
 
+import json
 from typing import Any, cast
 
-from . import row_clock
+from . import roster_clock, row_clock
 
 CLOCK: Any = row_clock
 
@@ -67,6 +68,22 @@ def candidate(
     ):
         return E.compute_pool.offer(c, self, runner, only=body.bot, job=burst, skip=skip)
     return row
+
+
+def _remembered(c: Any, name: str, bot: Any, build: Any) -> Any:
+    """`build()`, what a pass works out from `bot`'s stored settings alone, kept in memory from one handout to the next
+    until the roster's change counter moves (roster_clock.shared: any bot's settings or declaration). Settings only: a
+    check's answer, and whatever moves without that counter (holds, limits, readiness, a turn), is never kept. The value
+    is read-only, as every later pass gets the same one."""
+    return roster_clock.shared(c, (name, bot), lambda: row_clock.read_only(build()))
+
+
+def _parsed(text: Any) -> Any:
+    """A bot's stored settings, or None when they are not readable (claim_refusal then says "config")."""
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return None
 
 
 def _candidate(
@@ -166,6 +183,8 @@ def _candidate(
             loads.holds.joined(failed.open_holds) if isinstance(loads.holds, E.claim_loads.Part) else loads.holds
         )
     now = E.H.now()
+    # Outside a snapshot the settings and the counter could be two states; a recheck of one job works out its own.
+    remember = job_id is None and c.in_transaction
     people_bots: set[Any] = set()
     for row in assigned:
         bot = row["bot"]
@@ -175,12 +194,15 @@ def _candidate(
             continue  # its check raised and its back-off has not ended: the check does not run yet
         try:
             with E.shared_check():
+                stored = configs[bot]
+                if remember:
+                    stored = _remembered(c, "claim.config", bot, lambda text=stored: _parsed(text)) or stored
                 why, config = E.claim_refusal(
                     c,
                     self.store.settings,
                     runner,
                     bot,
-                    configs[bot],
+                    stored,
                     row["draining"],
                     ready,
                     held_bots,
@@ -193,7 +215,11 @@ def _candidate(
                     continue
                 if why:
                     people_bots.add(bot)  # at its limit, only a person's message takes its person lane
-                followed_bot = follow(c, bot, config)
+                followed_bot = (
+                    _remembered(c, "claim.followed", bot, lambda bot=bot, config=config: follow(c, bot, config))
+                    if remember
+                    else follow(c, bot, config)
+                )
         except Exception as exc:
             # A check of one bot (its back-off or budget) that raises is that bot's alone: the claim passes it over.
             if eligible is not None and not E.storage_error(exc):
@@ -265,14 +291,16 @@ def _candidate(
     if prepare_after is not None:
         # Wrap in bot order so several failed checkouts cannot keep each other ahead of a healthy one.
         candidates.sort(key=lambda row: (row["bot_id"] <= prepare_after, row["bot_id"]))
-    primed = 0  # the candidates whose messages, rooms, continuations and worktree links are read
+    # The candidates whose messages, rooms, continuations and worktree links are read together. The first usually goes,
+    # so it reads its own and the ones behind it are read only once it is passed over.
+    primed = 1
     for i, row in enumerate(candidates):
         if failed is not None and failed.full():
             break  # CLAIM_HOLDS jobs are held by this claim: it picks no more
-        if i >= primed and len(candidates) > 1:
+        if i >= primed:
             # A backlog the claim passes over (lane held, check model, budget) is checked again on every claim, a
             # few a second per computer: the next jobs' messages, rooms, continuations and tasks' worktrees are read
-            # together, a window at a time, not one by one and not the whole backlog before the first job is tried.
+            # together, a window at a time, not one by one and not the whole backlog.
             part = candidates[i : i + E.PRIME_QUEUED]
             primed = i + len(part)
             if loads is not None:
