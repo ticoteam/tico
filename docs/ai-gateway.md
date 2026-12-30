@@ -334,12 +334,13 @@ sign-in. There are four:
   whose plan runs out finishes on a Tico model too.
 
 Under the first two, the Agent Tools key pays for a model only when an agent, a check or a computer was already set to a
-Tico model.
+Tico model. A company with only Agent Tools connected has to connect its own AI before its agents can run.
 
 The installer's recommended setup (`install.sh --recommended`, [Recommended setup](install.md#recommended-setup))
 writes subscriptions only (`TICO_MODELS_PRESET=subscriptions`, read on the server's first start), and connects Agent Tools
-too when the install was given an invite ([Connected automatically](#connected-automatically)). Any other install starts
-with no choice, which keeps the rules from before the choices existed. The web app has no picker for it: the owner changes
+too when the install was given an invite ([Connected automatically](#connected-automatically)). A plain
+`install.sh --local` writes `own-keys`. A server from the setup wizard without the recommended setup, and any install
+from before the choices existed, has no choice and keeps the older rules. The web app has no picker for it: the owner changes
 it with `PUT /api/v2/providers` and `preset` set to one of the four ids, or `tico_settings_set` on `models.providers`.
 
 One computer's agents can also run on Tico models when their plans run out, whatever the choice. A company already on Tico

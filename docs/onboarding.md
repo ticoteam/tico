@@ -9,7 +9,7 @@ in the chat:
    Anthropic key. **Connect** beside a subscription starts its sign-in; beside a key it takes the key. Connect as many as
    you like, then **Continue**. A subscription is what we recommend: it runs your agents' model calls, which leaves your
    credit for cloud compute and optional Tico services. An OpenRouter key runs the models no subscription covers and
-   answers Decide's questions when no Tico Gateway, TypeSafe key, `TICO_DECIDE_*` setting or company Anthropic or OpenAI
+   answers Decide's questions when no Agent Tools key, TypeSafe key, `TICO_DECIDE_*` setting or company Anthropic or OpenAI
    key does ([configuration](configuration.md)). With nothing connected the button is **Skip**: it opens Tico right
    away, without the email and tools steps, and says how to [connect a model later](#connecting-a-model-after-skip).
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and

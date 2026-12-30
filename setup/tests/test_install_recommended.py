@@ -224,12 +224,12 @@ def test_local_has_support_on_and_takes_no_preset_and_no_invite(server):
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(server["dir"] / ".env")
     assert env["TICO_SUPPORT"] == "on" and "Tico Support is on" in r.stdout
+    assert env["TICO_MODELS_PRESET"] == "own-keys"
     assert "docker compose up -d [on unset]" in server["log"].read_text()
     assert not {
         "TICO_TELEMETRY",
         "TICO_UPDATE_CHECK",
         "TICO_INSTALL_PRESET",
-        "TICO_MODELS_PRESET",
         "TICO_GATEWAY_INVITE",
         "TICO_HOSTED",
     } & set(env)

@@ -72,6 +72,8 @@ def env(api, monkeypatch):
 
 
 def _connect_gateway(api, monkeypatch):
+    """Agent Tools connected, at a company already on Tico models: no other is offered them."""
+    monkeypatch.setattr("backend.gateway_page.in_use", lambda *a, **k: True)
     monkeypatch.setattr(api.app.state.store.settings, "gateway_key", SYNTHETIC_GATEWAY_KEY)
     monkeypatch.setattr(
         api.app.state.store.settings, "gateway_url", "https://gateway.acme.example/v1/gateway/decisions"

@@ -667,6 +667,9 @@ run_local() {
         printf 'TICO_INSTALL_PRESET=recommended\n'
         printf 'TICO_MODELS_PRESET=subscriptions\n'
         [ -z "$GATEWAY_INVITE" ] || printf 'TICO_GATEWAY_INVITE=%s\n' "$GATEWAY_INVITE"
+      else
+        # Bots run on the company's own plans or API keys; an Agent Tools key alone never gives them a model.
+        printf 'TICO_MODELS_PRESET=own-keys\n'
       fi
     } > "$env_tmp" )
   as_root install -m 0600 "$env_tmp" "$DIR/.env"

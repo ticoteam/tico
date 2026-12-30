@@ -22,11 +22,16 @@ def in_use(c, settings=None, record=None):
     """Whether this company chose a Tico model somewhere: its models choice, its default or check models, a computer that
     falls back to them, or an active agent's model, fallback or task model. Tico models are no longer offered, so only a
     company already on them finds them in the model lists (`served` in GET /api/v2/models). The meeting model is Tico's
-    own default and does not count, nor does an agent that names no model."""
+    own default and does not count. An agent that names no model counts when it resolves to a Tico one: a company from
+    before the models choice with only Agent Tools connected."""
     record = providers.load(c, settings) if record is None else record
     # A check model is an id, or `runtime:model`.
     checks = [str(entry).rpartition(":")[2] for entry in record.get("check_models") or ()]
-    if models_preset.spends_gateway(record) or any(map(gateway_connection.is_tico, (record["model"], *checks))):
+    try:
+        default = providers.resolve(record)[1]
+    except providers.ProviderError:
+        default = ""
+    if models_preset.spends_gateway(record) or any(map(gateway_connection.is_tico, (default, *checks))):
         return True
     if c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL AND gateway_fallback=1 LIMIT 1").fetchone():
         return True

@@ -583,6 +583,20 @@ def models_for(
     return out
 
 
+def offered(
+    c: Any, auth: Any, who: Any, settings: Any, saved: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """The models and pools Inbox rules lists for `who`. Tico models are no longer offered: only a person whose
+    summaries run on them now, or a company already on them (gateway_page.in_use), still finds them."""
+    from . import gateway_page
+
+    models, pools = models_for(c, auth, who, settings), pools_for(c, auth, who, settings)
+    if (saved.get("enabled") and saved.get("pool") == DEFAULT_POOL) or gateway_page.in_use(c, settings):
+        return models, pools
+    # A Tico model runs on this pool alone, and nothing else does.
+    return [m for m in models if m["pools"] != [DEFAULT_POOL]], [p for p in pools if p["id"] != DEFAULT_POOL]
+
+
 def validate_choice(
     c: Any, auth: Any, who: Any, settings: Any, pool: str, model: str, *, env: dict[str, str] | None = None
 ) -> tuple[str, str]:

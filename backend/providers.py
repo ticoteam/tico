@@ -1194,11 +1194,16 @@ def save(c, actor, body, now, settings=None):
     gateway = [name for name in before["enabled"] if PROVIDER_BY_ID[name].get("gateway")]
     enabled = with_gateway({"enabled": normalize_enabled(body.get("enabled"))}, bool(gateway))["enabled"]
     models = accepted(c)
+    preset = before["preset"] if body.get("preset") is None else models_preset.normalize(body.get("preset"))
+    named = body.get("runtime") or body.get("model")
     runtime, model = complete_choice(
-        enabled, body.get("runtime"), body.get("model"), kept=before["model"], models=models
+        enabled if named else own_providers({"enabled": enabled, "preset": preset}),
+        body.get("runtime"),
+        body.get("model"),
+        kept=before["model"],
+        models=models,
     )
     auto, checks = body.get("auto_fallback"), body.get("check_models")
-    preset = before["preset"] if body.get("preset") is None else models_preset.normalize(body.get("preset"))
     if body.get("preset") not in (None, "") and not preset:
         raise ProviderError("preset", "Choose one of the four models choices", 422)
     # Kept as saved (None while unset, so the Gateway's default follows the connection) unless the owner names one.
@@ -1416,6 +1421,14 @@ def never_gateway(record):
     return bool(models_preset.of(record)) and not models_preset.spends_gateway(record)
 
 
+def own_providers(record):
+    """The enabled providers a default nobody named may come from: never Tico's under a choice that never spends it,
+    which is every new company's, so a company with only Agent Tools connected has to connect its own AI."""
+    if not never_gateway(record):
+        return record["enabled"]
+    return [name for name in record["enabled"] if not PROVIDER_BY_ID[name].get("gateway")]
+
+
 def gateway_check_refused(record, model, models=None):
     """Whether a review or check may not run on `model`: a Gateway model under a choice that never spends the
     Gateway, unless the owner lists it in the check-model order."""
@@ -1484,8 +1497,9 @@ def resolve(record, config=None, *, what="This bot"):
         raise ProviderError("model", f"Choose a model for the {runtime} runtime in Settings", 409)
     if record["runtime"] and record["model"]:
         return record["runtime"], gateway_tiers.new_id(record["model"])
-    if record["enabled"]:
-        row = recommended(record["enabled"][0])
+    enabled = own_providers(record)
+    if enabled:
+        row = recommended(enabled[0])
         return row["runtime"], row["id"]
     raise NoProvider(what)
 

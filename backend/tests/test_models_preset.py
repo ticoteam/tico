@@ -961,3 +961,34 @@ def test_a_company_already_on_a_tico_model_keeps_seeing_them_until_it_switches_a
     assert any(row["served"] for row in tico_rows(api))
     put(False)
     assert not any(row["served"] for row in tico_rows(api))
+
+
+def test_a_company_with_only_agent_tools_has_to_connect_its_own_ai(api, monkeypatch):
+    connected(api, monkeypatch)
+    with api.app.state.store.transaction() as c:
+        settings = api.app.state.store.settings
+
+        def put(preset):
+            record = providers.load(c, settings)
+            change = {"enabled": [], "preset": preset, "expected_revision": record["revision"]}
+            providers.save(c, "human:ana", change, "2026-12-30T00:00:00Z")
+            return providers.load(c, settings)
+
+        for preset in ("subscriptions", "own-keys"):
+            record = put(preset)
+            assert record["enabled"] == ["tico"] and not record["model"]
+            with pytest.raises(providers.NoProvider):
+                providers.resolve(record)
+            # A Tico model somebody named still runs.
+            assert providers.resolve(record, {"model": TICO_MODEL}) == ("pi", TICO_MODEL)
+        # A company from before the models choice keeps what it runs on.
+        assert providers.gateway_model(providers.resolve({**record, "preset": ""})[1])
+
+
+def test_inbox_summaries_offer_tico_models_only_to_a_company_already_on_them(api, monkeypatch):
+    connected(api, monkeypatch)
+    choose(api, "subscriptions")
+    everyone_on_claude(api)
+    assert all(pool["id"] != "default" for pool in get(api, "inbox/rules")["rewrite_pools"])
+    choose(api, models_preset.RECOMMENDED)
+    assert any(pool["id"] == "default" for pool in get(api, "inbox/rules")["rewrite_pools"])
