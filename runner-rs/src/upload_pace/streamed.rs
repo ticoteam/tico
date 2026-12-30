@@ -521,6 +521,48 @@ async fn a_batch_the_hub_refuses_as_too_large_is_sent_again_in_halves() {
     assert_eq!(kept.stored["a-large"], local);
 }
 
+/// One event over the hub's limit would be refused for ever, and its turn with it: the hub gets its beginning and a
+/// note, and every event after it. A lost answer has the same row sent again, which the hub takes for the one it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_larger_than_the_hub_takes_goes_up_shortened_with_a_note() {
+    for (limit, refusals) in [(2_000_000, false), (400_000, true)] {
+        let hub = hub(Behaviour {
+            body_limit: Some(limit),
+            drop_answer: [1].into(),
+            ..Default::default()
+        })
+        .await;
+        let (runner, dir) = runner_at(&hub.url, ADAPTIVE);
+        let aid = "a-wide".to_string();
+        runner.state.record(&json!({"id": aid})).unwrap();
+        let wide = "wide \u{e9}\n".repeat(400_000);
+        for text in ["before", &wide, "after"] {
+            let row = json!({"text": text, "delta_kind": "text"});
+            runner.state.append(&aid, "delta", &row).unwrap();
+        }
+        let mut sent = runner.flush(&aid).await;
+        for _ in 0..3 {
+            if sent.is_err() {
+                sent = runner.flush(&aid).await;
+            }
+        }
+        sent.unwrap();
+        let kept = hub.kept.lock().unwrap();
+        assert_eq!(!kept.too_large.is_empty(), refusals, "{:?}", kept.too_large);
+        assert!(kept.refused.is_empty(), "{:?}", kept.refused);
+        let rows = &kept.stored[&aid];
+        let texts: Vec<&str> = rows.iter().map(|r| r.2["text"].as_str().unwrap()).collect();
+        assert_eq!((texts.len(), texts[0], texts[2]), (3, "before", "after"));
+        let start = texts[1]
+            .strip_suffix("\n\n(Cut here: this was too large to send whole.)")
+            .expect("the note that it was cut");
+        assert!(wide.starts_with(start) && start.len() > limit / 10);
+        assert_eq!(rows[1].2["delta_kind"], "text");
+        drop(kept);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ac5_a_delta_written_during_a_slow_upload_waits_at_most_the_maximum_age_from_its_write() {
     // A hub write of 300 ms: rows written while an upload is in flight are seen by the stream loop only after it.

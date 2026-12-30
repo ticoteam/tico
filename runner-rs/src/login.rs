@@ -1380,6 +1380,21 @@ struct SideNote {
     moving: Vec<String>,
     /// Those of `moving` the home had none of.
     added: Vec<String>,
+    /// `mark` of the first of `moving`, which holds the tokens: as the home had it, and as the switch puts it there.
+    /// Empty in a note of a runner from before them.
+    #[serde(default)]
+    replaced: String,
+    #[serde(default)]
+    placed: String,
+}
+
+/// What tells one login file's contents from another's; empty when there is none to read. A digest, so no copy of a
+/// login is kept in a note.
+fn mark(path: &std::path::Path, env: &Env) -> String {
+    use sha2::{Digest, Sha256};
+    file_text(path, env)
+        .map(|text| hex::encode(Sha256::digest(text.as_bytes())))
+        .unwrap_or_default()
 }
 
 impl SideNote {
@@ -1407,6 +1422,7 @@ impl SideNote {
         &mut self,
         files: &[String],
         state_dir: &std::path::Path,
+        env: &Env,
     ) -> Result<(), String> {
         for rel in files {
             if is_there(&self.side.join(rel))? {
@@ -1416,7 +1432,21 @@ impl SideNote {
                 }
             }
         }
+        if let Some(tokens) = self.moving.first() {
+            self.replaced = mark(&self.home.join(tokens), env);
+            self.placed = mark(&self.side.join(tokens), env);
+        }
         self.save(state_dir)
+    }
+
+    /// Whether somebody signed in here since the move began: the home's login is neither of the switch's two. A CLI
+    /// that renewed one of them meanwhile counts too, as the kept copy of a renewed login no longer works.
+    fn signed_in_since(&self, env: &Env) -> bool {
+        let Some(tokens) = self.moving.first().filter(|_| !self.placed.is_empty()) else {
+            return false;
+        };
+        let now = mark(&self.home.join(tokens), env);
+        !now.is_empty() && now != self.placed && now != self.replaced
     }
 
     /// The old login back in the home, whole, whatever of the move had been done.
@@ -1451,7 +1481,8 @@ fn is_there(path: &std::path::Path) -> Result<bool, String> {
 }
 
 /// At the runner's start, under its lock and before any sign-in: a switch a stop cut off is undone. The old login goes
-/// back where it was, and the side folder goes. One that cannot be put back stays in that folder, which the log names.
+/// back where it was, unless somebody signed in there since, and the side folder goes. One that cannot be put back stays
+/// in that folder, which the log names.
 pub fn end_switches(state_dir: &std::path::Path) {
     let env: Env = std::env::vars().collect();
     let Ok(notes) = std::fs::read_dir(SideNote::folder(state_dir)) else {
@@ -1463,7 +1494,12 @@ pub fn end_switches(state_dir: &std::path::Path) {
         };
         if let Ok(note) = serde_json::from_slice::<SideNote>(&text) {
             let side = note.side.display().to_string();
-            if let Err(e) = note.put_back(&env) {
+            let back = if note.signed_in_since(&env) {
+                Ok(())
+            } else {
+                note.put_back(&env)
+            };
+            if let Err(e) = back {
                 log(&format!("Tico runner: a switch of account was cut off and the old login could not be put back ({e}); its files are in {side}"));
             } else if let Err(e) = file_command(&["rm", "-rf", &side], &env) {
                 log(&format!("Tico runner: could not remove {side}: {e}"));
@@ -2167,7 +2203,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                 (true, _) => match confirm_commit(&s, "Tico did not confirm the switch in time, so the old account stays") {
                     Err(verdict) => verdict,
                     Ok(()) => match note
-                        .start_moving(&files, &state_dir)
+                        .start_moving(&files, &state_dir, &real_env)
                         .and_then(|_| adopt_files(&files, home, side, &real_env))
                     {
                         Ok(moved) => match signed_in(&s.runtime, &exe, &real_env, false) {
