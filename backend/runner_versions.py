@@ -34,6 +34,9 @@ LAST_OF_LINE_BEFORE = {(0, 7): (0, 6, 618)}
 # package's deletion would start the old command, fail and roll back. runner/ is deleted, its cloud boot forwarder last:
 # keep this hold and its tag. A Docker runner is image based and is not held.
 TRANSITIONAL_RUNNER_RELEASE = "0.6.351"
+# The first release whose runner, started after one that was killed, ends what the killed one's turns left running before
+# it reports them (runner-rs turn_sweep.rs `end_left`). An older runner's report says nothing about those processes.
+ENDS_LEFT_TURNS = "0.7.0"
 NUDGE_AFTER_S = 3600
 KINDS = ("mac", "linux", "docker")
 LABELS = {

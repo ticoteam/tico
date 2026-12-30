@@ -565,7 +565,8 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
     """Settle the interrupted work nobody needs to look at, so a person is only asked about
     a run that actually did something.
 
-    Runs from the scheduler's tick, after `expire`. Two decisions are safe without a person:
+    Runs from the scheduler's tick, after `expire`, and for one run (`attempt_id`) as its runner's `interrupted` report
+    settles (execution_complete.py). Two decisions are safe without a person:
 
     - **Dismiss** when the task the delivery was for is already done or closed. There is
       nothing left to deliver, and rows that held bots were often this.
@@ -579,8 +580,8 @@ def auto_reconcile(self: Any, c: Any, *, attempt_id: Any = None):
     A completed attempt breaks the consecutive-cut streak.
 
     A computer-reported restart, or its clean stop (run_diagnostics.clean_stop_reported: the computer stopped the turn itself
-    and said so), resumes on the next sweep even after a shell or local edit, unless a used OK or a named
-    merge, publish, send or payment requires review. Its note gives the interruption time and asks it to check
+    and said so), resumes as it is reported (on the next sweep for a runner before runner_versions.ENDS_LEFT_TURNS) even
+    after a shell or local edit, unless a used OK or a named merge, publish, send or payment requires review. Its note gives the interruption time and asks it to check
     existing effects first. Lost leases without that report retain the conservative rule.
 
     A run whose harness process died under it (killed, crashed or out of memory: harness_died) was not cut off by
