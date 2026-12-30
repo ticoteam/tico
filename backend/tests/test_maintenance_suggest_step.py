@@ -424,3 +424,40 @@ def test_bound_retry_rechecks_conditions_and_excludes_terminal_receipts(install,
         assert item()["id"] not in updates.send_request(c, batch)["body"]
     assert receipt(install)["outcome"] == "condition_false"
     assert receipt(install, item(2)["id"])["outcome"] == "acted"
+
+
+def test_suggestions_are_never_asked_for_or_reported_without_a_key(install, monkeypatch):
+    def never(request):
+        raise AssertionError("nothing may be sent")
+
+    monkeypatch.setattr(suggestions, "TRANSPORT", httpx.MockTransport(never))
+    monkeypatch.setattr(suggestions, "target", lambda store: ("", ""))
+    with pytest.raises(suggestions.GatewayError):
+        suggestions.fetch(install)
+    result = run_step(install)
+    assert (result["status"], result["reason"]) == ("skipped", "Needs Tico Agent Tools")
+    with install.transaction() as c:
+        suggestions.store_new(c, [item()])
+        c.execute("UPDATE suggestions SET outcome='dismissed',status='dismissed'")
+    with pytest.raises(suggestions.GatewayError):
+        suggestions.report(install)
+
+
+def test_an_oversized_suggestions_answer_is_refused(monkeypatch):
+    big = httpx.MockTransport(lambda request: httpx.Response(200, content=b" " * (suggestions.MAX_BYTES + 1)))
+    monkeypatch.setattr(suggestions, "TRANSPORT", big)
+    with pytest.raises(suggestions.GatewayError, match="too large"):
+        suggestions._post("key", "https://gateway.acme.example", "/v1/suggestions", {})
+
+
+def test_a_failed_report_keeps_the_delivered_suggestions_and_hides_the_error(install, monkeypatch):
+    monkeypatch.setattr(suggestions, "fetch", lambda store, destination: [item()])
+
+    def broken(store):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(suggestions, "report", broken)
+    result = run_step(install)
+    assert (result["status"], result["reason"]) == ("failed", "Agent Tools connection failed")
+    with install.read() as c:
+        assert c.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 1

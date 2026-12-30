@@ -38,10 +38,7 @@ def in_use(c, settings=None, record=None):
     for row in c.execute(
         f"SELECT {BS.CONFIG} AS config FROM bots b JOIN bot_config bc ON bc.bot=b.id {BS.JOIN} WHERE b.state<>'archived'"
     ):
-        try:
-            config = json.loads(row["config"] or "{}")
-        except ValueError:
-            continue
+        config = json.loads(row["config"] or "{}")
         named = [config.get("model")]
         named += [config[key].get("model") for key in ("fallback", "task_model") if isinstance(config.get(key), dict)]
         if any(map(gateway_connection.is_tico, named)):
