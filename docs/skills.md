@@ -76,7 +76,7 @@ answers when the one asked fails.
   hooks, other skills' folders or `AGENTS.md`/`CLAUDE.md`. It flags network calls in scripts and the injection phrases
   that outside-text screening uses. A hit is a hint for the model and the admin, never a verdict on its own.
 - **The model.** While Agent Tools is connected, Decide High screens, alone. On a server with no Agent Tools, the team's own
-  language model does: the one `TICO_DECIDE_*` names, else the company API key saved in Settings > Providers
+  language model does: the one `TICO_DECIDE_*` names, else the company API key or OpenRouter key saved in Settings > Providers
   ([configuration](configuration.md)). It has up to 90 seconds, and a model server of your own needs room for the whole
   120,000 characters. A TypeSafe key cannot screen. A screen your own model made has the question set `skill-screen@1+own`,
   and Agent Tools never reuses it. The model answers the `skill-screen` question set (`questions/skill-screen.json`) with evidence. The

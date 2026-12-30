@@ -7,6 +7,7 @@ import urllib.error
 
 import pytest
 
+from backend import decide_own
 from backend import judge as B
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.judge import events
@@ -264,7 +265,7 @@ def test_the_order_is_gateway_typesafe_environment_saved_key_then_off(server, ne
         c.execute("UPDATE model_subscriptions SET status='needs_reconnect'")
     sent = len(net.requests)
     view = decide_view(api)
-    assert view["mode"] == "off" and "company API key in Settings > Providers" in view["label"]
+    assert view["mode"] == "off" and "OpenRouter key in Settings > Providers" in view["label"]
     assert ask(api).json()["error"]["code"] == "judge_unconfigured" and len(net.requests) == sent
 
 
@@ -321,6 +322,51 @@ def test_the_anthropic_key_is_found_before_the_openai_one(server):
     assert decide_view(api)["label"] == "Own OpenAI key (gpt-6-luna)"
     save_key(api)
     assert decide_view(api)["label"] == "Own Anthropic key (claude-haiku-5-5)"
+
+
+def save_openrouter(api, secret="sk-or-synthetic-company"):
+    saved = api.post("/api/v2/providers/openrouter", json={"secret": secret}, headers=headers("ana-test"))
+    assert saved.status_code == 200, saved.text
+
+
+def test_the_companys_openrouter_key_decides_after_its_own_api_keys_and_stops_once_removed(server, net):
+    api = server()
+    save_openrouter(api)
+    assert decide_view(api) == {"mode": "byo_key", "label": "Own OpenRouter key (deepseek/deepseek-v4.1-flash)"}
+    assert ask(api).status_code == 200 and net.urls() == [J.LLM_URLS["openrouter"]]
+    assert net.requests[-1].get_header("Authorization") == "Bearer sk-or-synthetic-company"
+    with api.app.state.store.read() as c:
+        assert decide_own.ready(api.app.state.store.settings, c)
+
+    save_openrouter(api, "sk-or-synthetic-second")  # replaced: the next call has the new one
+    assert ask(api).status_code == 200
+    assert net.requests[-1].get_header("Authorization") == "Bearer sk-or-synthetic-second"
+
+    save_key(api, "openai_key", "sk-synthetic-openai")
+    assert decide_view(api)["label"] == "Own OpenAI key (gpt-6-luna)"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect'")
+    assert decide_view(api)["label"].startswith("Own OpenRouter key")
+
+    assert api.delete("/api/v2/providers/openrouter", headers=headers("ana-test")).status_code == 200
+    sent = len(net.requests)
+    assert decide_view(api)["mode"] == "off"
+    assert ask(api).status_code == 503 and len(net.requests) == sent
+
+
+@pytest.mark.parametrize("change", ["proxied", "another agent's"])
+def test_an_openrouter_key_the_assistant_does_not_hold_itself_never_decides(server, net, change):
+    api = server()
+    save_openrouter(api)
+    with api.app.state.store.transaction() as c:
+        if change == "proxied":
+            c.execute(
+                "UPDATE tools SET delivery='proxy' WHERE id=(SELECT tool_id FROM credentials WHERE env='OPENROUTER_API_KEY')"
+            )
+        else:
+            c.execute("UPDATE credential_grants SET subject='bot:other' WHERE subject='bot:assistant'")
+    assert decide_view(api)["mode"] == "off"
+    assert ask(api).status_code == 503 and net.requests == []
 
 
 @pytest.mark.parametrize(

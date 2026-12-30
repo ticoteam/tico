@@ -513,6 +513,7 @@ def shared_view(c: Any):
 POOL_REASONS = {
     "disk": "every Base was nearly full",
     "disk_critical": "a Base stayed critically low on disk",
+    "disk_full": "work waited on a full Base and no other had room",
     "load": "turns kept waiting for a free place",
     "job": "a job had no room",
     "work": "no computer could take waiting work",

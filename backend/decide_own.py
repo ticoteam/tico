@@ -5,7 +5,8 @@ TypeSafe key. Exactly one source answers, in this order:
    `TICO_DECIDE_API_KEY`). Once any of them is set, the environment decides alone: a setting that is wrong or missing
    turns Decide off and says why, and never sends the team's text to another provider instead;
 2. the company's own API key saved in Settings > Providers, on that provider's inexpensive model. Only a key an owner
-   or admin saved for the company counts: a person's key pays for what they chose, never for the whole server.
+   or admin saved for the company counts: a person's key pays for what they chose, never for the whole server;
+3. the company's OpenRouter key, the one given to the Assistant itself (backend/openrouter_key.py).
 
 A provider's usual key on its own (`ANTHROPIC_API_KEY` and the like) turns nothing on: servers hold those for other
 things. The transport, the prompt and the checks on an answer are `clients/judge.py` `llm_decide`.
@@ -29,6 +30,7 @@ DEFAULT_MODELS = {
 }
 # The saved key kinds (backend/model_subscriptions.py API_KINDS) and the provider each one asks.
 KEY_KINDS = {"anthropic_key": "anthropic", "openai_key": "openai"}
+OPENROUTER = "openrouter"  # the provider, and the `own` of its saved key's step
 SERVER_PROVIDERS = ("openai-compatible", "local")  # names for a model server of the team's own, which needs a URL
 ENV = "env"  # a step's `own` when the environment names it; a saved key's step has its kind there
 
@@ -111,6 +113,41 @@ def _saved_step(store: Any, vault: Any, kind: str, provider: str, timeout: float
     return J.marked(engine, model=model, provider=J.LLM_PROVIDERS[provider], own=kind)
 
 
+def _openrouter_row(c: Any, settings: Any) -> Any:
+    """The Assistant's own OpenRouter key, or None: one behind Tico's proxy signs nothing in, so it never counts."""
+    from . import openrouter_key
+
+    row = openrouter_key._current(c, settings.assistant_bot)
+    return None if row is None or row["proxied"] else row
+
+
+def _saved_kind(c: Any, settings: Any) -> str:
+    """Which saved key answers now: a company API key's kind, else OpenRouter, else none."""
+    found = saved_key(c)
+    if found:
+        return str(found["kind"])
+    return OPENROUTER if _openrouter_row(c, settings) is not None else ""
+
+
+def _openrouter_step(settings: Any, store: Any, vault: Any, timeout: float) -> Callable[..., Any]:
+    """The engine for the company's OpenRouter key, read at each call as `_saved_step` does."""
+    model = DEFAULT_MODELS[OPENROUTER]
+
+    def engine(state: Any, questions: Any, label: str | None = None, evidence: bool = False) -> dict[str, Any]:
+        from .credentials import Vault
+
+        keys, secret = vault or Vault(store), None
+        with store.read() as c:
+            row = _openrouter_row(c, settings) if keys.configured else None
+            if row is not None:
+                secret = keys.cipher.decrypt(c, row)
+        if not secret:
+            raise J.JudgeError("unconfigured", "the company's OpenRouter key is gone")
+        return J.llm_decide(OPENROUTER, str(secret), model, timeout=timeout)(state, questions, label, evidence=evidence)
+
+    return J.marked(engine, model=model, provider=J.LLM_PROVIDERS[OPENROUTER], own=OPENROUTER)
+
+
 def steps(settings: Any, store: Any, vault: Any, timeout: float) -> list[Any]:
     """The engines that could ask on the team's own model, each marked `own`; `live` picks the one that does."""
     if settings.rehearsal:
@@ -125,22 +162,23 @@ def steps(settings: Any, store: Any, vault: Any, timeout: float) -> list[Any]:
         return [J.marked(engine, own=ENV)]
     if store is None:
         return []
-    return [_saved_step(store, vault, kind, provider, timeout) for kind, provider in KEY_KINDS.items()]
+    saved = [_saved_step(store, vault, kind, provider, timeout) for kind, provider in KEY_KINDS.items()]
+    return [*saved, _openrouter_step(settings, store, vault, timeout)]
 
 
-def live(candidates: list[Any], c: Any) -> list[Any]:
+def live(candidates: list[Any], c: Any, settings: Any) -> list[Any]:
     """The one of `candidates` (each marked `own`) that can ask now, as a list: the environment's, else the one for the
     company's saved key."""
     if not candidates or candidates[0].own == ENV:
         return candidates[:1]
-    found = saved_key(c)
-    return [step for step in candidates if found and step.own == found["kind"]]
+    kind = _saved_kind(c, settings)
+    return [step for step in candidates if step.own == kind]
 
 
 def ready(settings: Any, c: Any) -> bool:
     """Whether the team has a model of its own set up, whatever the month's spend or the provider's health says."""
     choice = named(settings)
-    return not choice.why if choice else saved_key(c) is not None
+    return not choice.why if choice else bool(_saved_kind(c, settings))
 
 
 def label(step: Any) -> str:
@@ -155,4 +193,7 @@ def off_label(settings: Any) -> str:
     choice = named(settings)
     if choice and choice.why:
         return f"Off ({choice.why})"
-    return "Off (add a company API key in Settings > Providers, connect Tico Agent Tools or set TICO_DECIDE_PROVIDER)"
+    return (
+        "Off (add a company API key or an OpenRouter key in Settings > Providers, connect Tico Agent Tools or set "
+        "TICO_DECIDE_PROVIDER)"
+    )
