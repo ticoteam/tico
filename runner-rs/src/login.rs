@@ -570,6 +570,7 @@ fn agy_acp<T>(
             .stderr(Stdio::null());
         unsafe {
             command.pre_exec(|| {
+                crate::open_files::give_back();
                 libc::setsid();
                 Ok(())
             });
@@ -1166,6 +1167,7 @@ fn spawn(
     let mut cmd = model_command(exe, &argv, env);
     unsafe {
         cmd.pre_exec(|| {
+            crate::open_files::give_back();
             libc::setsid();
             Ok(())
         });

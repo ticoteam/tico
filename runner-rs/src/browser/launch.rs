@@ -530,6 +530,7 @@ async fn start(
     // SAFETY: only async-signal-safe calls (umask, dup2, prctl) between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
+            crate::open_files::give_back();
             libc::umask(0o077);
             if libc::dup2(fd_in, 3) < 0 || libc::dup2(fd_out, 4) < 0 {
                 return Err(std::io::Error::last_os_error());

@@ -1720,6 +1720,7 @@ impl Follower {
         // SAFETY: setsid is async-signal-safe; the child gets its own session, as Popen(start_new_session=True).
         unsafe {
             cmd.pre_exec(|| {
+                crate::open_files::give_back();
                 if libc::setsid() < 0 {
                     Err(std::io::Error::last_os_error())
                 } else {

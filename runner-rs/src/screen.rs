@@ -467,6 +467,7 @@ async fn acquire_turn_display_in(bot: &str, root: &Path, wait: Duration) -> Opti
     unsafe {
         use std::os::unix::process::CommandExt;
         xvfb_cmd.pre_exec(|| {
+            crate::open_files::give_back();
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
             Ok(())
         });
@@ -516,6 +517,7 @@ async fn acquire_turn_display_in(bot: &str, root: &Path, wait: Duration) -> Opti
         unsafe {
             use std::os::unix::process::CommandExt;
             cmd.pre_exec(|| {
+                crate::open_files::give_back();
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
                 Ok(())
             });
@@ -658,6 +660,7 @@ impl Proc {
         unsafe {
             // A runner that dies without stopping them takes its display with it, so the next one can have its display.
             cmd.pre_exec(|| {
+                crate::open_files::give_back();
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
                 Ok(())
             });
@@ -1154,6 +1157,7 @@ async fn start_turn_vnc(
     #[cfg(target_os = "linux")]
     unsafe {
         cmd.pre_exec(|| {
+            crate::open_files::give_back();
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
             Ok(())
         });
