@@ -41,7 +41,9 @@ after a write that logged changes commits; one shared reader per event loop also
 changes every couple of seconds, for writes from other processes (the Slack gateway, the
 scheduler) and from code that writes outside those two. On a ring, the streams that are due are
 served together (Rounds): one thread, one snapshot and one read of the newest changes, each stream
-then taking the rows after its own cursor and deciding them for its own viewer.
+then taking the rows after its own cursor and deciding them for its own viewer. A busy stream gathers what comes
+within its window into one read. A write that ends a turn, or asks a person something, cuts that window short for the
+streams that follow its conversation or thread, and for no others (Doorbell.gather).
 
 The write's own identity is stamped on its rows in the same transaction (`claim`), so a page
 can say who changed something. Writes outside a request (the scheduler, a migration) stay
@@ -198,6 +200,7 @@ SIGN_IN_RECHECK_SECONDS = 5  # a stream's headers' sign-in is re-checked at most
 GATHER_SECONDS = 1.0  # coalesce busy teams' writes before per-viewer hydration
 GATHER_CHAT_SECONDS = 0.25  # a stream following a conversation: its messages and run output stay prompt
 LEAD_SECONDS = 0.02  # a ring after a quiet window waits only this long, for the rest of its request's writes
+ENDED_KEPT = 1024  # conversations and threads a doorbell remembers a turn ending in, for streams mid-window
 
 
 def gathered(window, read_at):
@@ -376,7 +379,31 @@ def claim(c, since, actor):
     logged = Logged(newest)
     logged.runners = dict(c.execute(RUNNER_NEWS, (since,)).fetchall())
     logged.runner = max(logged.runners.values(), default=None)
+    logged.ended = _ended_in(c, since)
     return logged
+
+
+# Where a write ended a turn (a trigger logs an attempt only as its state moves, so one that is over ended here), or
+# asked a person something (person_asks.mention): the conversation and its thread's path. CROSS JOIN keeps the order:
+# the rows this write logged, then one row by id for each.
+ENDED_NEWS = (
+    "SELECT ch.conversation_id, cv.path FROM changes ch CROSS JOIN attempts a ON a.id=ch.subject_id "
+    "LEFT JOIN conversations cv ON cv.id=ch.conversation_id "
+    "WHERE ch.seq>?1 AND ch.topic='runs' AND ch.kind='attempt' AND a.state NOT IN ('leased','running') "
+    "UNION SELECT ch.conversation_id, cv.path FROM changes ch CROSS JOIN messages m ON m.id=ch.subject_id "
+    "LEFT JOIN conversations cv ON cv.id=ch.conversation_id "
+    "WHERE ch.seq>?1 AND ch.topic='messages' AND ch.kind='insert' AND json_valid(m.refs) "
+    "AND json_extract(m.refs,'$.asks') IS NOT NULL"
+)
+
+
+def _ended_in(c, since):
+    """The ids a stream may follow (`conversation=`, `thread=`) to see a turn this write ended or a question it asked:
+    the conversation and every thread above it, which its path names."""
+    found = set()
+    for conversation, path in c.execute(ENDED_NEWS, (since,)).fetchall():
+        found.update(part for part in (conversation, *(path or "").split("/")) if part)
+    return found
 
 
 # The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
@@ -390,17 +417,18 @@ RUNNER_NEWS = (
 
 class Logged(int):
     """The newest change number a write logged; `runner` is its newest `runner` row, if it made one, and `runners`
-    the newest one for each computer it named."""
+    the newest one for each computer it named. `ended`: where it ended a turn or asked a person (_ended_in)."""
 
     runner = None
     runners: dict = {}
+    ended: frozenset | set = frozenset()
 
 
 def ring(store, seq):
     """After a commit that logged changes: wake the open streams, and the computers' only when the
     write logged something for a computer, so run output never wakes a runner's stream."""
     if seq:
-        bell(store).ring(seq)
+        bell(store).ring(seq, getattr(seq, "ended", ()))
         if getattr(seq, "runner", None):
             runner_bell(store).ring_for(seq.runners)
 
@@ -580,20 +608,59 @@ class Doorbell:
         self._lock = threading.Lock()
         self._waiters = set()
         self._readers = {}
+        self._ended = {}  # conversation or thread -> the newest change of a write that ended a turn there
+        self._gathering = {}  # conversation or thread -> the streams following it that wait out their window
         self.generation = 0
         self.latest = 0
 
-    def ring(self, seq=None):
+    def ring(self, seq=None, ended=()):
+        """`ended`: the conversations and threads where that write ended a turn or asked a person (Logged.ended)."""
         with self._lock:
             if seq is not None and seq > self.latest:
                 self.latest = seq
             self.generation += 1
             waiters = list(self._waiters)
+            for place in ended:
+                # Put back last, so the first ones are the oldest; two writes may ring in the other order.
+                self._ended[place] = max(seq or 0, self._ended.pop(place, 0))
+                waiters += self._gathering.get(place, ())
+            while len(self._ended) > ENDED_KEPT:  # a stream that needed a forgotten one waits its window out
+                del self._ended[next(iter(self._ended))]
         for loop, event in waiters:
             try:
                 loop.call_soon_threadsafe(event.set)
             except RuntimeError:  # a loop that has closed
                 pass
+
+    async def gather(self, places, cursor, seconds):
+        """Wait `seconds` for more changes to send together, but only LEAD_SECONDS once a turn ended, or a person was
+        asked, past `cursor` in one of `places` (what the stream follows): its last words and its end go out at once.
+        The stream reads the log in order all the same, so the end never overtakes what came before it. True when the
+        wait was cut short."""
+        if not places or seconds <= LEAD_SECONDS:
+            await asyncio.sleep(seconds)
+            return False
+        entry = (asyncio.get_running_loop(), asyncio.Event())
+        with self._lock:
+            ended = any(self._ended.get(place, 0) > cursor for place in places)
+            if not ended:
+                for place in places:
+                    self._gathering.setdefault(place, set()).add(entry)
+        if not ended:
+            try:
+                await asyncio.wait_for(entry[1].wait(), seconds)
+            except asyncio.TimeoutError:
+                return False
+            finally:
+                with self._lock:
+                    for place in places:
+                        here = self._gathering.get(place)
+                        if here is not None:
+                            here.discard(entry)
+                            if not here:
+                                del self._gathering[place]
+        await asyncio.sleep(LEAD_SECONDS)  # turns that end together share one read
+        return True
 
     def observe(self, seq):
         """A newer change number seen by a read; rings if it is news."""
@@ -723,14 +790,14 @@ class RunnerDoorbell(Doorbell):
         if evicted:
             self._evict_seq += 1
 
-    def ring(self, seq=None):
+    def ring(self, seq=None, ended=()):
         with self._lock:
             if seq is not None and seq > self._everyone:
                 self._everyone = seq
             # Every stream behind `seq` is due now, so the shared reader has nothing to find up to it.
             if seq is not None and seq > self._looked:
                 self._looked = seq
-        super().ring(seq)
+        super().ring(seq, ended)
 
     def ring_for(self, newest):
         """After rows for these computers ({computer: newest row}): wake their streams. A row naming none wakes all."""
@@ -3442,6 +3509,7 @@ async def events(
             quiet_since = time.monotonic()
             due = True  # the first read catches up from `after`
             read_at = gone_at = 0.0
+            early = False  # the next read cuts its window short; the window runs on, so streams keep sharing rounds
             poll_failures = 0
             while True:
                 # Asking costs the event loop a task group each time: once a second, not on every wake.
@@ -3451,7 +3519,8 @@ async def events(
                     gone_at = time.monotonic()
                 generation = doorbell.generation
                 if due or doorbell.latest > cursor:
-                    read_at = time.monotonic()
+                    read_at = read_at if early else time.monotonic()
+                    early = False
                     try:
                         sent, next_cursor, reset, more = await served.poll(check, poll, cursor, threads_scope)
                     except Problem:
@@ -3509,10 +3578,11 @@ async def events(
                 watch_wait = max(0.0, 60 - (time.monotonic() - (watch.checked_at or time.monotonic())))
                 wait = min(remaining, watch_wait, max(0.0, every - (time.monotonic() - quiet_since)))
                 if await doorbell.wait(generation, wait):
-                    # A thread page is a chat for this purpose: its messages stay prompt, inside the 1-second target.
-                    await asyncio.sleep(
-                        gathered(GATHER_CHAT_SECONDS if conversations or threads_scope else GATHER_SECONDS, read_at)
-                    )
+                    # A thread page is a chat for this purpose: its messages stay prompt, inside the 1-second target,
+                    # and the end of a turn in it does not wait for the window.
+                    followed = (*conversations, *threads_scope)
+                    window = gathered(GATHER_CHAT_SECONDS if followed else GATHER_SECONDS, read_at)
+                    early = await doorbell.gather(followed, cursor, window)
                 # Due whether or not the bell rang: rings for changes this viewer may not see send nothing.
                 if (
                     time.monotonic() - quiet_since >= every
