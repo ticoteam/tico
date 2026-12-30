@@ -245,8 +245,9 @@ impl Runner {
         {
             *flags.granted.lock().unwrap() = Some(Instant::now());
         }
-        // Where no harness is allocated before `started` (Claude), an ask before it is kept too.
-        let late_allocation = allocates_at_spawn(&runtime);
+        // Asked before its host is made: any harness but Claude, whose process waits for `started`, and Codex, which
+        // asks just before it starts one and not at all when the thread's kept one goes on.
+        let asks_first = !allocates_at_spawn(&runtime) && runtime != "codex";
         let mut ran: Result<(), Fail> = async {
             // Every harness this runner runs is its own runtime (crate::readiness::unsupported): a pair from a server
             // that has not moved it (runtime gemini, harness antigravity) would start the wrong CLI on its model.
@@ -632,11 +633,11 @@ impl Runner {
             if personal_claim {
                 crate::gitcred::without_credentials(&mut env);
             }
-            // The ask before a harness is allocated. Claude allocates at its spawn, after `started`.
-            if late_allocation {
-                self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
-            } else {
+            // The ask before a harness is allocated.
+            if asks_first {
                 self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
+            } else {
+                self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
             }
             // A relationship turn keeps its Antigravity conversation records with its execution, removed with it.
             let made = if runtime == "antigravity" && relationship {
@@ -692,6 +693,9 @@ impl Runner {
             // A Codex host the keeper may hold starts once its settings say whether the thread's kept one will do.
             let deferred = matches!(&*h, Host::Codex(c) if c.keeps());
             if !deferred {
+                if matches!(&*h, Host::Codex(_)) {
+                    self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
+                }
                 h.start().await?;
                 mark("harness_started", &aid);
             }
@@ -738,7 +742,10 @@ impl Runner {
                         }
                         *h = Host::Codex(kept);
                     }
-                    None => h.start().await?,
+                    None => {
+                        self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
+                        h.start().await?
+                    }
                 }
                 mark("harness_started", &aid);
             }
@@ -755,7 +762,7 @@ impl Runner {
                 let tried = if refused {
                     Err((false, crate::continuity::TRANSCRIPT_REFUSED.to_string()))
                 } else {
-                    self.resume_saved(h, prev, &settings, &attempt, &flags, late_allocation).await
+                    self.resume_saved(h, prev, &settings, &attempt, &flags, asks_first).await
                 };
                 match tried {
                     Ok(t) => {
@@ -807,10 +814,10 @@ impl Runner {
                 session = Some(crate::continuity::Session::new(why, None));
             }
             if thread.is_none() {
-                if late_allocation {
-                    self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
-                } else {
+                if asks_first {
                     self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
+                } else {
+                    self.during_drain(&aid, self.keep_start_place(&attempt, &flags)).await?;
                 }
                 // A capacity continuation must acknowledge its lost thread so the server holds it for review,
                 // without creating or saving a replacement session before that acknowledgement.

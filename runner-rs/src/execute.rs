@@ -859,12 +859,12 @@ impl Runner {
         settings: &Settings,
         turn: &Value,
         flags: &Flags,
-        late_allocation: bool,
+        asks_first: bool,
     ) -> Result<String, (bool, String)> {
         let mut last = String::new();
         for attempt in 0..2 {
-            // A host that allocates at its spawn (Claude) resumes a thread without one: a kept place is not asked for.
-            let placed = if late_allocation && attempt == 0 {
+            // Claude resumes a thread with no process, and Codex's asked as it started or was kept: the place is too.
+            let placed = if !asks_first && attempt == 0 {
                 self.during_drain(&text_of(&turn["id"]), self.keep_start_place(turn, flags))
                     .await
             } else {

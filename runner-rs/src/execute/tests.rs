@@ -4992,6 +4992,34 @@ async fn a_codex_threads_next_message_goes_on_in_its_kept_app_server_until_it_id
     rig.runner.keeper.prune(true).await;
 }
 
+/// A Codex turn granted its place at the claim asks for one again just before it starts a process, and not at all when
+/// it goes on in the thread's kept one: `started` asks the same admission. An older hub's claim names no grant: asked.
+#[tokio::test]
+async fn a_codex_turn_asks_for_a_start_place_only_before_it_starts_a_process() {
+    let rig = CodexRig::warm().await;
+    GRACE_OVERRIDE.with(|v| v.set(Some(Duration::from_secs(60))));
+    let granted = json!({"start_reservation_seconds": 180, "start_reserved": true});
+    let older = json!({"start_reservation_seconds": 180});
+    for (n, claim, model, asks) in [
+        (0, &granted, "gpt-5.5", 1),
+        (1, &granted, "gpt-5.5", 0),
+        (2, &older, "gpt-5.5", 1),
+        // Another model: the kept process will not do, and the thread is resumed in a new one.
+        (3, &granted, "gpt-5.4", 1),
+    ] {
+        let done = rig
+            .turn(n, json!({}), json!({"model": model, "attempt": claim}))
+            .await;
+        assert_eq!(done["outcome"], "completed", "{done}");
+        let attempt = format!("/attempts/a-codex-{n}");
+        assert_eq!(posted(&rig.seen, &format!("{attempt}/start-place")), asks);
+        assert_eq!(posted(&rig.seen, &format!("{attempt}/started")), 1);
+    }
+    let pids: Vec<_> = rig.turns().iter().map(|t| t["pid"].clone()).collect();
+    assert!(pids[0] == pids[1] && pids[1] == pids[2] && pids[2] != pids[3]);
+    rig.runner.keeper.prune(true).await;
+}
+
 /// A turn that would start the app-server otherwise (another model) starts its own, resuming the thread.
 #[tokio::test]
 async fn a_codex_turn_with_another_model_starts_its_own_app_server() {
