@@ -296,7 +296,8 @@ def _least_missed(c, pid, members, homes, paid, floor, disks, at):
     for key in sorted(
         reversed(keys), key=lambda k: (bool(bots[k]), members[k]["cloud"]["state"] != "stopped", len(bots[k]))
     ):
-        if members[key]["id"] and scheduler.awaited(c, members[key]["id"]):
+        home = members[key]
+        if home["id"] and not critical_disk(home["disk"]) and scheduler.awaited(c, home["id"]):
             continue
         rest = own + [k for k in paid if k != key]
         moving = bases.moving_bytes(members[key]["doc"], bots[key])

@@ -186,7 +186,7 @@ this.
   - **Out of room.** Work never waits on an exhausted computer while another of the Pool has room and can run it.
     Under the hard disk floor, every look moves one bot with work that could start elsewhere, once its running turns
     end, to a computer that is up and has room. After 10 unbroken minutes such work also wakes a sleeping one with
-    room, and on Auto adds a Tico machine (`disk_full`) when every computer is low. A computer that has held new turns
+    room, and on Auto adds a Tico machine (`disk_full`) when no computer with room can host the bot. A computer that has held new turns
     for its CPU, its memory or missing readings for 10 unbroken minutes gives up one such bot every five minutes, to a
     computer that is up. A computer takes at most one of these bots a minute, so its next disk reading counts what the
     last one brought. The bot's task worktrees follow it: the old computer saves each to GitHub and removes it, and a

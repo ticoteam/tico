@@ -653,12 +653,13 @@ def assigned(self: Any, c: Any, who: Any):
     return result
 
 
-def keep_sessions(c: Any, bot: Any, runner: Any, leave: Any = False):
+def keep_sessions(c: Any, bot: Any, runner: Any, leave: Any = False, source: Any = None):
     """Refuse a move to computer `runner` away from a session one of the bot's queued turns must go on in: it could
     never start there. Asked where the move is written, so a turn that saved its session while the move was being
     prepared still stops it. A session on a computer that was removed is gone. Its turn starts fresh, or waits for a
     person when the run that saved it had done anything: a fresh start could do that again. `leave`: the computer it is
-    on starts no turns, so the bot goes and such a turn waits for it to come back (pool_scheduler.reunite)."""
+    on starts no turns, so the bot goes and such a turn waits for it to come back (pool_scheduler.reunite). `source`:
+    only a session saved on this computer stops the move; the bot left any other one before."""
     E = _E()
     for job in c.execute(
         "SELECT * FROM jobs WHERE bot_id=? AND state='queued' AND attempt_id IS NOT NULL ORDER BY created_at,id", (bot,)
@@ -667,7 +668,7 @@ def keep_sessions(c: Any, bot: Any, runner: Any, leave: Any = False):
         if not saved or saved["runner_id"] == runner["id"]:
             continue
         if not saved["retired"]:
-            if leave:
+            if leave or source and saved["runner_id"] != source:
                 continue
             home = c.execute("SELECT label FROM runners WHERE id=?", (saved["runner_id"],)).fetchone()
             raise E.Problem(
@@ -790,7 +791,7 @@ def assign(
             blocked := E.stranded(c, self.store.settings, bot, old["runner_id"], body.runner_id, verified_repository)
         ):
             raise E.Problem("repository_unpublished", blocked, 409)
-        keep_sessions(c, bot, runner, leave_sessions)
+        keep_sessions(c, bot, runner, leave_sessions, old["runner_id"] if old and automatic else None)
         # Read from who sits where before this move. Not stored any earlier: a placement refused above writes nothing,
         # so the Pool scheduler can try it each look without taking the writer.
         E.inbox_isolation.inbox_only(c, people, save=True)

@@ -219,6 +219,33 @@ def loaded(cloud, r, **load):
         sample(cloud.api, r, at=cloud.at[0] - 60 * minute, **load)
 
 
+def test_a_computer_that_rests_between_two_agents_wakes_no_other(cloud):
+    pid, full, roomy = full_and_roomy(cloud, *AGENTS)
+    report(cloud.api, roomy, 10)
+    for bot in AGENTS:
+        work(cloud, bot)
+    held(cloud)
+    report(cloud.api, roomy, 70)
+    asleep(cloud, pid)
+    for _ in range(4):
+        balance(cloud)
+        cloud.at[0] += 10
+    assert sorted(homes(cloud, *AGENTS)) == sorted([full["runner_id"]] * 2 + [roomy["runner_id"]])
+
+
+def test_time_a_full_computer_was_away_is_not_time_its_work_was_stuck(cloud):
+    pid, full, other = full_and_roomy(cloud, "ops")
+    report(cloud.api, other, 10)
+    asleep(cloud, pid)
+    work(cloud)
+    balance(cloud)
+    away(cloud.api, full, 300)
+    held(cloud)
+    report(cloud.api, full, FLOOR, "ops")
+    balance(cloud)
+    assert where(cloud.api) == full["runner_id"]
+
+
 @pytest.mark.parametrize("load", [{"used": 15}, {"cpu": 100}], ids=["memory", "cpu"])
 def test_work_a_busy_computer_holds_goes_to_one_with_room(cloud, load):
     api = cloud.api
@@ -280,6 +307,15 @@ def test_auto_adds_a_machine_for_work_stuck_on_a_full_computer_when_every_other_
     held(cloud)
     assert rented(cloud, pid) == 1
     assert rented(cloud, pid) == 1, "the one being made is enough"
+
+
+def test_auto_adds_a_machine_when_the_only_computer_with_room_cannot_host_the_agent(cloud):
+    pid, _ = auto(cloud)
+    toolless = add(cloud.api, pid)
+    report(cloud.api, toolless, 70, installed=False)
+    work(cloud)
+    held(cloud)
+    assert rented(cloud, pid) == 1
 
 
 def pinned(cloud, full):
@@ -362,8 +398,29 @@ def test_a_machine_whose_saved_session_a_turn_waits_for_is_awaited(cloud):
         assert not scheduler.awaited(c, home["runner_id"])
 
 
+@pytest.mark.parametrize("why", ["offline", "draining"])
+def test_a_session_left_behind_does_not_hold_the_agent_on_its_next_computer(cloud, why):
+    api = cloud.api
+    pid, home, second = full_and_roomy(cloud, "ops", free=70)
+    left_behind(cloud, home)
+    third = add(api, pid)
+    another(cloud)
+    report(api, second, 70, "ops")
+    if why == "offline":
+        away(api, second, 900)
+    else:
+        with cloud.store.transaction() as c:
+            c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (second["runner_id"],))
+            c.execute("UPDATE jobs SET state='canceled' WHERE attempt_id IS NULL")
+    balance(cloud)
+    assert where(api) == third["runner_id"]
+
+
 @pytest.mark.parametrize("free, given_up", [(70, False), (7, True)])
-def test_auto_keeps_a_sleeping_machine_a_saved_session_waits_on_unless_it_is_nearly_full(cloud, free, given_up):
+def test_auto_keeps_a_sleeping_machine_a_saved_session_waits_on_unless_it_is_nearly_full(
+    cloud, monkeypatch, free, given_up
+):
+    monkeypatch.setattr(scheduler.scale, "quiet", lambda *_: True)
     pid, home, _, turn = paid_home(cloud)
     report(cloud.api, home, free)
     away(cloud.api, home, 900)
@@ -377,6 +434,12 @@ def test_auto_keeps_a_sleeping_machine_a_saved_session_waits_on_unless_it_is_nea
             return scheduler.scale._asleep_for_good(c, members[CM.SHARED], [], siblings, cloud.at[0])
 
     assert spare() is given_up
+    with cloud.store.read() as c:
+        machine = scheduler.fleet(c, pid, cloud.at[0])[CM.SHARED]
+        given = scheduler.scale._least_missed(
+            c, pid, {CM.SHARED: machine}, [], [CM.SHARED], 0, {CM.SHARED: machine["disk"]}, cloud.at[0]
+        )
+        assert (given is not None) is given_up
     with cloud.store.transaction() as c:
         c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (turn["job_id"],))
     assert spare() is True
