@@ -1256,7 +1256,8 @@ fn a_profiles_claude_sign_in_drops_an_inherited_claude_config_dir() {
 /// A stand-in `codex`, each run recorded in $HOME/runs: `login status` reads $CODEX_HOME/auth.json (on a switch's
 /// side home it first waits for $HOME/release while $HOME/hold-probe is there; in the real home it says signed
 /// out while $HOME/refuse is there), `logout` removes it (unless $HOME/stuck), `login --device-auth` shows a
-/// code and writes a new login (or hangs while $HOME/slow is there), and `login --with-api-key` writes a key login.
+/// code and writes a new login (or hangs while $HOME/slow is there), and `login --with-api-key` writes a key login,
+/// which `login status` words as Codex before 0.180 did, or as $HOME/key-words has it.
 const FAKE_CODEX: &str = r#"#!/bin/sh
 home="${CODEX_HOME:-$HOME/.codex}"
 echo "$@" >> "$HOME/runs"
@@ -1266,7 +1267,7 @@ case "$1 $2" in
       *tico-switch-*) if [ -f "$HOME/hold-probe" ]; then : > "$HOME/probing"; n=0; while [ ! -f "$HOME/release" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done; fi ;;
       *) if [ -f "$HOME/refuse" ]; then echo "Not logged in"; exit 1; fi ;;
     esac
-    if grep -q '^apikey' "$home/auth.json" 2>/dev/null; then echo "Logged in using an API key - sk-***"; exit 0; fi
+    if grep -q '^apikey' "$home/auth.json" 2>/dev/null; then cat "$HOME/key-words" 2>/dev/null || echo "Logged in using an API key - sk-***"; exit 0; fi
     if [ -f "$home/auth.json" ]; then echo "Logged in using ChatGPT"; exit 0; fi; echo "Not logged in"; exit 1 ;;
   "logout ") [ -f "$HOME/stuck" ] || rm -f "$home/auth.json"; exit 0 ;;
   "login --with-api-key")
@@ -1279,6 +1280,11 @@ case "$1 $2" in
 esac
 exit 2
 "#;
+
+/// How `codex login status` words a key login: before 0.180, and since.
+const OLD_KEY_WORDS: &str = "Logged in using an API key - sk-***\n";
+const NEW_KEY_WORDS: &str =
+    "API key configured - sk-made-***bcdef\nAuthentication is checked when you send a request.\n";
 
 fn session(kind: &str) -> Arc<Session> {
     Session::new(
@@ -1739,7 +1745,10 @@ fn a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login() {
     assert_eq!(std::fs::read_to_string(&auth).unwrap(), "old\n");
     assert!(sign.signed_out("codex") && !read_env(&computer).contains_key("OPENAI_API_KEY"));
 
-    // Its own key deleted in Credentials with no shared key behind it: the login that key made stops working here.
+    // Its own key deleted in Credentials with no shared key behind it: the login that key made stops working here. From
+    // here the CLI words a key login as Codex 0.180 does.
+    let words = root.join("key-words");
+    std::fs::write(&words, NEW_KEY_WORDS).unwrap();
     sign.unmark_signed_out("codex").unwrap();
     std::fs::write(&computer, "OPENAI_API_KEY=sk-mine-0123456789\n").unwrap();
     std::fs::write(&auth, "apikey sk-mine-0123456789\n").unwrap();
@@ -1774,6 +1783,41 @@ fn a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login() {
     let before = key_logins();
     assert!(!rt.block_on(sign.key_login("codex", &root.join("bin/codex"))));
     assert_eq!((fetches(), key_logins()), (fetched + 1, before));
+
+    // A key from the app signs the CLI in, and one replaced there replaces that login, in either wording.
+    sign.unmark_signed_out("codex").unwrap();
+    for (said, keys) in [
+        (OLD_KEY_WORDS, ["sk-one-0123456789", "sk-two-0123456789"]),
+        (NEW_KEY_WORDS, ["sk-three-0123456789", "sk-four-0123456789"]),
+    ] {
+        std::fs::write(&words, said).unwrap();
+        std::fs::remove_file(&auth).ok();
+        for key in keys {
+            *reply.lock().unwrap() = json!({"credentials": [{"env": "OPENAI_API_KEY", "value": key, "source": "computer"}]}).to_string();
+            sign.refresh_now("codex");
+            let row = rt.block_on(crate::readiness::runtime_readiness(
+                "codex",
+                sign,
+                &runner.client,
+                &[],
+                None,
+            ));
+            assert_eq!(
+                (&row["authenticated"], &row["detail"]),
+                (&json!("ready"), &json!("Signed in with an API key")),
+                "{said}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&auth).unwrap(),
+                format!("apikey {key}\n")
+            );
+            let shown = json!(row).to_string();
+            assert!(
+                !shown.contains(key) && !shown.contains("bcdef"),
+                "part of the key is reported: {shown}"
+            );
+        }
+    }
 }
 
 #[test]

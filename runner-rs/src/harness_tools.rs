@@ -97,8 +97,9 @@ pub struct SignInStatus {
     /// none | command | json | file | bot-key
     pub check: String,
     pub args: Vec<String>,
-    /// Lower-case text in the command's output that means signed in, and text that overrides it.
-    pub ready: String,
+    /// Lower-case texts in the command's output, any of which means signed in (none: any output of a command that
+    /// worked), and text that overrides them.
+    pub ready: Vec<String>,
     pub not_ready: String,
     /// The JSON field that is true when signed in, and the one naming the method.
     pub field: String,
@@ -106,6 +107,27 @@ pub struct SignInStatus {
     pub ready_detail: String,
     pub missing_detail: String,
     pub timeout_s: u64,
+}
+
+impl SignInStatus {
+    /// What a "command" check's answer says: Some((signed in, how)), or None when it says neither. `ok` is a zero exit.
+    /// The output of a key login shows part of the key, so none of it is in the answer.
+    pub fn command_says(&self, ok: bool, output: &str) -> Option<(bool, String)> {
+        let output = output.to_lowercase();
+        // First: "not logged in" holds "logged in", and some CLIs exit nonzero for it.
+        if !self.not_ready.is_empty() && output.contains(&self.not_ready) {
+            return Some((false, String::new()));
+        }
+        if !ok || !(self.ready.is_empty() || self.ready.iter().any(|r| output.contains(r))) {
+            return None;
+        }
+        let how = if output.contains("api key") {
+            "Signed in with an API key".to_string()
+        } else {
+            self.ready_detail.clone()
+        };
+        Some((true, how))
+    }
 }
 
 /// What Tico does differently for one CLI (`[capabilities]`). `Default` is every documented fallback, which is
@@ -803,7 +825,19 @@ fn sign_in_status(v: &toml::Value, at: &str) -> Result<SignInStatus, String> {
                     &[],
                 )?
             }
-            "ready" => s.ready = text()?.to_lowercase(),
+            "ready" => {
+                s.ready = strings(
+                    Some(v),
+                    "capabilities.sign_in_status.ready",
+                    at,
+                    None,
+                    1,
+                    &[],
+                )?
+                .iter()
+                .map(|r| r.to_lowercase())
+                .collect()
+            }
             "not_ready" => s.not_ready = text()?.to_lowercase(),
             "field" => s.field = text()?,
             "method_field" => s.method_field = text()?,
@@ -2732,6 +2766,30 @@ mod tests {
             busy(&HashSet::new()).is_empty(),
             "no turn holds nothing back"
         );
+    }
+
+    /// Codex 0.180 words a key login "API key configured"; a ChatGPT login, and a key login before it, say "Logged in".
+    #[test]
+    fn codex_login_status_reads_the_same_in_its_old_and_new_words() {
+        let status = built_in()["codex"].capabilities.sign_in_status.clone();
+        let key = Some((true, "Signed in with an API key".to_string()));
+        let out = Some((false, String::new()));
+        for (ok, said, expected) in [
+            (true, "Logged in using ChatGPT\n", Some((true, "Signed in with ChatGPT".to_string()))),
+            (true, "Logged in using an API key - sk-***\n", key.clone()),
+            (
+                true,
+                "API key configured - sk-made-***bcdef\nAuthentication is checked when you send a request.\n",
+                key,
+            ),
+            (false, "Not logged in\n", out.clone()),
+            (true, "Not logged in\n", out),
+            (false, "API key configured - sk-made-***bcdef\n", None),
+            (false, "Error loading configuration\n", None),
+            (true, "", None),
+        ] {
+            assert_eq!(status.command_says(ok, said), expected, "{ok} {said:?}");
+        }
     }
 
     #[test]

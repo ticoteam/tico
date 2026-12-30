@@ -66,7 +66,9 @@ model_list = "host"
 [capabilities.sign_in_status]
 check = "command"
 args = ["login", "status"]
-ready = "logged in"
+# A ChatGPT login says "Logged in using ChatGPT". A key login says "API key configured" since 0.180, "Logged in using
+# an API key" before it.
+ready = ["logged in", "api key configured"]
 not_ready = "not logged in"
 ready_detail = "Signed in with ChatGPT"
 missing_detail = "Codex login required"

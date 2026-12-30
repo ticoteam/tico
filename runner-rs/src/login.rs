@@ -1058,22 +1058,7 @@ fn sign_in_status(runtime: &str, exe: &str, env: &Env) -> Option<(bool, String)>
     match status.check.as_str() {
         "command" => {
             let (ok, out) = run(&args, timeout)?;
-            let out = out.to_lowercase();
-            if !status.not_ready.is_empty() && out.contains(&status.not_ready) {
-                // Some CLIs use a nonzero exit for their explicit signed-out answer.
-                Some((false, String::new()))
-            } else if ok && out.contains(&status.ready) {
-                Some((
-                    true,
-                    if out.contains("api key") {
-                        "Signed in with an API key".into()
-                    } else {
-                        status.ready_detail
-                    },
-                ))
-            } else {
-                None
-            }
+            status.command_says(ok, &out)
         }
         "json" => {
             let (_, out) = run(&args, timeout)?;
@@ -2371,7 +2356,7 @@ pub fn key_cli(runtime: &str) -> Option<(String, Env)> {
     Some((exe.display().to_string(), env))
 }
 
-/// Whether a sign-in check says the login is one an API key made, not a browser or subscription login ("Logged in using
+/// Whether a sign-in check says the login is one an API key made, not a browser or subscription login ("Signed in with
 /// an API key"; Claude Code's status names its method `api_key`).
 fn by_key(detail: &str) -> bool {
     detail.to_lowercase().replace('_', " ").contains("api key")

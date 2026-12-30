@@ -401,21 +401,16 @@ async fn sign_in_state(
         match status.check.as_str() {
             "command" => match run_env(runtime, &argv, timeout, env).await {
                 Ok((ok, out, err)) => {
-                    let output = format!("{out}\n{err}").trim().to_lowercase();
-                    let signed = ok
-                        && output.contains(&status.ready)
-                        && (status.not_ready.is_empty() || !output.contains(&status.not_ready));
-                    if signed && caps.model_list == "command" && caps.model_list_args == status.args
+                    let signed = status
+                        .command_says(ok, &format!("{out}\n{err}"))
+                        .and_then(|(on, how)| on.then_some(how));
+                    if signed.is_some()
+                        && caps.model_list == "command"
+                        && caps.model_list_args == status.args
                     {
-                        *heard.lock().unwrap() = Some(out.clone());
+                        *heard.lock().unwrap() = Some(out);
                     }
-                    Ok(signed.then(|| {
-                        if output.contains("api key") {
-                            "Signed in with an API key".to_string()
-                        } else {
-                            status.ready_detail.clone()
-                        }
-                    }))
+                    Ok(signed)
                 }
                 Err(e) => Err(e),
             },
