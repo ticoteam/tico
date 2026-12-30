@@ -23,10 +23,10 @@ import './start.css';
 
 /* The first run, in Tico's sheet (deck: walkthrough-v7, slides 12-15). Nothing runs before a plan is connected, so
    Tico's lines here are the app's own, with their cards in the chat: welcome, connect a plan (tested by its sign-in
-   before anything runs), connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
+   before anything runs), add an OpenRouter key, connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
    hands the rest to Tico, which sets the company up in its own chat (its set-up-the-company skill). Each step follows
-   what is true: a connected plan or Google account is done whether it was done here or not. Skipping the plan goes
-   live at once, for a company that will run on a local model or connect one later. A skipped step is kept on
+   what is true: a connected plan or Google account is done whether it was done here or not. Skipping the plan and
+   the OpenRouter key goes live at once, for a company that will run on a local model or connect one later. A skipped step is kept on
    this device, so a reload (a sign-in's return) skips it again; the tools answer, done or skipped, is kept on the setup
    record instead. A company given a brief (its goal, owners and plans, from the site) opens on connecting its AI and
    skips the tools: the brief named them. */
@@ -37,7 +37,8 @@ const ConnectGoogle = lazyRetry(() => import('@/features/library/exports').then(
 const TICO = 'bot:tico';
 const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
 const FAILED = 'That did not go through. Try again.';
-const PLANQ = "Connect your own Claude, ChatGPT or Gemini subscription (or an API key) so your agents' model calls run on your subscription.";
+const PLANQ = "Connect your own Claude, ChatGPT or Gemini subscription so your agents run on it. We recommend a subscription over an API key.";
+const OPENROUTERQ = 'Add an OpenRouter key. It powers quick decisions and other AI models.';
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
 const GUIDES = 'https://github.com/ticoteam/tico/blob/main/docs';
@@ -119,7 +120,8 @@ function useTouchLine(): string {
 
 function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const subs = useQuery(subscriptionsQuery);
-  const openRouter = !!useQuery(providersQuery).data?.openrouter_connected;
+  const providers = useQuery(providersQuery);
+  const openRouter = !!providers.data?.openrouter_connected;
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
   const [skipped, skip] = useSkips('tico.setup.skipped.here');
@@ -134,14 +136,25 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const briefed = !!record.brief?.given;
   // Set up without a plan: the questions after it are for agents that can run, so Tico goes live at once.
   const connected = !!plan || openRouter;
-  const later = !connected && skipped.has('plan');
+  const planSkipped = !plan && skipped.has('plan');
+  const later = planSkipped && !openRouter && skipped.has('openrouter');
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
-    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : openRouter ? <Done title="OpenRouter" sub="API key" /> : later ? <Done title="Model plan" skipped /> : <PlanCard onSkip={() => skip('plan')} />,
+    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : planSkipped ? <Done title="Model plan" skipped /> : openRouter ? <Done title="OpenRouter" sub="API key" /> : <PlanCard onSkip={() => skip('plan')} />,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
+  // OpenRouter pasted as the plan itself is not asked for again.
   let next = connected;
+  if ((plan || planSkipped) && !providers.isPending) {
+    const skippedIt = skipped.has('openrouter');
+    lines.push({
+      id: 'openrouter',
+      text: OPENROUTERQ,
+      card: openRouter ? <Done title="OpenRouter" sub="API key" /> : skippedIt ? <Done title="OpenRouter" skipped /> : <OpenRouterCard onSkip={() => skip('openrouter')} />,
+    });
+    next = openRouter || (!!plan && skippedIt);
+  } else if (plan) next = false;
   if (next) {
     const skippedIt = skipped.has('email');
     lines.push({
@@ -310,7 +323,7 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
             </Button>
             <Button onClick={onSkip}>Skip</Button>
           </div>
-          <span className="setup-hint">Using a local model? Skip opens Tico now; connect one anytime later.</span>
+          <span className="setup-hint">Using a local model? Skip this; connect one anytime later.</span>
         </>
       )}
     </div>
@@ -348,6 +361,40 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
       <div className="setup-acts">
         <Button variant="quiet" onClick={onCancel}>
           Cancel
+        </Button>
+        <Button type="submit" variant="primary" busy={paste.pending} disabled={!secret.trim()}>
+          Connect
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** The company's OpenRouter key, for Decide and for models no subscription covers, or Skip. */
+function OpenRouterCard({ onSkip }: { onSkip: () => void }) {
+  const [secret, setSecret] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const paste = useAction('setup.pasteKey');
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!secret.trim()) return;
+    setError(null);
+    const r = await paste.run({ kind: 'openrouter_key', secret });
+    if (r.ok) setSecret('');
+    else setError(reasonIn(r) ?? FAILED);
+  };
+  return (
+    <form className="setup-card kcard" onSubmit={(e) => void submit(e)}>
+      <Field label="OpenRouter key" labelHidden placeholder="OpenRouter key" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
+      <Link href="https://openrouter.ai/keys">Get a key</Link>
+      {error && (
+        <span className="f-err" role="alert">
+          {error}
+        </span>
+      )}
+      <div className="setup-acts">
+        <Button onClick={onSkip} disabled={paste.pending}>
+          Skip
         </Button>
         <Button type="submit" variant="primary" busy={paste.pending} disabled={!secret.trim()}>
           Connect

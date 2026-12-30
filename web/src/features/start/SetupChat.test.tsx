@@ -32,6 +32,7 @@ const NONE = { kinds: [], subscriptions: [] };
 const NO_GOOGLE = { configured: true, mailbox: '', status: 'none', message: null };
 const GOOGLE = { can_admin: true, workspace: null, pending: null, me: null, permissions: {}, oauth: { configured: true, source: 'env', redirect_uri: '', client_id: null } };
 
+const SKIPS = 'tico.setup.skipped.here';
 const COMPUTER = { id: 'r1', label: 'Server computer', online: true, revoked_at: null };
 
 /** The record as the server holds it: an answer to the tools question is kept on it, so a read after it says so. */
@@ -86,6 +87,8 @@ beforeEach(() => {
   queryClient.clear();
   keepTranscript([]);
   localStorage.clear();
+  // Most tests are not about the OpenRouter step; those that are clear this.
+  localStorage.setItem(SKIPS, JSON.stringify(['openrouter']));
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
   queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme', onboarding_needed: true } as never);
   calls = [];
@@ -178,10 +181,10 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     answers['POST /api/v2/model-subscriptions'] = { body: { id: 's1', name: 'Anthropic key' } };
     show();
     const card = within((await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement);
-    expect(card.getByText(/Skip opens Tico now/)).toBeTruthy();
+    expect(card.getByText(/Skip this/)).toBeTruthy();
     fireEvent.click(await card.findByRole('button', { name: 'API key' }));
     // no word of Skip while there is none to press
-    expect(card.queryByText(/Skip opens Tico now/)).toBeNull();
+    expect(card.queryByText(/Skip this/)).toBeNull();
     const box = card.getByRole('checkbox', { name: 'Company key (shared with team and Decide)' });
     expect(box.getAttribute('aria-checked')).toBe('true');
     if (!company) fireEvent.click(box);
@@ -211,6 +214,55 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(card.getByText('OpenRouter')).toBeTruthy();
     expect(sent('POST', '/api/v2/providers/openrouter').map((c) => c.body)).toEqual([{ secret: 'sk-or-made-up' }]);
     expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(0);
+  });
+
+  const openRouterSaves = () => {
+    let connected = false;
+    answers['GET /api/v2/providers'] = () => ({ body: { enabled: [], default: {}, revision: 1, openrouter_connected: connected } });
+    answers['POST /api/v2/providers/openrouter'] = (body) => {
+      connected = (body as { secret: string }).secret.startsWith('sk-or-');
+      return connected ? { body: { openrouter_connected: true } } : refusal(422, 'secret', 'It starts with sk-or-');
+    };
+  };
+
+  it('asks for an OpenRouter key once a subscription is connected, says why one is refused, and goes on with a good one', async () => {
+    localStorage.clear();
+    serve(FRESH);
+    openRouterSaves();
+    show();
+    const card = within(await waitFor(() => cardUnder(/^Add an OpenRouter key/)));
+    expect(log().queryByText(/Connect Gmail/)).toBeNull();
+    const key = card.getByLabelText('OpenRouter key') as HTMLInputElement;
+    expect(key.type).toBe('password');
+    fireEvent.change(key, { target: { value: 'sk-made-up' } });
+    fireEvent.click(card.getByRole('button', { name: 'Connect' }));
+    expect((await card.findByRole('alert')).textContent).toBe('It starts with sk-or-');
+    fireEvent.change(card.getByLabelText('OpenRouter key'), { target: { value: 'sk-or-made-up' } });
+    fireEvent.click(card.getByRole('button', { name: 'Connect' }));
+    expect(await log().findByText(/Connect Gmail/)).toBeTruthy();
+    expect(sent('POST', '/api/v2/providers/openrouter').at(-1)!.body).toEqual({ secret: 'sk-or-made-up' });
+  });
+
+  it('asks for it with the subscription skipped too: a key goes on to Gmail, and only skipping both goes live', async () => {
+    localStorage.clear();
+    serve(FRESH, NONE);
+    openRouterSaves();
+    const { unmount } = show();
+    skipIn(await waitFor(() => cardUnder(/^Connect your own Claude/)));
+    skipIn(await waitFor(() => cardUnder(/^Add an OpenRouter key/)));
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
+    expect(cardUnder(/once I have a model/)).toBeTruthy();
+    unmount();
+
+    localStorage.setItem(SKIPS, JSON.stringify(['plan']));
+    calls = [];
+    show();
+    const card = within(await waitFor(() => cardUnder(/^Add an OpenRouter key/)));
+    fireEvent.change(card.getByLabelText('OpenRouter key'), { target: { value: 'sk-or-made-up' } });
+    fireEvent.click(card.getByRole('button', { name: 'Connect' }));
+    expect(await log().findByText(/Connect Gmail/)).toBeTruthy();
+    expect(within(cardUnder(/^Connect your own Claude/)).getByText('Skipped')).toBeTruthy();
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
   });
 
   it('offers Gemini, signed in through Antigravity', async () => {
@@ -363,7 +415,7 @@ describe('Setup for a company given a brief', () => {
 describe('What tools do you use?', () => {
   // A plan connected and Gmail skipped: the tools question is the step before going live.
   async function atTools() {
-    localStorage.setItem('tico.setup.skipped.here', JSON.stringify(['email']));
+    localStorage.setItem(SKIPS, JSON.stringify(['openrouter', 'email']));
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
     return waitFor(() => cardUnder(/^What tools do you use\?$/));
