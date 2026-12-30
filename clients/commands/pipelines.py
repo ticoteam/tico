@@ -435,9 +435,6 @@ ANSWER_FIELDS = {
 }
 
 
-CUT = "\n(cut: longer than this)"  # an Improve brief asked before its OK held the whole text (backend/improve.py _cap)
-
-
 def _whole_email(api, sid):
     """An email's own preview: the server counts an OK of an email only from someone it gave this one to."""
     path = "email/sends/" + quote(sid, safe="")
@@ -489,8 +486,8 @@ def task_review(api, args):
         preview, shown = {**preview, "read": proof or None}, shown if proof else None
     elif kind == "file":
         preview = {**preview, "read": f"files/{quote(str(preview['file']), safe='')}/versions/{preview['version']}"}
-    elif kind == "improve" and any(str(x.get("after") or "").endswith(CUT) for x in preview.get("changes") or []):
-        shown = None
+    elif kind == "improve" and any("writes" not in x for x in preview.get("changes") or []):
+        shown = None  # a brief asked before its OK held all each change writes
     out.update(kind=kind, standing=ok["standing"], preview=preview, shown_hash=shown)
     if not shown:
         return {**out, "cannot": "All of it cannot be shown any more, so it cannot be OK'd: ask for it again"}

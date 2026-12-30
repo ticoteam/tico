@@ -159,6 +159,10 @@ def test_approving_makes_each_item_as_the_approver_and_names_what_was_not_made(a
     for written in ("Cite every number.", "Old ones.", "New."):
         assert written in bound[0] and f"It writes: {written}" in opening
     assert "Its end." in bound[0] and "Its end." not in opening  # the OK holds all of a long text, the message a part
+    # And what the proposal left to a default: who the rule is for and what breaking it does, who gets the task.
+    rule_writes, task_writes = (x["writes"] for x in json.loads(bound[0])["changes"][:2])
+    assert (rule_writes["who"], rule_writes["if_broken"]) == ({"everyone": True}, "warn")
+    assert task_writes["owner"] == "bot:botops"
 
     # Nobody but Ana herself approves: not the Loop Agent, not her Assistant, not a decision on Improve by a bot.
     ids = api.app.state.auth.settings.test_identities
