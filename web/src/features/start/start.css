@@ -34,7 +34,9 @@
 .setup-card{gap:var(--s-2);margin-top:var(--s-2)}
 .setup-card:hover{background:none}
 .setup-row{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);min-height:var(--ctl)}
-.setup-row+.setup-row{border-top:1px solid var(--line)}
+.setup-row+.setup-row,.setup-way+.setup-way{border-top:1px solid var(--line)}
+.setup-way{padding:var(--s-1) 0}
+.setup-way>.setup-key{padding:var(--s-1) 0 var(--s-2)}
 .setup-row b{font-weight:var(--w-strong)}
 .setup-sub,.setup-hint,.setup-wait{color:var(--muted);font-size:var(--t-sm)}
 .setup-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -46,7 +48,8 @@
 .setup-card>.btn-quiet{justify-self:start;margin-left:calc(var(--s-3) * -1)}
 .setup-key{display:grid;gap:var(--s-2)}
 .setup-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}
-.setup-acts>.verb{margin-right:auto}
+.setup-acts>.verb{align-self:center;margin-right:auto}
+.setup-way~.setup-acts{padding-top:var(--s-2)}
 .setup-wait{padding:var(--s-2) 0 0 calc(22px + 10px)}
 .setup-pickrow{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
 .setup-pickrow>.setup-sub{flex:0 0 100%}

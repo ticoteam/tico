@@ -5,28 +5,25 @@ computer, Tico's card on a phone (`web/src/features/start/SetupChat.tsx`). Nothi
 in the chat:
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini starts a sign-in to that subscription, or **API
-   key** takes an Anthropic, OpenAI or OpenRouter key. Setup goes on once the server says a plan or key is ready.
-   A subscription is what we recommend. **Skip** goes to the OpenRouter step.
+2. **Connect your AI.** One card lists every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
+   Anthropic key. **Connect** beside a subscription starts its sign-in; beside a key it takes the key. Connect as many as
+   you like, then **Continue**. A subscription is what we recommend: it runs your agents' model calls, which leaves your
+   credit for cloud compute and optional Tico services. An OpenRouter key runs the models no subscription covers and
+   answers Decide's questions when no Tico Gateway, TypeSafe key, `TICO_DECIDE_*` setting or company Anthropic or OpenAI
+   key does ([configuration](configuration.md)). With nothing connected the button is **Skip**: it opens Tico right
+   away, without the email and tools steps, and says how to [connect a model later](#connecting-a-model-after-skip).
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
    still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
-   A sign-in that fails offers Try again or its token pasted instead, and the other provider and the key stay offered.
-   Your own subscription runs your agents' model calls, which leaves your credit for cloud compute and optional Tico
-   services.
-3. **Add an OpenRouter key.** It answers Decide's questions when no Tico Gateway, TypeSafe key, `TICO_DECIDE_*` setting
-   or company Anthropic or OpenAI key does ([configuration](configuration.md)), and it runs the models no subscription
-   covers. It is the same key **Settings > Providers** shows. Done already when one is connected, and not asked when the
-   key was pasted as the plan in step 2. **Skip** goes on; with the plan skipped too, it opens Tico right away, without
-   the email and tools steps, and says how to [connect a model later](#connecting-a-model-after-skip).
-4. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip. An install with no Google OAuth app
+   A sign-in that fails offers Try again or its token pasted instead, and every other way stays offered.
+3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip. An install with no Google OAuth app
    leads with Skip, and an admin may set one up there.
-5. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
+4. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
    (Tico, Linear, Jira, Asana), CRM (HubSpot, Pipedrive, Attio, None), Also (Google Calendar, Google Drive, Notion) and
    an Other name, then Done or Skip ([What tools do you use?](#what-tools-do-you-use)).
-6. **Stay in touch.** One line, no choice to make: Tico will reach you in the desktop app when you're needed (in a
+5. **Stay in touch.** One line, no choice to make: Tico will reach you in the desktop app when you're needed (in a
    computer's browser, linked to the app's download). Notifications are in **Settings > Account**; on a phone, add
    Tico to the home screen for [push](push.md). What email sends depends on the install ([the thread digest](thread-helper.md)).
-7. **Live.** As soon as every step is done or skipped, the app says "Going live" and finishes by itself. The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
+6. **Live.** As soon as every step is done or skipped, the app says "Going live" and finishes by itself. The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
    my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and has
    a model of the company's own (never Tico Gateway alone): a plan or API key, an OpenRouter key given to it with a model
    that runs on it, or its own OpenClaw or Hermes agent paired. That is checked at the end of the finish, at every start, when

@@ -13,7 +13,6 @@ import { Checkbox } from '@/kit/Checkbox';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
-import { Select } from '@/kit/Select';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { ReadFault } from '@/pagekinds';
 import { setupQuery, type KeyKind, type SetupRecord } from './queries';
@@ -22,12 +21,12 @@ import { keepTranscript } from './transcript';
 import './start.css';
 
 /* The first run, in Tico's sheet (deck: walkthrough-v7, slides 12-15). Nothing runs before a plan is connected, so
-   Tico's lines here are the app's own, with their cards in the chat: welcome, connect a plan (tested by its sign-in
-   before anything runs), add an OpenRouter key, connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
+   Tico's lines here are the app's own, with their cards in the chat: welcome, connect your AI (one card with every way:
+   a subscription, tested by its sign-in, or a key; as many as they like, then Continue), connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
    hands the rest to Tico, which sets the company up in its own chat (its set-up-the-company skill). Each step follows
-   what is true: a connected plan or Google account is done whether it was done here or not. Skipping the plan and
-   the OpenRouter key goes live at once, for a company that will run on a local model or connect one later. A skipped step is kept on
-   this device, so a reload (a sign-in's return) skips it again; the tools answer, done or skipped, is kept on the setup
+   what is true: a connected plan or Google account shows as connected whether it was done here or not. Skipping the AI
+   step goes live at once, for a company that will run on a local model or connect one later. A step passed (Skip, or
+   Continue) is kept on this device, so a reload (a sign-in's return) passes it again; the tools answer, done or skipped, is kept on the setup
    record instead. A company given a brief (its goal, owners and plans, from the site) opens on connecting its AI and
    skips the tools: the brief named them. */
 
@@ -37,8 +36,7 @@ const ConnectGoogle = lazyRetry(() => import('@/features/library/exports').then(
 const TICO = 'bot:tico';
 const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
 const FAILED = 'That did not go through. Try again.';
-const PLANQ = "Connect your own Claude, ChatGPT or Gemini subscription so your agents run on it. We recommend a subscription over an API key.";
-const OPENROUTERQ = 'Add an OpenRouter key. It powers quick decisions and other AI models.';
+const PLANQ = 'Connect your AI. We recommend a subscription, plus an OpenRouter key for quick decisions and other models.';
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
 const GUIDES = 'https://github.com/ticoteam/tico/blob/main/docs';
@@ -51,20 +49,20 @@ const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
 const PLANS = [
-  { kind: 'claude_token', runtime: 'claude', name: 'Claude' },
-  { kind: 'codex_login', runtime: 'codex', name: 'ChatGPT' },
+  { kind: 'claude_token', name: 'Claude' },
+  { kind: 'codex_login', name: 'ChatGPT' },
   // Google's plan signs in through Antigravity.
-  { kind: 'antigravity_login', runtime: 'antigravity', name: 'Gemini' },
-] as const satisfies readonly { kind: SignInKind; runtime: string; name: string }[];
+  { kind: 'antigravity_login', name: 'Gemini' },
+] as const satisfies readonly { kind: SignInKind; name: string }[];
 /** How often a card waiting for a computer looks for one. */
 const COMPUTER_POLL_MS = 3000;
 
 /** The keys this server can hold (backend/model_subscriptions.py KINDS, and Tico's own OpenRouter key): Gemini has a plan
     and no key. */
-const KEYS: readonly { value: KeyKind; label: string }[] = [
-  { value: 'anthropic_key', label: 'Anthropic' },
-  { value: 'openai_key', label: 'OpenAI' },
-  { value: 'openrouter_key', label: 'OpenRouter' },
+const KEYS: readonly { kind: KeyKind; name: string; from: string }[] = [
+  { kind: 'openrouter_key', name: 'OpenRouter key', from: 'https://openrouter.ai/keys' },
+  { kind: 'openai_key', name: 'OpenAI key', from: 'https://platform.openai.com/api-keys' },
+  { kind: 'anthropic_key', name: 'Anthropic key', from: 'https://platform.claude.com/settings/keys' },
 ];
 
 interface Line {
@@ -129,32 +127,27 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const finish = useAction('setup.finish');
   const touch = useTouchLine();
 
-  const plan = (subs.data?.subscriptions ?? []).find(providerReady);
+  const ready = (subs.data?.subscriptions ?? []).filter(providerReady);
   const mailbox = mine.data?.status === 'connected' ? mine.data.mailbox || 'Connected' : google.data?.me?.covered_by_workspace ? google.data.me.mailbox : '';
 
   // Each step's line, with its card under it until it is done; the next step starts once it is done or skipped.
   const briefed = !!record.brief?.given;
-  // Set up without a plan: the questions after it are for agents that can run, so Tico goes live at once.
-  const connected = !!plan || openRouter;
-  const planSkipped = !plan && skipped.has('plan');
-  const later = planSkipped && !openRouter && skipped.has('openrouter');
+  const names = [...new Set([...ready.map(aiName), ...(openRouter ? ['OpenRouter'] : [])])];
+  const passed = skipped.has('plan');
+  // Set up without any AI: the questions after it are for agents that can run, so Tico goes live at once.
+  const known = !subs.isPending && !providers.isPending;
+  const later = passed && known && !names.length;
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
-    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : planSkipped ? <Done title="Model plan" skipped /> : openRouter ? <Done title="OpenRouter" sub="API key" /> : <PlanCard onSkip={() => skip('plan')} />,
+    card: !passed ? (
+      <AiCard ready={ready.map((s) => rowOf(s.kind))} openRouter={openRouter} any={names.length > 0} onNext={() => skip('plan')} />
+    ) : known ? (
+      <Done title={names.join(', ') || 'Your AI'} sub="Connected" skipped={!names.length} />
+    ) : null,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
-  // OpenRouter pasted as the plan itself is not asked for again.
-  let next = connected;
-  if ((plan || planSkipped) && !providers.isPending) {
-    const skippedIt = skipped.has('openrouter');
-    lines.push({
-      id: 'openrouter',
-      text: OPENROUTERQ,
-      card: openRouter ? <Done title="OpenRouter" sub="API key" /> : skippedIt ? <Done title="OpenRouter" skipped /> : <OpenRouterCard onSkip={() => skip('openrouter')} />,
-    });
-    next = openRouter || (!!plan && skippedIt);
-  } else if (plan) next = false;
+  let next = passed && names.length > 0;
   if (next) {
     const skippedIt = skipped.has('email');
     lines.push({
@@ -166,13 +159,13 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   }
   if (next && !briefed) {
     const tools = record.tools;
-    const names = (tools?.named ?? []).map((t) => t.name).join(', ');
+    const picked = (tools?.named ?? []).map((t) => t.name).join(', ');
     lines.push({
       id: 'tools',
       text: TOOLSQ,
       card:
         tools?.answered === 'done' ? (
-          <Done title="Tools" sub={names || 'None named'} />
+          <Done title="Tools" sub={picked || 'None named'} />
         ) : tools?.answered === 'skipped' ? (
           <Done title="Tools" skipped />
         ) : (
@@ -235,7 +228,9 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   );
 }
 
-const planName = (s: { runtime?: string | null; name: string }) => PLANS.find((p) => p.runtime === s.runtime)?.name ?? s.name;
+/** The card's row for a connected plan or key: a Claude plan signed in on a computer is the same row as one by token. */
+const rowOf = (kind: string) => (kind === 'claude_login' ? 'claude_token' : kind);
+const aiName = (s: { kind: string; name: string }) => [...PLANS, ...KEYS].find((p) => p.kind === rowOf(s.kind))?.name ?? s.name;
 
 /** The chat's lines as messages, a second apart and ending now, so they sort before whatever Tico says next. */
 function asMessages(lines: Line[]): ChatMessage[] {
@@ -265,73 +260,69 @@ function useNoComputer(): boolean {
   return selfHosted && online.isSuccess && !online.data;
 }
 
-/** Claude, ChatGPT or Gemini, signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another
-    provider at any time; or an API key, which needs no computer. Done once the server says a plan is ready. */
-function PlanCard({ onSkip }: { onSkip: () => void }) {
+/** Every way to connect an AI, a row each: a subscription signed in on a computer (ConnectPlan: retry, or paste its token,
+    when that fails), or an API key, which needs no computer. A row is done once the server says it is ready, and the
+    card stays until Continue, so more than one can be connected. */
+function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; openRouter: boolean; any: boolean; onNext: () => void }) {
   const { data } = useQuery(subscriptionsQuery);
   const noComputer = useNoComputer();
-  const [kind, setKind] = useState<SignInKind | null>(null);
-  const [pasting, setPasting] = useState(false);
+  const [open, setOpen] = useState<SignInKind | KeyKind | null>(null);
+  const has = (kind: string) => (kind === 'openrouter_key' ? openRouter : ready.includes(kind));
   // A plan that is there but not ready says why, so the person knows to reconnect or switch.
   const broken = (data?.subscriptions ?? []).find((s) => !providerReady(s));
+  const row = (kind: SignInKind | KeyKind, name: string, disabled = false) => (
+    <div className="setup-row">
+      <b>{name}</b>
+      {has(kind) ? (
+        <span className="setup-mark" role="img" aria-label={`${name} connected`}>
+          <Icon name="check" />
+        </span>
+      ) : open === kind && KEYS.some((key) => key.kind === kind) ? null : (
+        <Button variant={open === kind ? 'quiet' : undefined} disabled={disabled} aria-label={`Connect ${name}`} aria-expanded={open === kind} onClick={() => setOpen(kind)}>
+          Connect
+        </Button>
+      )}
+    </div>
+  );
   return (
     <div className="setup-card kcard">
       {PLANS.map((plan) => (
-        <div className="setup-row" key={plan.kind}>
-          <b>{plan.name}</b>
-          <Button
-            variant={kind === plan.kind ? 'quiet' : undefined}
-            disabled={noComputer}
-            onClick={() => {
-              setPasting(false);
-              setKind(plan.kind);
-            }}
-          >
-            Connect
-          </Button>
+        <div className="setup-way" key={plan.kind}>
+          {row(plan.kind, `${plan.name} subscription`, noComputer)}
+          {open === plan.kind && !has(plan.kind) && (
+            <Suspense fallback={null}>
+              <ConnectPlan kind={plan.kind} inline onClose={() => setOpen(null)} />
+            </Suspense>
+          )}
         </div>
       ))}
-      {noComputer && !kind && (
+      {KEYS.map((key) => (
+        <div className="setup-way" key={key.kind}>
+          {row(key.kind, key.name)}
+          {open === key.kind && !has(key.kind) && <KeyForm {...key} onCancel={() => setOpen(null)} />}
+        </div>
+      ))}
+      {noComputer && !open && (
         <span className="setup-hint" role="status">
           Starting your local computer… Subscription sign-in unlocks as soon as it connects, or paste an API key now. Installed without one?{' '}
           <Link href="/settings/computers">Add a computer</Link>
         </span>
       )}
-      {broken && !kind && (
+      {broken && !open && (
         <span className="f-err" role="status">
           {`${broken.name}: ${broken.problem || 'reconnect it'}`}
         </span>
       )}
-      {kind && (
-        <Suspense fallback={null}>
-          <ConnectPlan key={kind} kind={kind} inline onClose={() => setKind(null)} />
-        </Suspense>
-      )}
-      {pasting ? (
-        <KeyForm onCancel={() => setPasting(false)} />
-      ) : (
-        <>
-          <div className="setup-acts">
-            <Button
-              variant="quiet"
-              onClick={() => {
-                setKind(null);
-                setPasting(true);
-              }}
-            >
-              API key
-            </Button>
-            <Button onClick={onSkip}>Skip</Button>
-          </div>
-          <span className="setup-hint">Using a local model? Skip this; connect one anytime later.</span>
-        </>
-      )}
+      <div className="setup-acts">
+        <Button variant={any ? 'primary' : undefined} onClick={onNext}>
+          {any ? 'Continue' : 'Skip'}
+        </Button>
+      </div>
     </div>
   );
 }
 
-function KeyForm({ onCancel }: { onCancel: () => void }) {
-  const [kind, setKind] = useState<KeyKind>('anthropic_key');
+function KeyForm({ kind, name, from, onCancel }: { kind: KeyKind; name: string; from: string; onCancel: () => void }) {
   const [secret, setSecret] = useState('');
   // On from the start: the owner's first key is what turns Decide on.
   const [company, setCompany] = useState(true);
@@ -345,13 +336,14 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
     setError(null);
     const r = await paste.run({ kind, secret, ...(mayShare && company && { company: true }) });
     // The key lives in this field only, and leaves it once it is taken.
-    if (r.ok) setSecret('');
-    else setError(reasonIn(r) ?? FAILED);
+    if (r.ok) {
+      setSecret('');
+      onCancel();
+    } else setError(reasonIn(r) ?? FAILED);
   };
   return (
     <form className="setup-key" onSubmit={(e) => void submit(e)}>
-      <Select label="Provider" labelHidden options={KEYS} value={kind} onValueChange={setKind} />
-      <Field label="Key" labelHidden placeholder="API key" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
+      <Field label={name} labelHidden placeholder={name} type="password" value={secret} onValueChange={setSecret} autoComplete="off" autoFocus />
       {mayShare && <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={paste.pending} />}
       {error && (
         <span className="f-err" role="alert">
@@ -359,47 +351,14 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
         </span>
       )}
       <div className="setup-acts">
+        <a className="verb" href={from} target="_blank" rel="noopener noreferrer">
+          Get a key
+        </a>
         <Button variant="quiet" onClick={onCancel}>
           Cancel
         </Button>
         <Button type="submit" variant="primary" busy={paste.pending} disabled={!secret.trim()}>
-          Connect
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-/** The company's OpenRouter key, for Decide and for models no subscription covers, or Skip. */
-function OpenRouterCard({ onSkip }: { onSkip: () => void }) {
-  const [secret, setSecret] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const paste = useAction('setup.pasteKey');
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!secret.trim()) return;
-    setError(null);
-    const r = await paste.run({ kind: 'openrouter_key', secret });
-    if (r.ok) setSecret('');
-    else setError(reasonIn(r) ?? FAILED);
-  };
-  return (
-    <form className="setup-card kcard" onSubmit={(e) => void submit(e)}>
-      <Field label="OpenRouter key" labelHidden placeholder="OpenRouter key" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
-      {error && (
-        <span className="f-err" role="alert">
-          {error}
-        </span>
-      )}
-      <div className="setup-acts">
-        <a className="verb" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">
-          Get a key
-        </a>
-        <Button onClick={onSkip} disabled={paste.pending}>
-          Skip
-        </Button>
-        <Button type="submit" variant="primary" busy={paste.pending} disabled={!secret.trim()}>
-          Connect
+          Save
         </Button>
       </div>
     </form>

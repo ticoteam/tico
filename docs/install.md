@@ -152,18 +152,18 @@ installer's environment, and the installer never prints them:
 The first run is a short chat with Tico, the same on every install ([First-run setup](onboarding.md)):
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini signs a computer in to that subscription; **API
-   key** takes an Anthropic, OpenAI or OpenRouter key instead. We recommend a subscription. Skip this and the next step
-   to open Tico right away and connect a model later: a plan or key in **Settings > Providers**, or a local model through an
-   OpenClaw or Hermes agent ([how to do each](onboarding.md#connecting-a-model-after-skip)). A sign-in needs an online computer: the quick
+2. **Connect your AI.** One card with every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
+   Anthropic key. We recommend a subscription, plus an OpenRouter key for quick decisions (Decide) and models your
+   subscription doesn't cover. Connect what you have, then **Continue**; or **Skip** to open Tico right away and connect
+   a model later: a plan or key in **Settings > Providers**, or a local model through an OpenClaw or Hermes agent
+   ([how to do each](onboarding.md#connecting-a-model-after-skip)). A sign-in needs an online computer: the quick
    start has one (*Server computer*), and the card waits for it while it starts. After `--no-runner`, add one first under
    **Settings > Computers > Add computer** (choose *A Linux or cloud server (Docker)* and run the line it shows on this
    computer; it joins the server's own Docker network, so it needs no domain), or paste an API key.
-3. **Add an OpenRouter key**, or **Skip**. It powers quick decisions (Decide) and models your subscription doesn't cover.
-4. **Gmail.** Connect Gmail so agents can read and draft your mail, or **Skip**.
-5. **What tools do you use?** Names only (team chat, tasks, CRM and others), then **Done** or **Skip**. Each named tool
+3. **Gmail.** Connect Gmail so agents can read and draft your mail, or **Skip**.
+4. **What tools do you use?** Names only (team chat, tasks, CRM and others), then **Done** or **Skip**. Each named tool
    that is not connected gets a Connect task.
-6. **Live.** Tico says it will reach you in the desktop app, and the app goes live by itself. The finish makes the
+5. **Live.** Tico says it will reach you in the desktop app, and the app goes live by itself. The finish makes the
    seven built-in bots (Assistant, Agent Ops, Librarian, General Manager, Rules Owner, Tools Owner and Loop Agent;
    the Finance Owner follows once Finance is set up). Then Tico sets the company up with you in its chat, one question
    at a time: what winning looks like, the company and its website, the plans, the owners on the chart and their goals,
