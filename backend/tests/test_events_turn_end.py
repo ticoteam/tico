@@ -1,5 +1,5 @@
-"""The end of a turn on the people's stream (backend/events.py): it goes out at once, with the turn's last words before
-it, while text and progress still wait out the stream's window. Windows are 30 seconds here, so an event that comes
+"""The first words and the end of a turn on the people's stream (backend/events.py): they go out at once, the end with the
+turn's last words before it, while later text and progress still wait out the stream's window. Windows are 30 seconds here, so an event that comes
 within a few was not gathered."""
 
 import asyncio
@@ -33,8 +33,9 @@ def test_a_turns_end_goes_out_at_once_after_its_last_words_and_each_once(api, li
     stream = live("ana-test", f"?topics=runs,messages&{follow}={msg['conversation_id']}")
     ready(stream)
     text(api, r, aid, 1, "Working on it. ")
+    stream.until(topic("runs", run_id=aid), timeout=SOON)
     text(api, r, aid, 2, "Here is the summary.")
-    assert not [e for e in stream.drain(1.0) if e["event"] == "runs"]  # text alone waits for the window
+    assert not [e for e in stream.drain(1.0) if e["event"] == "runs"]  # later text waits for the window
     body = {"outcome": outcome, "text": "Working on it. Here is the summary.", "last_seq": 2}
     post(api, f"attempts/{aid}/complete", body, token=r["token"])
     stream.until(topic("runs", run_id=aid, state=outcome), timeout=SOON)
@@ -51,6 +52,42 @@ def test_a_turns_end_goes_out_at_once_after_its_last_words_and_each_once(api, li
     again = live("ana-test", f"?topics=runs&{follow}={msg['conversation_id']}", {"Last-Event-ID": last})
     again.until(topic("runs", run_id=aid, state=outcome), timeout=SOON)
     assert [e["data"]["output"]["seq"] for e in again.seen if "output" in (e.get("data") or {})] == [2]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("follow", ["conversation", "thread"])
+def test_a_turns_first_words_go_out_at_once_and_later_ones_gather(api, live, monkeypatch, follow):  # noqa: F811
+    monkeypatch.setattr(E, "GATHER_CHAT_SECONDS", WINDOW)
+    r, msg, attempt = setup_attempt(api)
+    aid = attempt["id"]
+    stream = live("ana-test", f"?topics=runs,messages&{follow}={msg['conversation_id']}")
+    ready(stream)
+    post(api, f"attempts/{aid}/started", {"thread_id": "t1"}, token=r["token"])
+    # The stream's own first read opened the window: the start and a thought wait in it.
+    thought = {"seq": 1, "kind": "delta", "payload": {"text": "Hm.", "delta_kind": "thought"}}
+    post(api, f"attempts/{aid}/events", {"events": [thought]}, token=r["token"])
+    assert not [e for e in stream.drain(1.0) if e["event"] == "runs"]
+    text(api, r, aid, 2, "Working on it. ")
+    stream.until(lambda e: e["event"] == "runs" and e["data"].get("output", {}).get("seq") == 2, timeout=SOON)
+    text(api, r, aid, 3, "Here is the summary.")
+    assert not [e for e in stream.drain(1.0) if e["event"] == "runs"]
+
+
+def test_only_a_turns_first_words_cut_the_window(api):
+    """Once per turn: a write of later words costs the open streams no read of its own."""
+    store = api.app.state.store
+    r, msg, attempt = setup_attempt(api)
+    aid, bell = attempt["id"], E.bell(store)
+    post(api, f"attempts/{aid}/started", {"thread_id": "t1"}, token=r["token"])
+    cut = []
+    kinds = ("thought", "text", "thought", "text", "text")
+    for seq, kind in enumerate(kinds, 1):
+        before = dict(bell._ended)
+        event = {"seq": seq, "kind": "delta", "payload": {"text": "word ", "delta_kind": kind}}
+        post(api, f"attempts/{aid}/events", {"events": [event]}, token=r["token"])
+        cut.append(bell._ended != before)
+    assert cut == [False, True, False, False, False]
+    assert msg["conversation_id"] in bell._ended
 
 
 @pytest.mark.slow

@@ -42,8 +42,8 @@ changes every couple of seconds, for writes from other processes (the Slack gate
 scheduler) and from code that writes outside those two. On a ring, the streams that are due are
 served together (Rounds): one thread, one snapshot and one read of the newest changes, each stream
 then taking the rows after its own cursor and deciding them for its own viewer. A busy stream gathers what comes
-within its window into one read. A write that ends a turn, or asks a person something, cuts that window short for the
-streams that follow its conversation or thread, and for no others (Doorbell.gather).
+within its window into one read. A write that ends a turn, brings its first words or asks a person something cuts that
+window short for the streams that follow its conversation or thread, and for no others (Doorbell.gather).
 
 The write's own identity is stamped on its rows in the same transaction (`claim`), so a page
 can say who changed something. Writes outside a request (the scheduler, a migration) stay
@@ -383,9 +383,15 @@ def claim(c, since, actor):
     return logged
 
 
-# Where a write ended a turn (a trigger logs an attempt only as its state moves, so one that is over ended here), or
-# asked a person something (person_asks.mention): the conversation and its thread's path. CROSS JOIN keeps the order:
-# the rows this write logged, then one row by id for each.
+# A run event that is the reply's own words, as `_live_text` tells them.
+_WORDS = (
+    "({e}.kind='message' OR ({e}.kind='delta' AND "
+    "CASE WHEN json_valid({e}.payload) THEN json_extract({e}.payload,'$.delta_kind') END IS NOT 'thought'))"
+)
+# Where a write ended a turn (a trigger logs an attempt only as its state moves, so one that is over ended here), brought
+# a turn's first words, or asked a person something (person_asks.mention): the conversation and its thread's path.
+# CROSS JOIN keeps the order: the rows this write logged, then one row by id for each. A turn's earlier words are looked
+# for from the newest back, so later words find theirs at once.
 ENDED_NEWS = (
     "SELECT ch.conversation_id, cv.path FROM changes ch CROSS JOIN attempts a ON a.id=ch.subject_id "
     "LEFT JOIN conversations cv ON cv.id=ch.conversation_id "
@@ -393,13 +399,19 @@ ENDED_NEWS = (
     "UNION SELECT ch.conversation_id, cv.path FROM changes ch CROSS JOIN messages m ON m.id=ch.subject_id "
     "LEFT JOIN conversations cv ON cv.id=ch.conversation_id "
     "WHERE ch.seq>?1 AND ch.topic='messages' AND ch.kind='insert' AND json_valid(m.refs) "
-    "AND json_extract(m.refs,'$.asks') IS NOT NULL"
+    "AND json_extract(m.refs,'$.asks') IS NOT NULL "
+    "UNION SELECT ch.conversation_id, cv.path FROM changes ch CROSS JOIN attempt_events e ON e.id=ch.ref "
+    "LEFT JOIN conversations cv ON cv.id=ch.conversation_id "
+    "WHERE ch.seq>?1 AND ch.topic='runs' AND ch.kind='output' AND " + _WORDS.format(e="e") + " "
+    "AND (SELECT 1 FROM attempt_events p WHERE p.attempt_id=e.attempt_id AND p.seq<e.seq AND "
+    + _WORDS.format(e="p")
+    + " ORDER BY p.seq DESC LIMIT 1) IS NULL"
 )
 
 
 def _ended_in(c, since):
-    """The ids a stream may follow (`conversation=`, `thread=`) to see a turn this write ended or a question it asked:
-    the conversation and every thread above it, which its path names."""
+    """The ids a stream may follow (`conversation=`, `thread=`) to see a turn this write ended, its first words
+    or a question it asked: the conversation and every thread above it, which its path names."""
     found = set()
     for conversation, path in c.execute(ENDED_NEWS, (since,)).fetchall():
         found.update(part for part in (conversation, *(path or "").split("/")) if part)
@@ -417,7 +429,8 @@ RUNNER_NEWS = (
 
 class Logged(int):
     """The newest change number a write logged; `runner` is its newest `runner` row, if it made one, and `runners`
-    the newest one for each computer it named. `ended`: where it ended a turn or asked a person (_ended_in)."""
+    the newest one for each computer it named. `ended`: where it ended a turn, brought its first words or asked a person
+    (_ended_in)."""
 
     runner = None
     runners: dict = {}
@@ -633,8 +646,9 @@ class Doorbell:
                 pass
 
     async def gather(self, places, cursor, seconds):
-        """Wait `seconds` for more changes to send together, but only LEAD_SECONDS once a turn ended, or a person was
-        asked, past `cursor` in one of `places` (what the stream follows): its last words and its end go out at once.
+        """Wait `seconds` for more changes to send together, but only LEAD_SECONDS once a turn ended or said
+        its first words, or a person was asked, past `cursor` in one of `places` (what the stream follows): its first
+        words, its last ones and its end go out at once.
         The stream reads the log in order all the same, so the end never overtakes what came before it. True when the
         wait was cut short."""
         if not places or seconds <= LEAD_SECONDS:
