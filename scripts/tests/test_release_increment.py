@@ -436,6 +436,12 @@ def test_a_fix_to_the_isolation_suite_selects_the_product_part():
     assert ri.PRODUCT not in ri.selection_tokens(selected(), ["runner_support/turns.py"])
 
 
+def test_a_pending_migration_selects_the_product_part_with_the_same_upgrade_base():
+    changed = ["backend/migrations/20261230000000_build_index.sql"]
+    assert ri.PRODUCT in ri.selection_tokens(selected(), changed)
+    assert plan_of(selected(), changed=changed, gone=())["product"] is True
+
+
 def test_a_vm_of_an_incremental_plan_runs_its_own_files_through_the_queue_runner(tmp_path, monkeypatch):
     plan = plan_of(selected(python=["backend/tests/test_a.py"]), gone=())
     (tmp_path / "backend/tests").mkdir(parents=True)

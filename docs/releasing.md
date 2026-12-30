@@ -114,8 +114,8 @@ The train validates a head in one of two ways. A **full** validation is the whol
 - **Incremental candidate.** A later head runs only: what `scripts/pr_checks.py` selection picks for anchor..head (the
   merge queue's rules before its light plan's two-level cut, never the full suite; so it runs the tests a queue group
   left out), the
-  product part (the upgrade journey and the Docker smoke checks) when the candidate's previous release is not the
-  anchor's, and the tests that failed in the open red runs (below). A failed file that marks slow tests also runs in the
+  product part when the candidate changes migrations or other product-check inputs, or when the previous release
+  differs from the anchor's, and the tests that failed in the open red runs (below). A failed file that marks slow tests also runs in the
   contracts lane (`-m slow`). The plan is `scripts/release_increment.py`.
 - **Images.** Every candidate, full or incremental, builds its images: the Dockerfile copies the whole tree
   (`COPY . /opt/tico`), so every candidate changes their inputs, and `release.yml` ships the candidate's own images. This
@@ -700,6 +700,9 @@ CPU count in workers (at least one; six on a 12-core Mac); `TICO_PYTHON_WORKERS`
 Successful builds also start the following checks against the candidate
 at the same time, each with its own Docker names; the journey proceeds once those images are ready:
 
+- Migration speed: start with the published release's schema and generate 13.8 GB of synthetic conversation,
+  delivery, run and audit history. Run only the candidate's pending migrations. The check reports each migration's
+  elapsed time and fails above 60 seconds for the set. It skips fixture generation when there are no pending migrations.
 - `docker/smoke.sh`: the server comes up, a runner joins with a one-time code and installs Codex once OpenAI is enabled,
   the server restarts and the runner reconnects, the data survives down and up, and a runner box updates to the
   server's release and rolls back one that does not turn healthy;
