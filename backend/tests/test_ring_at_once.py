@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 from pathlib import Path
 
 import pytest
@@ -137,10 +136,9 @@ def test_another_process_rings_the_server(api, no_looks, monkeypatch):
             assert not waits[1].done(), "only the computer it is for"
             waits[1].cancel()
         finally:
-            began = time.monotonic()
             stop.set()
-            await hears
-            assert time.monotonic() - began < 5 and not no_looks.hears_others
+            await asyncio.wait_for(hears, SOON)
+            assert not no_looks.hears_others
         assert not list(folder.glob("*.sock")), "it leaves no socket behind"
 
     try:
