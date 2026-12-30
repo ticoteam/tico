@@ -371,7 +371,7 @@ Agents lists them as **Built-in**, with no Archive or Delete control. Like every
 whatever it says.
 
 The third, the [Librarian](librarian.md#built-in), answers questions from the team's docs. A team from before it existed gets it on
-update, without a click, once a model is chosen and a computer is enrolled; until then its owner gets **Turn on the Librarian** in Ask the Librarian.
+update, without a click, once a model is chosen and a computer is enrolled; until then it stays off.
 
 The Finance Owner is built the same way once Finance is set up (every install sets it up), as a bootstrap card that is
 not required: it can be archived, and an archived one stays archived. The Design, Updates and Automations Owners are

@@ -1,7 +1,7 @@
 # The Librarian
 
-The Librarian is a built-in bot that answers questions from the team's docs. Humans ask it from **Ask the Librarian** on Docs;
-other bots and the Assistant ask it with `tico doc ask`. It cites every claim, says "Not in the docs." plainly when the
+The Librarian is a built-in bot that answers questions from the team's docs. Humans ask the [Assistant](assistant.md), which can
+ask it; the Assistant and other bots use `tico doc ask`. It cites every claim, says "Not in the docs." plainly when the
 docs do not say, and keeps a map of the docs so the next question is cheaper. It never answers from general knowledge.
 
 ## What it reads
@@ -50,30 +50,26 @@ pages web search returns).
 
 ## Asking
 
-**Humans.** Docs shows an **Ask the Librarian** rail on the right on desktop. Its arrow hides it and **Ask the
-Librarian** brings it back; the choice is kept per viewer in this browser. On a phone, the button opens a full-screen sheet.
-On Docs, matching internal, indexed external, linked and manual docs appear at once
-from search; choose **All docs**, **Team docs** or **Tico manual** to narrow the matches.
-The Librarian's answer then streams in with clickable citations. `POST /api/v2/docs/ask {question,
+**Humans.** Ask the [Assistant](assistant.md), or search in **Library > Files** ([Docs](docs.md#search)).
+
+**The API** still answers. `POST /api/v2/docs/ask {question,
 conversation_id?, new_conversation?}` returns `{conversation_id, message_id, results}` and the answer arrives on
 `GET /api/v2/events?topics=messages,runs&conversation={id}` (each change, then the DM's snapshot). Each human has one private docs DM with the Librarian
 (`scope: personal`, `room_key: docs`), like the [Assistant](assistant.md)'s DM: only they can read it, and the owner and
-administrators cannot. **New chat** starts a fresh DM, so the Librarian remembers only what is on screen.
-**Previous conversations** lists your saved Docs DMs. Pick one to reopen it and continue where you left off;
-your current DM stays in the list. Only you can list or reopen them, including when an owner or administrator asks.
+administrators cannot. `new_conversation` starts a fresh DM. Only you can list or reopen your DMs, including when an owner
+or administrator asks.
 `GET /api/v2/librarian/conversations` lists them (`limit`, `offset`, `next_offset`), and
 `POST /api/v2/librarian/conversations/{id}/reopen {}` makes one current. Reopening waits until the current turn finishes.
 
 ## Research
 
-A person can ask the Librarian to research something and add it to a page: **Research** in an internal doc's **More**
-menu. They say what to find and, on a doc with headings, pick the
-section (or the whole page). The Librarian searches the web and reads the pages it finds, then adds what it learned to
+A person can use the API below to ask the Librarian to research something and add it to a doc. Say what to find and
+choose a section or the whole doc. The Librarian searches the web and reads the pages it finds, then adds what it learned to
 that one place, in the page's own format, with a link after every fact. It never invents a number, never deletes what
 the page says (a finding that contradicts it goes beside it, with both sources), and leaves the rest of the page
 unchanged. It finishes the task with a note: what it added, what it could not find, and any conflict.
 
-- A doc is written back as a new version (`tico doc write`), so **History** shows the change and **Restore** undoes it.
+- A doc is written back as a new version (`tico doc write`), so the doc's version menu shows the change and **Restore** undoes it.
   A locked doc is refused before anything is filed.
 - Searches hold only public facts from the person's instructions, never anything from a doc.
 
@@ -102,16 +98,16 @@ which does not offer it. It returns `{url, final_url, title, text, links, trunca
 
 ## First-run setup
 
-The Librarian is active on day one, and still has a guided first run on Docs, in
-`backend/librarian_setup.py`; what a person chose is their own row in `preferences`.
+In **Library > Files**, use **Add > Connect source** to link a source or **Add > Import a file** to create a doc from
+a file ([Docs](docs.md#external-sources)).
 
-**Docs.** On a first visit to Docs, while Docs holds nothing a person wrote or linked (the Librarian's own `_librarian/`
-map and `FAQ.md` do not count), a card above the list asks "Where are your docs?": links, one per line, and anything else
-("our policies are in Google Drive"). **Set up Docs** adds each link as a source at once (a public GitHub repository is
-indexed, as with **Add source**) and files one task, "Set up Docs", to the Librarian. Its `playbooks/docs-setup.md` walks each
-source, builds the map (`_librarian/index.md`, `where-things-live.md`, `glossary.md`) and lists in `_librarian/missing.md`
-any place it could not read, with what a person can do about it. **Import files** opens the Docs import. **Skip for now** is
-the person's own choice; **Set up with the Librarian…** in the Docs menu brings the card back at any time.
+The guided setup is still in the API (`backend/librarian_setup.py`; what a person chose is their own row in `preferences`).
+`docs.show` is true when the Librarian is available, Docs holds nothing a person wrote or linked (the Librarian's own
+`_librarian/` map and `FAQ.md` do not count), no setup task was filed and the person has not skipped it.
+Posting `sources` and a `note` adds each link as a source and files one task, "Set up Docs", to the Librarian.
+Its `playbooks/docs-setup.md` walks each source, builds the map
+(`_librarian/index.md`, `where-things-live.md`, `glossary.md`) and lists in `_librarian/missing.md` any place it could not read, with
+what a person can do about it. `{skip: true}` is the person's own choice.
 
 | Endpoint | Who |
 |---|---|
@@ -127,9 +123,8 @@ renaming stay allowed, and Settings > Agents shows it as **Built-in**.
 **A team from before it existed gets it on update, without a click**, as soon as it can run it: the owner is on the roster,
 a model is chosen and a computer is enrolled. It is checked when the server starts and when a computer enrolls, so the order
 in which a team does things does not matter. It goes on the computer Agent Ops runs on, its daily routine is created once (a
-routine a human deletes is never put back), and an owner who paused it keeps it paused. Where one of those is missing (no
-model yet, no computer), Ask the Librarian says the Librarian is not set up, and the owner gets **Turn on the Librarian** there (the same
-steps, `POST /api/v2/librarian/turn-on`), as the Assistant has **Turn on Assistant**.
+routine a human deletes is never put back), and an owner who paused it keeps it paused. An owner can also run the setup
+with `POST /api/v2/librarian/turn-on`.
 
 ## Trying it: the eval
 
