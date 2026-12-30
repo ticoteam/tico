@@ -956,8 +956,15 @@ async fn a_codex_start_waits_for_the_ones_coming_up_and_a_stop_ends_the_wait() {
         "all are coming up"
     );
     let ended = lease_flags();
-    ended.stopped.store(true, Ordering::SeqCst);
-    assert!(runner.codex_start_place(&stopped, &ended).await.is_err());
+    let (end, ()) = tokio::join!(runner.codex_start_place(&stopped, &ended), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        ended.stopped.store(true, Ordering::SeqCst);
+    });
+    assert!(end
+        .err()
+        .expect("a Stop ends the wait")
+        .text
+        .contains("stop"));
     up.pop();
     let started = tokio::time::timeout(Duration::from_secs(5), waits)
         .await
@@ -986,6 +993,36 @@ async fn a_codex_start_waits_for_the_ones_coming_up_and_a_stop_ends_the_wait() {
     .unwrap();
     drop(all);
     drop(slow);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The hub's grant is not renewed, so a turn that waits long for its turn to start Codex gives its place back, and asks
+/// again before it starts.
+#[tokio::test]
+async fn a_codex_start_that_waits_long_gives_its_place_back_and_asks_again() {
+    let reserved = (200, r#"{"reserved":true}"#);
+    let (url, seen) =
+        crate::client::tests::serve(vec![reserved, (200, r#"{"reserved":false}"#), reserved]).await;
+    let (runner, dir) = lease_runner(&url, "codex-long-wait");
+    let places = runner.codex_starts.available_permits() as u32;
+    let all = runner.codex_starts.acquire_many(places).await.unwrap();
+    let turn = json!({"id": "a1", "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    let (started, ()) = tokio::join!(runner.codex_start_place(&turn, &flags), async {
+        while seen.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!runner.places.lock().unwrap().contains("a1"));
+        assert!(flags.granted.lock().unwrap().is_none());
+        drop(all);
+    });
+    drop(started.unwrap());
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3);
+    assert!(seen[1].contains("pre-start requirements"));
+    assert!(runner.places.lock().unwrap().contains("a1"));
+    assert!(flags.granted.lock().unwrap().is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

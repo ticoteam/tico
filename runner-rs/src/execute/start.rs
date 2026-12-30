@@ -53,6 +53,11 @@ pub(crate) struct Starting {
 /// How long one Codex start may keep others waiting: one that takes longer goes on beside them.
 const CODEX_START_MOST: Duration = Duration::from_secs(10);
 
+/// How long a turn keeps its start place while it waits for its turn to start Codex. The hub's grant ends after
+/// start_reservation_seconds (180 s) and is not renewed, so a longer wait gives it back and asks again at its end.
+const CODEX_QUEUE_KEEPS_PLACE: Duration =
+    Duration::from_millis(if cfg!(test) { 200 } else { 60_000 });
+
 /// One Codex app-server may come up per processor, and at least two. Bringing one up is mostly processor work, so more
 /// at once end no sooner: they only end together, the first as late as the last.
 pub(crate) fn codex_starts() -> Arc<tokio::sync::Semaphore> {
@@ -191,14 +196,33 @@ impl Runner {
     ) -> Result<CodexStart, Fail> {
         loop {
             self.wait_start_place(attempt, flags).await?;
-            let permit = self
-                .while_may_start(flags, self.codex_starts.clone().acquire_owned())
-                .await?
-                .map_err(|e| Fail::runtime(e.to_string()))?;
+            let start = {
+                let mut turn = std::pin::pin!(self.codex_start_turn(flags));
+                match tokio::time::timeout(CODEX_QUEUE_KEEPS_PLACE, turn.as_mut()).await {
+                    Ok(start) => start?,
+                    Err(_) => {
+                        self.wait_before_start(attempt, flags, "pre-start requirements")
+                            .await?;
+                        turn.await?
+                    }
+                }
+            };
+            // Its memory grows from now on, not from when it got its place.
+            let aid = text_of(&attempt["id"]);
+            self.starting.lock().unwrap().retain(|s| s.aid != aid);
             if self.place(attempt, flags, true).await? {
-                return Ok(CodexStart::hold(permit, CODEX_START_MOST));
+                return Ok(start);
             }
         }
+    }
+
+    /// The wait of `codex_start_place` alone, for a turn that needs no start place: it runs already.
+    pub(super) async fn codex_start_turn(&self, flags: &Flags) -> Result<CodexStart, Fail> {
+        let permit = self
+            .while_may_start(flags, self.codex_starts.clone().acquire_owned())
+            .await?
+            .map_err(|e| Fail::runtime(e.to_string()))?;
+        Ok(CodexStart::hold(permit, CODEX_START_MOST))
     }
 
     /// One ask for a computer place: false while this computer is full or the server says wait.
