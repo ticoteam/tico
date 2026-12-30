@@ -3,6 +3,7 @@ finishes, the 80% notice comes once, raising the limit resumes the bot, and who 
 
 import pytest
 
+from backend import usage_limits
 from backend.tests.helpers.api import as_member, assign, claim, get, headers, post, ready, runner  # noqa: F401
 from backend.tests.helpers.statement_scope import measuring, recorder
 from backend.tests.helpers.usage_limits import finish, fleet, groups, paused, put, start
@@ -359,3 +360,33 @@ def test_a_finished_run_reads_every_bots_spend_once_and_each_limit_still_warns(a
         notices = c.execute("SELECT count(*) FROM messages").fetchone()[0]
         U.after_run(c, "ops", at=at)
         assert c.execute("SELECT count(*) FROM messages").fetchone()[0] == notices
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda api: get(api, "usage/limits")["pools"]["groups"]["product"]["parent"] == "eng",
+        lambda api: get(api, "limits?scope=team:product")["scope"]["label"] == "Product",
+        lambda api: (
+            api.patch(
+                "/api/v2/limits",
+                json={"target": "decide_monthly", "amount_usd": 90, "scope": "team:product"},
+                headers=headers(),
+            ).json()["scope"]["label"]
+            == "Product"
+        ),
+        lambda api: (
+            put(api, "usage/pools/groups/product", {"daily_usd": 9}, expected=422)["error"]["detail"]
+            == "Over the Engineering group: its limit is $5, so a group's limit can be lower, not higher"
+        ),
+        lambda api: post(api, "usage/queues/purge", {"scope": "group:eng"})["scope"] == "group:eng",
+    ],
+    ids=["usage page", "limits page", "change a team's limit", "set a group's limit", "clear a group's queue"],
+)
+def test_a_request_that_only_reads_the_groups_does_not_copy_them(api, monkeypatch, ask):
+    groups(api, "product")
+    put(api, "usage/pools/groups/eng", {"daily_usd": 5})
+    copies = []
+    monkeypatch.setattr(usage_limits, "deepcopy", lambda value: copies.append(value) or dict(value))
+    assert ask(api)
+    assert copies == []

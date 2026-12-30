@@ -253,7 +253,7 @@ def save_pool(c, auth, who, scope, body, via=None):
         if gid is None or gid not in G.led_groups(c, who.actor):
             raise Problem("forbidden", "Only the owner and administrators set team and group limits", 403)
     default = usage_limits.company(c)
-    named = usage_limits.groups(c, default)[0]
+    named = usage_limits.groups(c, default, shared=True)[0]
     if gid is not None and gid not in named:
         raise Problem("not_found", "Group not found", 404)
     changed = amounts(c, body)
@@ -494,7 +494,7 @@ def _pool_views(c, default, led=None):
     """Every group with what it and the whole team are capped at and have spent (the owner and administrators).
     With `led` (a lead who is not an administrator), only those groups, each `may_edit`, and no
     company pool."""
-    named, _ = usage_limits.groups(c, default)
+    named, _ = usage_limits.groups(c, default, shared=True)
     groups = {
         gid: {
             "name": g.get("name") or gid,
