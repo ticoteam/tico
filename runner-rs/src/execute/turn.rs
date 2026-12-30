@@ -692,9 +692,11 @@ impl Runner {
             }
             // A Codex host the keeper may hold starts once its settings say whether the thread's kept one will do.
             let deferred = matches!(&*h, Host::Codex(c) if c.keeps());
+            // Held until a Codex started here has its thread: few come up at once (start.rs `codex_start_place`).
+            let mut coming_up = None;
             if !deferred {
                 if matches!(&*h, Host::Codex(_)) {
-                    self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
+                    coming_up = Some(self.during_drain(&aid, self.codex_start_place(&attempt, &flags)).await?);
                 }
                 h.start().await?;
                 mark("harness_started", &aid);
@@ -743,7 +745,7 @@ impl Runner {
                         *h = Host::Codex(kept);
                     }
                     None => {
-                        self.during_drain(&aid, self.wait_start_place(&attempt, &flags)).await?;
+                        coming_up = Some(self.during_drain(&aid, self.codex_start_place(&attempt, &flags)).await?);
                         h.start().await?
                     }
                 }
@@ -784,6 +786,9 @@ impl Runner {
                             crate::continuity::Session::new(why, Some(error))
                         });
                     }
+                }
+                if resumed {
+                    coming_up.take();
                 }
                 // The turn after a failed one for prompt-too-long: compact the saved thread first (one-shot flag). A
                 // continuation compacts only the thread it continues; another one is left as it is for CONTINUE_LOST.
@@ -835,6 +840,7 @@ impl Runner {
                     h.start_thread(&bot, &settings).await?
                 });
             }
+            drop(coming_up);
             let th = thread.clone().unwrap();
             self.note_session(&aid, &bot, session.as_ref());
             // A new thread on a host that says when its session is up is kept only then (Fresh): until it is, the

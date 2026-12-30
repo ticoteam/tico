@@ -1,7 +1,8 @@
 use super::conversation::{REPLY_CHARS, REPLY_CUT};
 use super::meter::MAX_REQUESTS;
 use super::start::{
-    allocates_at_spawn, claude_cold_start, cold_sign_in, KEEP_GRANT_FOR, START_WAIT_TRIES,
+    allocates_at_spawn, claude_cold_start, cold_sign_in, CodexStart, KEEP_GRANT_FOR,
+    START_WAIT_TRIES,
 };
 use super::*;
 use std::cell::RefCell;
@@ -924,6 +925,65 @@ async fn memory_pressure_parks_a_granted_start_until_memory_recovers() {
         !requests[2].contains("computer busy: memory"),
         "recovery asks for a fresh grant"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Few Codex app-servers come up at once: a turn that waits for its turn among them starts nothing, a Stop ends its
+/// wait, and one that takes too long to come up no longer keeps the next one waiting.
+#[tokio::test]
+async fn a_codex_start_waits_for_the_ones_coming_up_and_a_stop_ends_the_wait() {
+    let (runner, dir) = lease_runner("http://127.0.0.1:9", "codex-starts");
+    let turn = |n: usize| json!({"id": format!("a{n}")});
+    let places = runner.codex_starts.available_permits();
+    assert!(places >= 2);
+    let mut up = vec![];
+    for n in 0..places {
+        up.push(
+            runner
+                .codex_start_place(&turn(n), &lease_flags())
+                .await
+                .unwrap(),
+        );
+    }
+    let flags = lease_flags();
+    let (next, stopped) = (turn(places), turn(places + 1));
+    let waits = runner.codex_start_place(&next, &flags);
+    tokio::pin!(waits);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waits)
+            .await
+            .is_err(),
+        "all are coming up"
+    );
+    let ended = lease_flags();
+    ended.stopped.store(true, Ordering::SeqCst);
+    assert!(runner.codex_start_place(&stopped, &ended).await.is_err());
+    up.pop();
+    let started = tokio::time::timeout(Duration::from_secs(5), waits)
+        .await
+        .expect("one came up, so the next one starts")
+        .unwrap();
+    drop((up, started));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.codex_starts.acquire_many(places as u32),
+    )
+    .await
+    .expect("every start gives its turn back")
+    .unwrap();
+
+    let slow = CodexStart::hold(
+        runner.codex_starts.clone().acquire_owned().await.unwrap(),
+        Duration::from_millis(20),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.codex_starts.acquire_many(places as u32),
+    )
+    .await
+    .expect("a slow start stops holding the others")
+    .unwrap();
+    drop(slow);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

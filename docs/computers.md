@@ -175,6 +175,10 @@ three-minute deadline. Legacy waiting turns retain their place too, because thos
 reservation before starting. Update the runner to release those places safely and enable the new capacity rules
 for its turns. Upgraded runners opt in after a successful heartbeat and keep the older rules against an older server.
 
+When many Codex threads start on one computer together, the runner brings up as many Codex processes at once as the
+computer has processors, and at least two. The next one starts as soon as one has its thread, or after ten seconds. A
+thread whose Codex still runs from its last turn does not wait.
+
 ### The turn fixer
 
 A [Heartbeat](heartbeat.md) step, **Turn fixer**, checks every computer on every beat (every 10 seconds by default). It is plain code: no AI and no

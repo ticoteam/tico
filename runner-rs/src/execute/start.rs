@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -47,6 +48,34 @@ pub(crate) struct Starting {
     at: Instant,
     /// Memory in use when it got it, in percent.
     used: f64,
+}
+
+/// How long one Codex start may keep others waiting: one that takes longer goes on beside them.
+const CODEX_START_MOST: Duration = Duration::from_secs(10);
+
+/// One Codex app-server may come up per processor, and at least two. Bringing one up is mostly processor work, so more
+/// at once end no sooner: they only end together, the first as late as the last.
+pub(crate) fn codex_starts() -> Arc<tokio::sync::Semaphore> {
+    let processors = std::thread::available_parallelism().map_or(2, |n| n.get());
+    Arc::new(tokio::sync::Semaphore::new(processors.max(2)))
+}
+
+/// A turn whose Codex app-server is coming up. Dropping it, or CODEX_START_MOST, lets the next one start.
+pub(super) struct CodexStart(tokio::task::JoinHandle<()>);
+
+impl CodexStart {
+    fn hold(permit: tokio::sync::OwnedSemaphorePermit, most: Duration) -> Self {
+        Self(tokio::spawn(async move {
+            tokio::time::sleep(most).await;
+            drop(permit);
+        }))
+    }
+}
+
+impl Drop for CodexStart {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Memory in use once the turns of `starting` (oldest first) and one more have grown to `turn` percent each: `now`, or
@@ -150,6 +179,26 @@ impl Runner {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         Ok(())
+    }
+
+    /// `wait_start_place` for a turn about to start a Codex app-server, then its turn among the few that come up at once
+    /// (`codex_starts`). The place is checked again after that wait, and one lost meanwhile is waited for without
+    /// keeping another turn from starting.
+    pub(super) async fn codex_start_place(
+        &self,
+        attempt: &Value,
+        flags: &Flags,
+    ) -> Result<CodexStart, Fail> {
+        loop {
+            self.wait_start_place(attempt, flags).await?;
+            let permit = self
+                .while_may_start(flags, self.codex_starts.clone().acquire_owned())
+                .await?
+                .map_err(|e| Fail::runtime(e.to_string()))?;
+            if self.place(attempt, flags, true).await? {
+                return Ok(CodexStart::hold(permit, CODEX_START_MOST));
+            }
+        }
     }
 
     /// One ask for a computer place: false while this computer is full or the server says wait.
