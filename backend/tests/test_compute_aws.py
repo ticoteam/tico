@@ -446,7 +446,8 @@ def test_production_spot_client_tries_another_pool_on_a_server_shortage(monkeypa
         launches.assert_no_pending_responses()
 
 
-def test_a_machine_we_ended_after_its_reclaim_still_marks_its_zone(cloud):
+@pytest.mark.parametrize("status", ["marked-for-termination", "instance-terminated-no-capacity"])
+def test_a_machine_we_ended_after_its_reclaim_still_marks_its_zone(cloud, status, caplog):
     """Dec 30, 2026: r8g.large was taken back in one zone five times, and jobs kept starting there. The job failed on
     the two-minute notice, so we ended the machine first and EC2 said "user initiated"."""
     provider, calls, _ = cloud
@@ -460,19 +461,21 @@ def test_a_machine_we_ended_after_its_reclaim_still_marks_its_zone(cloud):
         StateReason={"Code": "Client.UserInitiatedShutdown"},
     )
     reclaims = {"Filters": [{"Name": "status-code", "Values": aws.RECLAIMED}]}
+    assert status in aws.RECLAIMED
     lost = {
         "InstanceId": "i-old",
         "LaunchSpecification": {"InstanceType": "m6a.large", "NetworkInterfaces": [{"SubnetId": "b"}]},
-        "Status": {"Code": "instance-terminated-no-capacity", "UpdateTime": LAUNCHED},
+        "Status": {"Code": status, "UpdateTime": LAUNCHED},
     }
     calls.add_response("describe_instances", shown(ended))
     calls.add_response("describe_spot_instance_requests", {"SpotInstanceRequests": [lost]}, reclaims)
     provider.machines()
     # job-1 starts in "b" by itself (see the spreading test).
     assert next(iter(provider._choices("job-1", aws.SPOT, ["m6a.large"]))) == ("m6a.large", "c")
-    # Another list within the minute does not ask again.
+    # Another list within the minute does not ask again: an unexpected question would be logged.
     calls.add_response("describe_instances", shown(ended))
     provider.machines()
+    assert not caplog.records
     # Seeing the same old event again does not make the hour longer.
     provider.now = lambda: LAUNCHED.timestamp() + 3601
     calls.add_response("describe_instances", shown())
@@ -481,8 +484,15 @@ def test_a_machine_we_ended_after_its_reclaim_still_marks_its_zone(cloud):
     assert next(iter(provider._choices("job-1", aws.SPOT, ["m6a.large"]))) == ("m6a.large", "b")
 
 
-def test_machines_are_still_listed_without_the_permission_to_see_reclaims(cloud):
+def test_machines_are_still_listed_without_the_permission_to_see_reclaims(cloud, caplog):
     provider, calls, _ = cloud
+    provider.now = lambda: LAUNCHED.timestamp()
     calls.add_response("describe_instances", shown(instance()))
-    calls.add_client_error("describe_spot_instance_requests", "UnauthorizedOperation", http_status_code=403)
+    calls.add_client_error("describe_spot_instance_requests", "UnauthorizedOperation", "secret", http_status_code=403)
     assert [one.machine_id for one in provider.machines()] == ["i-1"]
+    assert "UnauthorizedOperation" in caplog.text and "secret" not in caplog.text
+    # It asks again only after a longer wait.
+    provider.now = lambda: LAUNCHED.timestamp() + 299
+    calls.add_response("describe_instances", shown(instance()))
+    provider.machines()
+    assert len(caplog.records) == 1

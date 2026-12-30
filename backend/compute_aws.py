@@ -10,6 +10,7 @@ Boot data can hold a one-use secret, so it is never logged, and neither are AWS'
 """
 
 import hashlib
+import logging
 import math
 import re
 import time
@@ -22,6 +23,8 @@ from typing import Any, Literal, cast
 
 from .compute_provider import Instance, Quote, Refused, Resources, Started, Unknown
 
+log = logging.getLogger(__name__)
+
 Market = Literal["spot", "on-demand"]
 SPOT, ON_DEMAND = "spot", "on-demand"
 MANAGED_BY = "tico-compute"
@@ -32,12 +35,13 @@ STOP_MIN = 10  # from the deadline to the end of the bill
 IMAGE_GB = 30
 # Millionths of a dollar for an hour, in us-east-1: a public IPv4 address, and one GB of gp3 disk ($0.08 a month).
 ADDRESS_HOUR, DISK_GB_HOUR = 5_000, 110
-# How a Spot request ends when AWS takes the machine back.
-RECLAIMED = [
+# A Spot request when AWS takes the machine back: the two-minute notice, then how it ended. The notice counts by itself,
+# because the end can also read "by-user" when we end the machine first.
+RECLAIMED = ["marked-for-termination"] + [
     "instance-terminated-" + why for why in ("no-capacity", "capacity-oversubscribed", "by-price", "by-service")
 ]
 AVOID_FOR_S = 3600  # how long a type in one subnet is a last resort after AWS took one back
-LOOK_FOR_RECLAIMS_S = 60
+LOOK_FOR_RECLAIMS_S, LOOK_AGAIN_S = 60, 300  # the second after AWS did not answer, so it cannot keep slowing the list
 MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
 # An operation asks AWS nothing new after ASK_FOR_S, and one call takes 23 seconds at most (`connect`), so none lasts
@@ -145,7 +149,7 @@ class Aws:
     _spot_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
     _spot_pending: dict[str, float] = field(default_factory=dict, init=False, repr=False, compare=False)
     _spot_retry_at: dict[tuple[str, str], float] = field(default_factory=dict, init=False, repr=False, compare=False)
-    _reclaims_at: float = field(default=-math.inf, init=False, repr=False, compare=False)
+    _look_at: float = field(default=-math.inf, init=False, repr=False, compare=False)
     _deadline: local = field(default_factory=local, init=False, repr=False, compare=False)
     _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
@@ -319,17 +323,19 @@ class Aws:
         made us end it, which is before AWS does. Without the permission, starts only spread less well."""
         from botocore.exceptions import BotoCoreError, ClientError
 
-        if self.now() < self._reclaims_at + LOOK_FOR_RECLAIMS_S:
+        if self.now() < self._look_at:
             return
-        self._reclaims_at = self.now()
+        self._look_at = self.now() + LOOK_FOR_RECLAIMS_S
         try:
             for page in self._pages(
                 "describe_spot_instance_requests", Filters=[{"Name": "status-code", "Values": RECLAIMED}]
             ):
                 for lost in page.get("SpotInstanceRequests", []):
                     self._learn_reclaim(lost)
-        except (BotoCoreError, ClientError):
-            pass
+        except (BotoCoreError, ClientError) as error:
+            self._look_at = self.now() + LOOK_AGAIN_S
+            why = _code(error) if isinstance(error, ClientError) else type(error).__name__
+            log.warning("AWS did not say which Spot machines it took back: %s", why)
 
     def _learn_reclaim(self, lost: dict[str, Any]) -> None:
         asked = lost.get("LaunchSpecification", {})
