@@ -46,6 +46,8 @@ class Loads:
         self.continuations = {}  # {job id: its exact continuation, None when none}
         self.worktree_links = {}  # {task id: {owner: computers that still own its linked trees}}
         self.queued_bots = set()  # bots whose whole queue Health has primed in this snapshot
+        self.readiness = {}  # {computer: its row's (readiness document, whether it has one login per AI tool)}
+        self.logins = {}  # {(computer, profile, runtime): the login its holds are keyed by (login_holds.canonical)}
         self.setup_drafts = None  # {task id: status} of every setup draft (backend/setup_drafts.py), read on first ask
         self.plan_owed = None  # setup_drafts.plan_owed, read on first ask
 
@@ -58,6 +60,25 @@ class Loads:
 
             row = one(c, "SELECT * FROM runners_with_state WHERE id=?", (runner_id,))
         return None if live and row is not None and row["revoked_at"] is not None else row
+
+    def _ready(self, c, runner_id):
+        """A computer's readiness is the same for each of its bots, and grows with them: it is parsed once a pass."""
+        if runner_id not in self.readiness:
+            from .store import readiness_document
+            from .subscriptions import computer_logins
+
+            row = self.runner_of(c, runner_id)
+            ready = readiness_document(row["readiness"]) if row else {}
+            self.readiness[runner_id] = (ready, bool(row and computer_logins(row, ready)))
+        return self.readiness[runner_id]
+
+    def ready_of(self, c, runner_id):
+        """The computer's stored readiness document, which the caller must not change."""
+        return self._ready(c, runner_id)[0]
+
+    def one_login(self, c, runner_id):
+        """Whether the computer has one login per AI tool (subscriptions.computer_logins)."""
+        return self._ready(c, runner_id)[1]
 
     def setup_draft(self, c, task_id):
         """A task's setup draft status, or None: every setup draft is read in one statement, the first time one is asked."""

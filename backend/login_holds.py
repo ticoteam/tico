@@ -202,7 +202,10 @@ def canonical(c, runner_id, profile, runtime, subscription=True, loads=None):
     from .read_cache import cache
 
     if loads is not None:
-        return _canonical(c, runner_id, profile, runtime, loads)
+        login = (runner_id, profile, runtime)
+        if login not in loads.logins:
+            loads.logins[login] = _canonical(c, runner_id, profile, runtime, loads)
+        return loads.logins[login]
     values = cache(c)
     if values is None:
         return _canonical(c, runner_id, profile, runtime)
@@ -213,18 +216,16 @@ def canonical(c, runner_id, profile, runtime, subscription=True, loads=None):
 
 
 def _canonical(c, runner_id, profile, runtime, loads=None):
-    from .store import readiness_document
-    from .read_cache import one
+    if loads is not None:
+        ready, current = loads.ready_of(c, runner_id), loads.one_login(c, runner_id)
+    else:
+        from .read_cache import one
+        from .store import readiness_document
+        from .subscriptions import computer_logins
 
-    row = (
-        loads.runner_of(c, runner_id)
-        if loads is not None
-        else one(c, "SELECT readiness,capabilities FROM runners_with_state WHERE id=?", (runner_id,))
-    )
-    ready = readiness_document(row["readiness"]) if row else {}
-    from .subscriptions import computer_logins
-
-    current = row and computer_logins(row, ready)
+        row = one(c, "SELECT readiness,capabilities FROM runners_with_state WHERE id=?", (runner_id,))
+        ready = readiness_document(row["readiness"]) if row else {}
+        current = row and computer_logins(row, ready)
     if not profile and current:
         # Keep the physical home as the identity: existing holds on a retained default profile still apply.
         profile = ready['computer_profile']

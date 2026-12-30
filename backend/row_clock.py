@@ -540,6 +540,11 @@ def _freeze(value):
     return value
 
 
+def read_only(value):
+    """`value`'s dicts and lists as ones that refuse a change, for a value several requests share."""
+    return _freeze(value)
+
+
 def load_roster(c):
     from . import hubdb, people
 

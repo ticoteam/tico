@@ -35,10 +35,9 @@ def login_upgrade(runner, ready=None, bot=None, runtime=None):
     if computer_logins(runner, ready):
         return ''
     rows = ready.get('bots') or {}
-    if any(
-        row.get('profile') and (bot is None or name == bot) and (runtime is None or row.get('runtime') == runtime)
-        for name, row in rows.items()
-    ):
+    # The claim asks for each of a computer's bots: only that bot's row is looked at.
+    asked = rows.values() if bot is None else [rows[bot]] if bot in rows else []
+    if any(row.get('profile') and (runtime is None or row.get('runtime') == runtime) for row in asked):
         return f"Update {runner['label']} to use one login per AI tool before running bots or changing that login"
     return ''
 
