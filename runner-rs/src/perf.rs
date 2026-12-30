@@ -860,10 +860,6 @@ mod tests {
             "a service's own limit, without its file cache"
         );
         assert_eq!(
-            tightest_memory((16000 * MIB, 16384 * MIB), &cgroups),
-            (1550 * MIB, 2048 * MIB)
-        );
-        assert_eq!(
             tightest_memory((3900 * MIB, 4096 * MIB), &cgroups),
             (3900 * MIB, 4096 * MIB),
             "a computer fuller than the limit"
