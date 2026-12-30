@@ -22,8 +22,9 @@ machines tagged `tico-owner` with its own name. Give each service its own, such 
 machines run, or it loses sight of them. The spending limits are each service's own.
 
 AWS access comes from the computer's own role. It needs `pricing:GetProducts` and, for EC2, `RunInstances`, `CreateTags`,
-`TerminateInstances`, `DescribeInstances`, `DescribeImages` and `DescribeSpotPriceHistory`. Limit starting and ending to
-machines tagged `ManagedBy=tico-compute`.
+`TerminateInstances`, `DescribeInstances`, `DescribeImages`, `DescribeSpotPriceHistory` and
+`DescribeSpotInstanceRequests`. Limit starting and ending to machines tagged `ManagedBy=tico-compute`. Without the last
+one the pool still works, but it can start a job where AWS just took a machine back.
 
 ## Install and update
 
