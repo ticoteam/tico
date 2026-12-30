@@ -41,23 +41,7 @@ def mark_revoked(c, runner_id, at=None, *, execution=None):
             (runner_id,),
         )
         replace_retired(c, runner_id)
-        fresh_starts(c, runner_id)
     return True
-
-
-def fresh_starts(c, runner_id):
-    """A bot that left this removed computer while a queued turn waited for the session saved here (a move off a full
-    computer, pool_scheduler.reunite) gets that turn where it is now. One still placed here gets it when it moves."""
-    from .execution_machines import keep_sessions
-
-    for row in c.execute(
-        """SELECT DISTINCT a.bot,a.runner_id FROM jobs j JOIN assignments a ON a.bot=j.bot_id
-        WHERE j.state='queued' AND j.attempt_id IS NOT NULL AND a.runner_id<>?
-        AND EXISTS (SELECT 1 FROM attempts t WHERE t.job_id=j.id AND t.runner_id=?)""",
-        (runner_id, runner_id),
-    ).fetchall():
-        home = c.execute("SELECT * FROM runners_with_state WHERE id=?", (row["runner_id"],)).fetchone()
-        keep_sessions(c, row["bot"], home, leave=True)
 
 
 def revoke(c, actor, runner_id, *, reason=None, at=None, execution=None):

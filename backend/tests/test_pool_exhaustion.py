@@ -445,16 +445,15 @@ def test_auto_keeps_a_sleeping_machine_a_saved_session_waits_on_unless_it_is_nea
     assert spare() is True
 
 
-def test_a_turn_left_behind_starts_fresh_once_its_computer_is_removed(cloud):
+def test_a_turn_left_behind_is_offered_where_its_agent_is_once_its_computer_is_removed(cloud):
     api = cloud.api
     _, home, roomy = full_and_roomy(cloud, "ops", free=70)
     turn = left_behind(cloud, home)
     with cloud.store.transaction() as c:
         computers.mark_revoked(c, home["runner_id"])
     report(api, roomy, 70, "ops")
-    ready(api, roomy, ["ops"], ["attempt_credentials_v1", "fresh_session_v1"])
-    again = claim(api, roomy, "ops")
-    assert again["job_id"] == turn["job_id"] and again["fresh_session"] and not again.get("continue_thread")
+    ready(api, roomy, ["ops"])
+    assert claim(api, roomy, "ops")["job_id"] == turn["job_id"]
 
 
 def test_sessions_saved_on_two_computers_both_go_on(cloud):

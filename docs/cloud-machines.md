@@ -194,7 +194,7 @@ this.
   - **Saved sessions.** A queued turn that must go on in a session saved on the computer its bot left stays queued. The
     bot goes back for it, when idle, once that computer can take it, awake or asleep, with at least 8% and 8 GB free.
     Auto keeps a machine such a turn waits for, unless its disk is under that. If the computer is removed, the turn
-    starts fresh, or waits for a person when its run had already done some work.
+    is offered where its bot is now, and is held for a person when the saved session cannot be resumed there.
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
