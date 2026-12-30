@@ -17,7 +17,7 @@ def bots_for(c, scope):
     if scope == usage_limits.COMPANY:
         return sorted(usage_limits.members(c, scope, default))
     group = scope.split(":", 1)[1] if scope.startswith("group:") and scope.count(":") == 1 else ""
-    if not group or group not in usage_limits.groups(c, default)[0]:
+    if not group or group not in usage_limits.groups(c, default, shared=True)[0]:
         raise Problem("not_found", "Group not found", 404)
     return sorted(usage_limits.members(c, scope, default))
 

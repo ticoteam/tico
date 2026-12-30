@@ -226,7 +226,7 @@ def _validate_scope(c: Any, auth: Any, who: Any, scope_raw: str | None) -> tuple
         return scope_kind, scope_id
     led_group_ids: set[str] = set() if is_admin else set(groups.led_groups(c, who.actor))
     default_spend = usage_limits.company(c)
-    named_groups, _ = usage_limits.groups(c, default_spend)
+    named_groups, _ = usage_limits.groups(c, default_spend, shared=True)
     if scope_id not in named_groups:
         raise Problem("not_found", "Team not found", 404)
     members = set(usage_limits.members(c, "group:" + scope_id))
@@ -716,7 +716,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
     )
 
     default_spend = usage_limits.company(c)
-    named_groups, _ = usage_limits.groups(c, default_spend)
+    named_groups, _ = usage_limits.groups(c, default_spend, shared=True)
 
     # Teams visible to this viewer (admin sees all groups; others see groups they lead or with visible members)
     team_choices: list[LimitTeamChoice] = []
