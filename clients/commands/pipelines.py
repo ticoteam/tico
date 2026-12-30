@@ -454,6 +454,7 @@ def _whole_email(api, sid):
     "Example: tico task review 3508775e",
     {name: ANSWER_FIELDS[name] for name in ("id", "requirement")},
     required=("id",),
+    pack="people",
 )
 def task_review(api, args):
     task, entry = _my_ask(api, args, "ok")
@@ -509,6 +510,7 @@ def task_review(api, args):
     },
     required=("id",),
     writes=True,
+    pack="people",
 )
 def task_approve(api, args):
     return _answer(api, args, "ok", args.get("note"))
