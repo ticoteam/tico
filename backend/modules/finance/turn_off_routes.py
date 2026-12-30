@@ -6,7 +6,7 @@ off has none of these routes.
 - POST /api/v2/finance/turn-off/freeze-cards freezes every active card no owner kept active, one card_freeze action
   each as the caller (finance/turn_off.py `freeze_cards`), so each freeze is gated, logged and sent to the bank as any is.
 - POST /api/v2/finance/turn-off/acknowledge keeps one card active ("Keep active, managed in the bank": no Tico limits
-  apply once Finance is off) or keeps the current Gateway key stopped ("Keep the key stopped"), for this turn-off.
+  apply once Finance is off) or keeps the current Agent Tools key stopped ("Keep the key stopped"), for this turn-off.
 
 The blockers themselves are read with the module: GET /api/v2/modules and GET /api/v2/modules/finance/preflight."""
 
@@ -35,7 +35,7 @@ class FreezeCards(Contract):
 
 
 class Acknowledge(Contract):
-    """Keep one card active (`card`, with its id) or the current Gateway key stopped (`gateway_key`) for this
+    """Keep one card active (`card`, with its id) or the current Agent Tools key stopped (`gateway_key`) for this
     turn-off; `keep: false` takes it back."""
 
     what: Literal["card", "gateway_key"]
@@ -99,7 +99,7 @@ def freeze_cards(request: Request, body: FreezeCards, deps: Injected) -> dict[st
         "Finance",
         "acknowledgeForTurnOff",
         "While Finance turns off: keep one card active (managed in the bank, no Tico limits apply) or keep the current "
-        "Gateway key stopped, for this turn-off; keep false takes it back. Owners and admins.",
+        "Agent Tools key stopped, for this turn-off; keep false takes it back. Owners and admins.",
         module_state.Readiness,
         responses={
             "403": error("forbidden: only an owner or an admin turns Finance off."),

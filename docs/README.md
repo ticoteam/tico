@@ -29,7 +29,7 @@ To pin a release, download `https://github.com/ticoteam/tico/releases/download/v
 - [Choose and set up bots](creating-bots.md), with [Bot templates](starter-bots.md).
 - [Skills directory](skills.md): propose a skill, approve it once it is screened, and install it for bots and people.
 - [Connect tools](connect-tools.md) (including [a specialist outside Tico](connect-tools.md#work-with-a-specialist-outside-tico) and [hiring an external AI specialist](connect-tools.md#hire-an-external-ai-specialist)), [Credentials](credential-vault.md), [Auth types](auth-types.md) and [Permissions](permissions.md).
-  [Tico AI Gateway](ai-gateway.md) runs bots on Tico picks (a level from X-Low to X-High, Fast or not) with one key from Tico.
+  [Tico Agent Tools](ai-gateway.md) are pay-as-you-go tools for agents (search, email, mail, social, phone numbers) with one key from Tico.
   Members can have 25 active bots by default; the owner can change the limit.
 - Tico Cloud: [Your Tico account page](account.md), with credit, usage, sleep when idle and
   [help with credit](account.md#help-with-credit). Model usage and its estimated cost are on [Usage](usage.md).
@@ -80,6 +80,6 @@ To pin a release, download `https://github.com/ticoteam/tico/releases/download/v
   [Formal verification](dev/formal-verification.md).
 - Architecture notes: Pipelines (Tico 0.6.0): [the build spec](dev/pipelines-v3.md) and
   [its validation](history/pipelines-v3-validation.md). [Physical mail](dev/physical-mail.md) is unreleased: Tico
-  Gateway's mailboxes are not on sale yet.
+  Agent Tools' mailboxes are not on sale yet.
 - How Tico Cloud runs: [Tico HQ](tico-hq.md), [Many companies on one host](cell.md) and its
   [stats and debug tools](cell-stats.md), and [operating what Tico hosts](dev/hosted-operations.md).

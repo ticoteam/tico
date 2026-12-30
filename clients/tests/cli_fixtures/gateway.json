@@ -826,7 +826,7 @@
    ]
   ],
   "http": [],
-  "stdout": "{\n  \"error\": \"ValueError: Use the job id a Gateway lookup answered (gd_ and 24 hex digits)\"\n}\n",
+  "stdout": "{\n  \"error\": \"ValueError: Use the job id an Agent Tools lookup answered (gd_ and 24 hex digits)\"\n}\n",
   "stderr": "",
   "exit": 1
  },

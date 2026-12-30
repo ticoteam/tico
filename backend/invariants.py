@@ -225,8 +225,8 @@ CHECKS = (
     Check(
         "relay_silent",
         "Webhook relay not pulled",
-        f"Webhook relay addresses exist, and no delivery was pulled from Tico Gateway for {RELAY_SILENT_MINUTES} minutes.",
-        "This server's Gateway key and network (Settings > Providers › Tico Gateway); deliveries wait at Tico Gateway until it works.",
+        f"Webhook relay addresses exist, and no delivery was pulled from Tico Agent Tools for {RELAY_SILENT_MINUTES} minutes.",
+        "This server's Agent Tools key and network (Settings > Providers › Tico Agent Tools); deliveries wait at Tico Agent Tools until it works.",
         "owner",
         relay_silent,
     ),

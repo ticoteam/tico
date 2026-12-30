@@ -194,7 +194,7 @@ def test_the_judge_config_reports_the_gateways_40_questions_and_a_41_question_as
 def test_with_a_gateway_key_a_decision_goes_to_the_gateway_as_tico_decide_and_the_audit_names_it(api, monkeypatch, net):
     wire(api, monkeypatch, own_key="ts-synthetic")
     shown = get(api, "decisions")
-    assert shown["configured"] and shown["provider"] == "Tico AI Gateway" and shown["model"] == "tico-decide-low"
+    assert shown["configured"] and shown["provider"] == "Tico Agent Tools" and shown["model"] == "tico-decide-low"
     r = ask(api)
     assert r.status_code == 200, r.text
     assert r.json()["model"] == "tico-decide-low" and r.json()["answers"]["bucket"]["choice"] == "reply"
@@ -207,7 +207,7 @@ def test_with_a_gateway_key_a_decision_goes_to_the_gateway_as_tico_decide_and_th
         "label": "mail-triage@1",
     }
     (detail,) = audits(api)
-    assert detail["provider"] == "Tico AI Gateway" and detail["model"] == "tico-decide-low"
+    assert detail["provider"] == "Tico Agent Tools" and detail["model"] == "tico-decide-low"
     assert "fallback" not in detail and SECRET not in json.dumps(detail)
     # The Gateway's own price is what the team's monthly cap counts.
     assert spends(api)[-1]["cost_usd"] == 0.000012 and detail["cost_usd"] == 0.000012
@@ -755,7 +755,7 @@ def test_the_server_reads_the_gateway_key_and_url_and_no_typesafe_key_by_default
     settings = Settings.from_env()
     assert settings.gateway_key == "gw-synthetic" and settings.gateway_url == GATEWAY_URL
     engine = B.primary_engine(settings)
-    assert engine.provider == "Tico AI Gateway" and engine.model == "tico-decide-low" and not hasattr(engine, "steps")
+    assert engine.provider == "Tico Agent Tools" and engine.model == "tico-decide-low" and not hasattr(engine, "steps")
     assert "gw-synthetic" not in repr(settings), "the key is kept out of the settings' repr"
     monkeypatch.setenv("TICO_GATEWAY_URL", "https://gateway.example/decide")
     assert Settings.from_env().gateway_url == "https://gateway.example/decide"
@@ -796,12 +796,12 @@ def test_slack_routing_asks_the_gateway_first_and_audits_it(hub, monkeypatch, ne
     )
     gw = G.Gateway(hub, FakeSlack(), clock=Clock())
     gw.verify_app()
-    assert [step.provider for step in gw.judge.steps] == ["Tico AI Gateway", "TypeSafe"]
+    assert [step.provider for step in gw.judge.steps] == ["Tico Agent Tools", "TypeSafe"]
     assert gw.receive(envelope("hello there", channel=DM, kind="message")) == "queued"
     gw.tick()
     assert net.requests and {r[0] for r in net.requests} == {GATEWAY_URL}
     detail = json.loads(rows(hub, "SELECT detail FROM events WHERE action='judge.call'")[-1]["detail"])
-    assert detail["provider"] == "Tico AI Gateway" and detail["model"] == "tico-decide-low"
+    assert detail["provider"] == "Tico Agent Tools" and detail["model"] == "tico-decide-low"
 
     net.fail[GATEWAY_URL] = 503
     assert gw.receive(envelope("and again", channel=DM, kind="message")) == "queued"

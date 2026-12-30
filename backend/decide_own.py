@@ -194,6 +194,6 @@ def off_label(settings: Any) -> str:
     if choice and choice.why:
         return f"Off ({choice.why})"
     return (
-        "Off (add a company API key or an OpenRouter key in Settings > Providers, connect Tico Gateway or set "
+        "Off (add a company API key or an OpenRouter key in Settings > Providers, connect Tico Agent Tools or set "
         "TICO_DECIDE_PROVIDER)"
     )

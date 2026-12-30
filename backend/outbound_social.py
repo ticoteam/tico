@@ -211,13 +211,13 @@ def dispatch(store: Any, row: Any) -> "dict[str, Any] | SafeRejection":
         with store.read() as c:
             key, base, _ = connection.target(c, vault(), store.settings)
     except Exception:  # noqa: BLE001 - a connection lookup failure happens before the post is sent
-        return SafeRejection(RETRY_S, "The Tico Gateway connection could not be read")
+        return SafeRejection(RETRY_S, "The Agent Tools connection could not be read")
     if not key:
-        return SafeRejection(RETRY_S, "Connect the Tico Gateway to send social posts and replies")
+        return SafeRejection(RETRY_S, "Connect Tico Agent Tools to send social posts and replies")
     try:
         base = gateway.safe_base(base)
     except ValueError:
-        raise Refused("The Tico Gateway URL is invalid") from None
+        raise Refused("The Agent Tools URL is invalid") from None
     operation = row["operation"]
     payload = json.loads(row["payload"])
     is_reply = operation in REPLY_PATHS
@@ -228,20 +228,20 @@ def dispatch(store: Any, row: Any) -> "dict[str, Any] | SafeRejection":
     except _gateway.GatewayError as exc:
         wait = RETRY_S if exc.retry_after is None else min(exc.retry_after, 30 * 24 * 3600)
         if exc.status == 429:
-            return SafeRejection(wait, f"Tico Gateway rate-limited the {what}")
+            return SafeRejection(wait, f"Tico Agent Tools rate-limited the {what}")
         if exc.status == 503:
-            return SafeRejection(wait, f"Tico Gateway could not accept the {what} ({exc.code})")
+            return SafeRejection(wait, f"Tico Agent Tools could not accept the {what} ({exc.code})")
         if (400 <= exc.status < 500 and exc.status not in (408, 409)) or (
             exc.status == 409 and exc.code == "idempotency_conflict"
         ):
-            raise Refused(f"Tico Gateway refused the {what} ({exc.status}, {exc.code})") from None
-        raise RuntimeError(f"Tico Gateway could not confirm the {what} ({exc.status})") from None
+            raise Refused(f"Tico Agent Tools refused the {what} ({exc.status}, {exc.code})") from None
+        raise RuntimeError(f"Tico Agent Tools could not confirm the {what} ({exc.status})") from None
     if is_reply:
         if not isinstance(answer, dict) or not answer:
-            raise RuntimeError("Tico Gateway did not return a social reply receipt")
+            raise RuntimeError("Tico Agent Tools did not return a social reply receipt")
         result = cast("dict[str, Any]", answer)
         if result.get("success") is False or result.get("status") == "failed":
-            raise Refused("Tico Gateway could not send the social reply")
+            raise Refused("Tico Agent Tools could not send the social reply")
         return {"status": "sent"}
     post = cast("dict[str, Any]", answer).get("post") if isinstance(answer, dict) else None
     post = cast("dict[str, Any]", post) if isinstance(post, dict) else {}
@@ -252,7 +252,7 @@ def dispatch(store: Any, row: Any) -> "dict[str, Any] | SafeRejection":
         details = ": ".join(detail for detail in (category, message) if _text(detail))
         raise Refused(f"Social post failed: {details}" if details else "Social post failed")
     if not _text(post_id) or not _text(status):
-        raise RuntimeError("Tico Gateway did not return a social post receipt")
+        raise RuntimeError("Tico Agent Tools did not return a social post receipt")
     return {
         "post_id": post_id,
         "status": status,

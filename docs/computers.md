@@ -11,8 +11,8 @@ The old registration must have no assigned bots, cloud machine, shared browser a
 keys, subscriptions or profiles. Computers with an unknown device identity stay listed. The runner
 reports an app-salted hash of the OS device identity; the raw identity stays on the computer.
 
-**Settings → Providers** lists Claude and ChatGPT plans and API keys by owner. **Tico Gateway** holds the
-[Gateway](ai-gateway.md) key and a link to its limits. **Settings → Agents → Defaults** holds the model for new agents
+**Settings → Providers** lists Claude and ChatGPT plans and API keys by owner. **Agent Tools** holds the
+[Agent Tools](ai-gateway.md) key and a link to its limits. **Settings → Agents → Defaults** holds the model for new agents
 and the meetings model. Open **Usage → Limits** for the [company turn levels](#change-the-company-turn-levels).
 
 Everyone can see the pools and usage badges. **Picked by** counts the agents the viewer can read that select
@@ -55,7 +55,7 @@ success. Otherwise its owner reconnects the plan.
 column in **Settings → Agents** shows the choice for the agent's current tool. **Last turn** shows the recorded payer
 or the current payer wait with its reason, known reset time and who can fix it. New agents
 start on their human owner's pool for each tool where the owner has a connected plan. When nothing else can run a
-tool (the Gateway is off and no computer is signed in to it), the first plan or API key you save for it also becomes
+tool (Tico models are off and no computer is signed in to it), the first plan or API key you save for it also becomes
 **Paid by** for the agents nobody picked a payer for: a person's plan or key for the agents they own, a company key for
 the agents owners and admins own. Their later agents without a pool start on that key too. An admin picks a payer for
 a member's agent. When such a key is removed and still nothing else can run the tool, those agents move to the same
@@ -73,7 +73,7 @@ turn tries other available plans for the same tool in its owner's pool, then sha
 A pool with a plan that needs reconnecting can also use those shared plans when it has no eligible plan of its own.
 The saved choice stays in place, so a direct pick uses the original plan again when it reconnects.
 When no eligible provider can pay, the turn waits and Health shows the reason and next known reset.
-With **Paid by** unset, the computer's sign-in and Gateway still work where configured. Fallbacks can only
+With **Paid by** unset, the computer's sign-in and Tico models still work where configured. Fallbacks can only
 hop to tools with **Paid by** unset. A saved fallback session waits if its tool gains a **Paid by** choice.
 A computer that needs a runner update can use an explicitly configured
 fallback on an unset tool. It skips automatic fallbacks for agents with a **Paid by** choice.
@@ -86,9 +86,8 @@ When someone leaves, Tico removes their providers, cancels their pending
 Connect attempts and shows an admin the agents whose selections became unset.
 
 Tico model turns on the current Docker runner each use a separate temporary OS user. Other bots on the computer
-cannot read the turn's live environment, open file descriptors or private temporary files, or use its Gateway
-connection. Workspace files stay shared through the bot group. This does not separate subscription sign-ins or
-turns on other providers. See [the Gateway boundary](ai-gateway.md#pick-a-tico-model-for-a-bot) and
+cannot read the turn's live environment, open file descriptors or private temporary files, or use its connection to Tico. Workspace files stay shared through the bot group. This does not separate subscription sign-ins or
+turns on other providers. See [the Tico model boundary](ai-gateway.md#pick-a-tico-model-for-a-bot) and
 [Docker runner setup](install.md#linux-or-cloud-server-docker).
 
 ## Turn counts
@@ -249,7 +248,7 @@ Changing the levels does not add computer capacity or clear a login, quota or ov
 
 ## Connections
 
-An agent with **Paid by** unset uses the computer's login for the tool, or the Gateway where configured.
+An agent with **Paid by** unset uses the computer's login for the tool, or Tico models where configured.
 Each computer has one local login per AI tool. Open an agent's **Computer** tab to sign in or use **Switch account**.
 A local login can use a Claude or ChatGPT account or a key configured on the computer. Plans and keys saved in
 **Settings → Providers** are kept sealed in Tico's credential vault and are selected per agent under **Paid by**.
@@ -322,8 +321,7 @@ A model the catalog does not offer yet is replaced by the set's first offered mo
 person changed (Settings, the model picker, a manager bot or the Assistant) keeps it, and gets no task model from the
 plans; undoing that change gives it back to the plans. A task model a person set stays the same way. A task model keeps
 its task context length when the plans move it. Each move is a `bot.model_changed` or `bot.task_model_changed` event
-with `why: plans`. Decision models (pipeline judges, Decide) stay on
-the Gateway. On Tico Cloud, setup's **Done** waits for a plan or key.
+with `why: plans`. Decision models (pipeline judges, Decide) stay on Agent Tools. On Tico Cloud, setup's **Done** waits for a plan or key.
 
 ### Bots sharing one ChatGPT sign-in run side by side
 
@@ -507,7 +505,7 @@ tico compute stop <job>
   file, the user and `/var/lib/tico-jobs` while no job runs, and restart the runner.
 - An agent starts jobs as itself. Agent Ops and a person's Assistant cannot start one in that person's name.
 - An agent uses only its own Pool, and sees only its own jobs. Owners and admins can use any Pool with `--pool`.
-  Agents whose turns run as a separate system user or on the Tico Gateway cannot run jobs.
+  Agents whose turns run as a separate system user or on Tico models cannot run jobs.
 - Jobs and their files are deleted seven days after they end.
 
 ### Move an agent to more room
@@ -548,11 +546,11 @@ The panel shows the computer's **State**, **Kind**, **Platform** and runner **Ve
 also show **Size** and **Place** when reported. Select an agent under **Agents** to open its page.
 
 When the computer supports screen sharing, its operator and admins can set **Screen** to **Off**, **View** or **Control**.
-They can also **Restart** or **Remove** the computer. Owners and admins can **Rename** it and change **Fall back to Tico Gateway**.
+They can also **Restart** or **Remove** the computer. Owners and admins can **Rename** it and change **Fall back to Tico models** (shown to a company already on them).
 
 ### Who sees and changes what
 
-Every member sees the enrolled computers, the Gateway setting and the agents they may see on each computer. On an
+Every member sees the enrolled computers, the Tico models setting and the agents they may see on each computer. On an
 agent's **Computer** tab, the computer's operator and admins can manage its sign-ins. See [Permissions](permissions.md).
 
 ## Share internet with bots

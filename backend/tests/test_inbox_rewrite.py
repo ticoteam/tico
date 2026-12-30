@@ -72,6 +72,8 @@ def env(api, monkeypatch):
 
 
 def _connect_gateway(api, monkeypatch):
+    """Agent Tools connected, at a company already on Tico models: no other is offered them."""
+    monkeypatch.setattr("backend.gateway_page.in_use", lambda *a, **k: True)
     monkeypatch.setattr(api.app.state.store.settings, "gateway_key", SYNTHETIC_GATEWAY_KEY)
     monkeypatch.setattr(
         api.app.state.store.settings, "gateway_url", "https://gateway.acme.example/v1/gateway/decisions"
@@ -96,7 +98,7 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     # Connect Gateway: tico-low-1.0 appears first in dynamic rewrite_models with compatible pool `default`.
     _connect_gateway(api, monkeypatch)
     connected = get(api, "inbox/rules", token="ben-test")
-    assert connected["rewrite_pools"] == [{"id": "default", "name": "Tico AI Gateway"}]
+    assert connected["rewrite_pools"] == [{"id": "default", "name": "Tico models"}]
     assert connected["rewrite_models"][0]["id"] == "tico-low-1.0"
     assert "Haiku" in connected["rewrite_models"][0]["name"]
     assert connected["rewrite_models"][0]["pools"] == ["default"]

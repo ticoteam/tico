@@ -99,7 +99,7 @@ function Linked({ name, view }: { name: string; view: CompanyConnection }) {
         onOpenChange={(open) => !busy && setAsking(open)}
         alert
         title={`Disconnect from ${name}?`}
-        description="Tico keeps running on your own computers. A Tico Gateway key that came with the link stops working; one you pasted stays."
+        description="Tico keeps running on your own computers. An Agent Tools key that came with the link stops working; one you pasted stays."
         actions={
           <>
             <Button disabled={busy} onClick={() => setAsking(false)}>
@@ -149,7 +149,7 @@ function LinkForm() {
   return (
     <div className="set-add set-dir">
       <p className="set-cmd-note">
-        Optional: link a Tico Cloud company to use Cloud Burst, Tico Gateway or Tico Inbox. Not required to run Tico on your own computers. Get a server code at{' '}
+        Optional: link a Tico Cloud company to use Cloud Burst, Tico Agent Tools or Tico Inbox. Not required to run Tico on your own computers. Get a server code at{' '}
         <a className="verb" href="https://app.tico.dev" target="_blank" rel="noopener noreferrer">
           app.tico.dev
         </a>

@@ -36,7 +36,7 @@ const NOT_OK: Record<string, string> = {
   refused: 'Billing refused this server',
 };
 
-const PRODUCT: Record<string, string> = { gateway: 'Tico models', hosting: 'Hosting', support: 'Support', refund: 'Refunds' };
+const PRODUCT: Record<string, string> = { gateway: 'Agent Tools', Gateway: 'Agent Tools', hosting: 'Hosting', support: 'Support', refund: 'Refunds' };
 const SOURCE: Record<string, string> = { grant: 'Grant', adjustment: 'From Tico', arrangement: 'From Tico', payment: 'Payment', refund_back: 'Payment' };
 
 /* HQ bills by UTC month and day ('2026-11', '2026-11-01'): read in UTC so a day never shifts. */

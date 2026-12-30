@@ -89,7 +89,7 @@ def _last_turn(c, settings, auth, who, bot, chosen):
             (turn["id"],),
         ):
             if usage_facts.gateway_billed(segment["model"], segment["billing"]):
-                payer = "Tico Gateway"
+                payer = "Tico models"
             elif segment["subscription_id"]:
                 payer = segment["name"] or "Unknown"
             else:

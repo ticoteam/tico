@@ -651,10 +651,10 @@ export const dropComputer = defineAction({
 
 export const fallback = defineAction({
   id: 'settings.gatewayFallback',
-  title: 'Fall back to Tico Gateway',
+  title: 'Fall back to Tico models',
   kind: 'change',
   input: z.strictObject({ computer: id('a computer id'), on: z.boolean() }),
-  // Gateway runs are paid from the company's credit: a billing change.
+  // Runs on Tico models are paid from the company's credit: a billing change.
   tico: false,
   run: (_ctx, { computer, on }) => setGatewayFallback(computer, on),
   did: ({ on }) => (on ? 'Fallback on' : 'Fallback off'),
@@ -1143,14 +1143,14 @@ export const clearQueue = defineAction({
   target: () => ({ kind: 'limit', id: 'default' }),
 });
 
-// ---------------------------------------------------------------- Tico Gateway (owner)
+// ---------------------------------------------------------------- Agent Tools (owner)
 
 export const gatewaySave = defineAction({
   id: 'settings.saveGateway',
-  title: 'Change the Tico Gateway key or address',
+  title: 'Change the Agent Tools key or address',
   kind: 'change',
   input: z.strictObject({
-    url: z.string().check(z.maxLength(300), z.describe("the Gateway's address; empty for Tico's")),
+    url: z.string().check(z.maxLength(300), z.describe("the Agent Tools address; empty for Tico's")),
     key: z.optional(z.string().check(z.minLength(1), z.maxLength(500))),
   }),
   // Sets a secret and where it goes: the owner's own press. A move with a key saved asks first (Keep or Clear).
@@ -1162,10 +1162,10 @@ export const gatewaySave = defineAction({
 
 export const gatewayClear = defineAction({
   id: 'settings.clearGateway',
-  title: 'Clear the pasted Tico Gateway key',
+  title: 'Clear the pasted Agent Tools key',
   kind: 'change',
   input: z.strictObject({}),
-  // The key cannot be read back, and agents on Tico models stop without it.
+  // The key cannot be read back, and Agent Tools and agents on Tico models stop without it.
   tico: false,
   run: () => clearGateway(),
   did: () => 'Key cleared',

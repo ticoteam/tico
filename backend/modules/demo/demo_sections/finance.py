@@ -43,7 +43,7 @@ CONTENT = {
         ("6200", "Marketplace fees", "expense", "6000"),
         ("6300", "Paid advertising", "expense", "6000"),
     ],
-    "gateway_topup": {"date": ("prev", 2), "amount": 120000, "memo": "Gateway credit top-up"},
+    "gateway_topup": {"date": ("prev", 2), "amount": 120000, "memo": "Agent Tools credit top-up"},
     "store_weeks": [
         {"date": ("prev", 4), "amount": 421035, "memo": "Store sales, week of {date}"},
         {"date": ("prev", 11), "amount": 388010, "memo": "Store sales, week of {date}"},
@@ -82,7 +82,7 @@ CONTENT = {
     "usage": {
         "date": ("prev", 27),
         "source_id": "gateway-usage",
-        "memo": "Gateway usage, {month}",
+        "memo": "Agent Tools usage, {month}",
         "by_teammate": [
             ("bot:growth-manager", 21460),
             ("bot:success-manager", 9640),
@@ -526,7 +526,7 @@ def _books(c, cal):
         "topup",
         tu["date"],
         tu["memo"],
-        [("1100", tu["amount"], "Gateway credit"), ("1000", -tu["amount"], "Paid from bank")],
+        [("1100", tu["amount"], "Agent Tools credit"), ("1000", -tu["amount"], "Paid from bank")],
         codes,
     )
     for i, week in enumerate(CONTENT["store_weeks"]):
@@ -572,7 +572,7 @@ def _books(c, cal):
     _journal(c, cal, FINANCE_OWNER, "subscriptions", sub["date"], sub["memo"], rows, codes)
     use = CONTENT["usage"]
     lines = [_line(codes["5100"], amount, "AI services", {"teammate": who}) for who, amount in use["by_teammate"]]
-    lines.append(_line(codes["1100"], -sum(amount for _, amount in use["by_teammate"]), "Gateway credit used"))
+    lines.append(_line(codes["1100"], -sum(amount for _, amount in use["by_teammate"]), "Agent Tools credit used"))
     _fin(c).post_entry(
         c,
         {

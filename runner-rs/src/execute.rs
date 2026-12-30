@@ -617,12 +617,12 @@ impl Runner {
         // The Gateway's hold is a minute or two under the default day: that is the same limit, not a clamp to report.
         let clamped = limit < requested && minutes > DEFAULT_RUN_MINUTES;
         let name = if clamped {
-            "Gateway credential lifetime (24 hours)".into()
+            "Agent Tools credential lifetime (24 hours)".into()
         } else {
             format!("max_run_minutes ({minutes} minutes)")
         };
         if clamped {
-            self.diagnose(aid, "Tico Gateway limits this attempt to just under 24 hours from when it received its key, including any fallback, so the key remains valid after rotation.");
+            self.diagnose(aid, "Tico Agent Tools limits this attempt to just under 24 hours from when it received its key, including any fallback, so the key remains valid after rotation.");
         }
         if limit <= run_clock() {
             let _ = self.state.append(
@@ -630,7 +630,7 @@ impl Runner {
                 "diagnostic",
                 &json!({"end_reason": format!("Timeout: {name}")}),
             );
-            return Err(Fail::runtime("Tico Gateway run time limit reached; start a new attempt to continue with its current key"));
+            return Err(Fail::runtime("Tico models run time limit reached; start a new attempt to continue with its current key"));
         }
         Ok((limit, name))
     }

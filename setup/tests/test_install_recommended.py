@@ -106,7 +106,7 @@ def test_recommended_writes_the_choices_and_the_invite_and_never_shows_the_invit
     # The invite is in .env only: never in what the install prints, nor on any command line it ran.
     assert INVITE not in r.stdout + r.stderr and INVITE not in server["log"].read_text()
     # Dev 210 enrolls on the first start, so the install says it will connect, not that it has.
-    assert "Tico Gateway: it connects on the first start, from the invite this install was given." in r.stdout
+    assert "Tico Agent Tools: it connects on the first start, from the invite this install was given." in r.stdout
     assert f"/api/v2/local-signin?token={TOKEN}" in r.stdout
     assert "One step is left:" in r.stdout and "no computer to run bots" not in r.stdout
 
@@ -189,7 +189,7 @@ def test_recommended_without_an_invite_installs_and_promises_no_gateway(server):
     r = run(server, "--recommended", "--owner-email", "ana@example.com")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "TICO_GATEWAY_INVITE" not in (server["dir"] / ".env").read_text()
-    assert "Gateway" not in r.stdout
+    assert "Agent Tools" not in r.stdout
 
 
 def test_an_invite_that_is_not_one_stops_before_anything_is_installed_and_is_not_shown(server):
@@ -224,12 +224,12 @@ def test_local_has_support_on_and_takes_no_preset_and_no_invite(server):
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(server["dir"] / ".env")
     assert env["TICO_SUPPORT"] == "on" and "Tico Support is on" in r.stdout
+    assert env["TICO_MODELS_PRESET"] == "own-keys"
     assert "docker compose up -d [on unset]" in server["log"].read_text()
     assert not {
         "TICO_TELEMETRY",
         "TICO_UPDATE_CHECK",
         "TICO_INSTALL_PRESET",
-        "TICO_MODELS_PRESET",
         "TICO_GATEWAY_INVITE",
         "TICO_HOSTED",
     } & set(env)

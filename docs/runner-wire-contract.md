@@ -202,7 +202,7 @@ After a call closes, the runner can acknowledge discarded output and settle the 
 Older hubs negotiate the capability away through the heartbeat 422 fallback.
 
 With `relay_hints_v1`, the server tells the computer on its stream when its meeting importers change (`importers`, to the
-computer an importer left and the one it moved to) and when the Gateway connects or disconnects (`config`, to every
+computer an importer left and the one it moved to) and when Agent Tools connects or disconnects (`config`, to every
 computer, as for a change of the providers). While the server takes the capability and the stream is up and heard
 within 55 seconds, the runner reads `GET config` (harness relay) and `GET runners/importers` (side jobs) on those hints
 and every 5 minutes; otherwise every minute, as before. A server that refuses the capability sends no `importers` hint.

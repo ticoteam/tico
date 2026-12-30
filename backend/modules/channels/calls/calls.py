@@ -1767,7 +1767,7 @@ class Calls:
                 return None  # the call has ended: its speech was sent at the end, and nothing after it is kept
             key, base, _fingerprint = gateway_connection.target(c, self.app.state.vault, self.store.settings)
         if not key:
-            log.warning("A call's speech was not transcribed: no Gateway connection is set")
+            log.warning("A call's speech was not transcribed: no Agent Tools connection is set")
             return None
         try:
             return call_media.transcribe(base, key, call_media.wav_bytes(pcm))
@@ -2129,7 +2129,7 @@ class Calls:
         with self.store.read() as c:
             title = _call(c, call_id)["title"]
         body = (
-            f"Action items for {title} could not be made: the Gateway did not answer for a day. The connector "
+            f"Action items for {title} could not be made: Agent Tools did not answer for a day. The connector "
             f"can retry them with `tico call retry {call_id}` or POST /api/v2/calls/{call_id}/action-items/retry."
         )
         try:
@@ -3138,7 +3138,7 @@ def change_call(request: Request, call_id: str, body: ChangeCall, deps: Injected
     **api_v2(
         "Calls",
         "retryCallActionItems",
-        "Ask again for a call's action items the Gateway could not make; the sweep makes them",
+        "Ask again for a call's action items Agent Tools could not make; the sweep makes them",
         "Call",
     ),
 )

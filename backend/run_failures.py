@@ -57,7 +57,7 @@ CLASS_WORDS = {
     USAGE_LIMIT: "a provider usage limit",
     PROMPT_TOO_LONG: "the session grew too large to send",
     SIGN_IN: "the AI sign-in was refused",
-    GATEWAY: "the Tico AI Gateway refused the run",
+    GATEWAY: "Tico models refused the run",
     OTHER: "an error before any work",
 }
 

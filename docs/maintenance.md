@@ -17,7 +17,7 @@ In order:
 | --- | --- | --- |
 | Clean up | Prunes old rows: events, mail, retry keys, finished webhook and automation runs, and Maintenance's own runs older than 30 days. Deadline work stays in the server's hourly check. | Every run |
 | Check health | Plain-code health checks: urgent findings file at once, noisy ones on their second run. Setup problems become Agent Ops tasks; Tico bugs follow the support report path. | Every run |
-| Suggest | With Privacy consent, fetches suggestions from Tico Gateway with count-only stats, at most once every 24 hours, and keeps them for each bot's next Update ([Suggest](learnings.md#suggest)). | Once a day |
+| Suggest | With Privacy consent, fetches suggestions from Tico Agent Tools with count-only stats, at most once every 24 hours, and keeps them for each bot's next Update ([Suggest](learnings.md#suggest)). | Once a day |
 | Update | Queues every bot due on its own cadence from 05:00, work or not, deepest on the org chart first; while this step is on, the server queues bots as they come due and keeps sending requests after the run ends. | Once a day |
 | Improve | Proposes retiring rules nobody used in 30 days and expires briefs unanswered for 14 days, then files one Loop Agent task for each scope (the company, each shared pipeline) with shared activity since the last run, and at most once a week the task that turns the pool into briefs ([Improve](improve.md)). | Once a day |
 

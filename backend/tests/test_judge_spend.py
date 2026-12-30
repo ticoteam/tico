@@ -568,7 +568,7 @@ def test_an_old_rules_spend_row_still_counts_under_its_set_in_the_readout(api):
             {
                 "label": "rule-check@1",
                 "model": "tico-decide-medium-1.0",
-                "provider": "Tico AI Gateway",
+                "provider": "Tico Agent Tools",
                 "cost_usd": 0.00875,
                 "usage": {},
                 "answers": {},

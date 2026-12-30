@@ -96,7 +96,7 @@ def refusing_gateway():
 def decide(base):
     """Decide asking the Gateway with a gateway key (backend/judge.py's first provider)."""
     result = J.gateway(KEY, G.decisions_url(base))({"team": "Acme"}, QUESTIONS)
-    assert (result["provider"], result["model"]) == ("Tico AI Gateway", "tico-decide-low")
+    assert (result["provider"], result["model"]) == ("Tico Agent Tools", "tico-decide-low")
     return "POST", "/v1/gateway/decisions"
 
 

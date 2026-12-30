@@ -43,7 +43,7 @@ pub const NOT_ISOLATED: &str =
     "Tico models need a runner that runs bots as their own user (Tico's Docker runner). This \
 computer can't, so pick another model or move the bot (not_isolated)";
 /// A turn on a Tico model whose Gateway key the server did not hand this runner: it cannot start here either.
-pub const NO_KEY: &str = "This computer has no Tico AI Gateway key for this turn (not_isolated)";
+pub const NO_KEY: &str = "This computer has no Agent Tools key for this turn (not_isolated)";
 pub(crate) const MAX_HEAD: usize = 64 * 1024;
 const MAX_BODY: usize = 32 * 1024 * 1024;
 /// How long a relay waits on a quiet socket, reading or writing, and for a whole request head: a stalled caller is
@@ -476,7 +476,7 @@ async fn start_for_user(
 ) -> Result<Relay, String> {
     let deadline = Instant::now() + Duration::from_secs(MAX_RUN_SECONDS);
     let base =
-        safe_upstream(upstream).ok_or("the Gateway URL is neither https nor this computer")?;
+        safe_upstream(upstream).ok_or("the Agent Tools URL is neither https nor this computer")?;
     let local = base.starts_with("http://");
     let mut builder = crate::tls::http_builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -800,7 +800,7 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     drop(room);
     let mut response = match sent {
         Ok(r) => r,
-        Err(_) => return answer(&mut socket, 502, "The Tico AI Gateway did not answer").await,
+        Err(_) => return answer(&mut socket, 502, "Tico models did not answer").await,
     };
     let status = response.status();
     let wait = response
@@ -818,12 +818,7 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     s.retry_at.store(at, Ordering::SeqCst);
     if status.is_redirection() {
         // The key's request went only where it was meant to; a redirect is not followed, and not handed on either.
-        return answer(
-            &mut socket,
-            502,
-            "The Tico AI Gateway answered with a redirect",
-        )
-        .await;
+        return answer(&mut socket, 502, "Tico models answered with a redirect").await;
     }
     let mut head = format!(
         "HTTP/1.1 {} {}\r\n",

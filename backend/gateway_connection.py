@@ -64,28 +64,28 @@ INVITE_ENV = "TICO_GATEWAY_INVITE"
 INSTALL_CONTEXT = "gateway-connection:install"
 # Record field -> (its vault service row, the row's name, the context it was sealed under in the record before D11-11).
 SECRETS = {
-    "key": ("gateway-key", "Tico AI Gateway key", CONTEXT),
-    "install_secret": ("gateway-install-secret", "Tico AI Gateway install secret", INSTALL_CONTEXT),
+    "key": ("gateway-key", "Agent Tools key", CONTEXT),
+    "install_secret": ("gateway-install-secret", "Agent Tools install secret", INSTALL_CONTEXT),
 }
 AUTOMATIC = "automatic"
 COMPANY = "company"  # `via`: the key and identity came from the company link
 SYSTEM = "system:gateway"
 # What Health says once Tico has turned this install off: it then never asks again under the same invite.
-STOPPED = "Tico AI Gateway was turned off for this install by Tico. Contact support."
+STOPPED = "Tico Agent Tools was turned off for this install by Tico. Contact support."
 # Refusals that mean "this key is gone, but the install may still be welcome": enroll again with the install's secret.
 ENROLL_AGAIN = (G.REVOKED_KEY, G.UNKNOWN_KEY, "already_rotated", "not_enrolled")
 # Why an enroll did not work, for the owner on Health; anything else is a plain "try again later".
 AUTO_MESSAGES = {
-    "invalid_invite": "Tico AI Gateway could not connect automatically: the invite code in the install command is not "
-    "one Tico made. Ask Tico support for a new one, or paste a gateway key here.",
-    "invite_expired": "Tico AI Gateway could not connect automatically: the invite code has expired. Ask Tico support for a "
-    "new one, or paste a gateway key here.",
-    "invite_used_up": "Tico AI Gateway could not connect automatically: the invite code has been used by all the "
-    "installs it allows. Ask Tico support for a new one, or paste a gateway key here.",
-    "invite_revoked": "Tico AI Gateway could not connect automatically: Tico canceled the invite code. Ask Tico support "
-    "for a new one, or paste a gateway key here.",
+    "invalid_invite": "Tico Agent Tools could not connect automatically: the invite code in the install command is not "
+    "one Tico made. Ask Tico support for a new one, or paste an Agent Tools key here.",
+    "invite_expired": "Tico Agent Tools could not connect automatically: the invite code has expired. Ask Tico support for a "
+    "new one, or paste an Agent Tools key here.",
+    "invite_used_up": "Tico Agent Tools could not connect automatically: the invite code has been used by all the "
+    "installs it allows. Ask Tico support for a new one, or paste an Agent Tools key here.",
+    "invite_revoked": "Tico Agent Tools could not connect automatically: Tico canceled the invite code. Ask Tico support "
+    "for a new one, or paste an Agent Tools key here.",
 }
-AUTO_LATER = "Tico AI Gateway could not connect automatically yet. Tico tries again every hour."
+AUTO_LATER = "Tico Agent Tools could not connect automatically yet. Tico tries again every hour."
 _auto_lock = threading.Lock()
 # Unasked checks (page loads, the hourly sweep) are at least this far apart for one key.
 CHECK_EVERY = 60
@@ -242,7 +242,7 @@ def view(c, settings=None, *, manage=False):
         "updated_by": record.get("updated_by", ""),
         "state": state,
         "working": state not in G.REFUSED,
-        "message": fresh.get("message") or ("Not checked yet." if where else "No gateway key saved."),
+        "message": fresh.get("message") or ("Not checked yet." if where else "No Agent Tools key saved."),
         "used": fresh.get("used"),
         "spent_usd": fresh.get("spent_usd"),
         "cap_usd": fresh.get("cap_usd"),
@@ -278,13 +278,13 @@ def key_id(c, settings=None, record=None):
 
 def owner_only(who):
     if who.role != "owner":
-        raise Problem("forbidden", "Only the owner may change the Tico AI Gateway connection", 403)
+        raise Problem("forbidden", "Only the owner may change the Agent Tools connection", 403)
 
 
 def _clean_key(value):
     value = str(value or "").strip()
     if not value or len(value) > 4000 or any(ch in value for ch in "\r\n\0 "):
-        raise Problem("key", "Paste the gateway key as one line", 422)
+        raise Problem("key", "Paste the Agent Tools key as one line", 422)
     return value
 
 
@@ -297,13 +297,13 @@ def _clean_url(value):
     except ValueError:
         raise Problem(
             "url",
-            "The Gateway URL starts with https:// (plain http:// only for localhost), with no spaces, "
+            "The Agent Tools URL starts with https:// (plain http:// only for localhost), with no spaces, "
             "query or password",
             422,
         ) from None
 
 
-LABEL_KEY = "Gateway key"
+LABEL_KEY = "Agent Tools key"
 
 
 def destination_change(c, body, settings=None):
@@ -326,10 +326,12 @@ def save(c, vault, who, body, now, settings=None):
     the saved one, so nothing saved moves. Either way the change leaves one `integration.destination_changed` event."""
     owner_only(who)
     if env_key(settings):
-        raise Problem("environment", f"The server's environment sets the gateway key ({ENV_KEY}); change it there", 409)
+        raise Problem(
+            "environment", f"The server's environment sets the Agent Tools key ({ENV_KEY}); change it there", 409
+        )
     before = _row(c)
     if int(body.get("expected_revision") or 0) != int(before.get("revision") or 0):
-        raise Problem("conflict", "The Gateway connection changed since you opened it; reload and try again", 409)
+        raise Problem("conflict", "The Agent Tools connection changed since you opened it; reload and try again", 409)
     secret = body.get("key")
     new_url = _clean_url(body.get("url"))
     option = destinations.choice(body.get("credentials"))
@@ -359,7 +361,7 @@ def save(c, vault, who, body, now, settings=None):
             after.pop(field, None)
         after["auto"] = {"off": True, "at": now}  # never enrolled again at the new address behind the owner's back
     elif not before.get("key"):
-        raise Problem("key", "Paste the gateway key Tico gave you", 422)
+        raise Problem("key", "Paste the Agent Tools key Tico gave you", 422)
     after.pop("check", None)
     _write(c, after)
     H.event(
@@ -391,7 +393,9 @@ def clear(c, who, now, settings=None):
     """Forget the saved key. Tico models turn off with it; bots on them stop until a key is saved again."""
     owner_only(who)
     if env_key(settings):
-        raise Problem("environment", f"The server's environment sets the gateway key ({ENV_KEY}); remove it there", 409)
+        raise Problem(
+            "environment", f"The server's environment sets the Agent Tools key ({ENV_KEY}); remove it there", 409
+        )
     before = _row(c)
     if not before.get("key"):
         return _public(before), _public(before)

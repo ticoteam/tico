@@ -11,15 +11,15 @@ The setup page on tico.team, which you use before installing, has its own sectio
 The chat on the tico.dev home page ([below](#the-chat-on-the-ticodev-home-page)) and guided setup on tico.dev/guided
 ([below](#guided-setup-on-ticodevguided)) have their own sections.
 Ask Tico, the chat on tico.team's pages, has its own section too ([below](#ask-tico-the-chat-on-ticoteam)).
-Separately, the server calls AI models for a few features, with keys set on the server or through the Tico AI Gateway ([below](#the-servers-own-model-calls)). Requests to the Gateway (Tico HQ unless you set another address) cover bots' model calls, the server's own, Tico Meet calls, the Gateway's tools, Tico Mail and personal alerts; HQ answers some itself and passes the rest to the providers named [below](#tico-models-through-tico-hq). Tico is open source, so you can read the code that
+Separately, the server calls AI models for a few features, with keys set on the server or through Tico Agent Tools ([below](#the-servers-own-model-calls)). Requests to Agent Tools (Tico HQ unless you set another address) cover bots' model calls, the server's own, Tico Meet calls, tool calls, Tico Mail and personal alerts; HQ answers some itself and passes the rest to the providers named [below](#tico-models-through-tico-hq). Tico is open source, so you can read the code that
 sends them (`backend/census.py`, `backend/releases.py`, `backend/suggestions.py`, `backend/modules/support/support.py`). The service that receives them,
 Tico HQ, is run by the Tico team from a separate, private repository; its code is not published. What it is sent and what it keeps is described in [docs/tico-hq.md](docs/tico-hq.md).
 
 ## Maintenance suggestions
 
 **Share stats for suggestions**, in Settings > General > Privacy, starts off. Enabling it requires the owner's consent
-and a hosted install or Tico Gateway connection. Suggest sends counts at most once every 24 hours through the install's
-authenticated Gateway connection: snapshot version, active bots in total and by role, open tasks and automations.
+and a hosted install or Agent Tools connection. Suggest sends counts at most once every 24 hours through the install's
+authenticated Agent Tools connection: snapshot version, active bots in total and by role, open tasks and automations.
 It sends no names or message text. Demo, rehearsal and plain open-source installs never send these requests.
 
 **Report suggestion outcomes** starts on, only while sharing is on. Its JSON contains only the HQ suggestion id and
@@ -174,15 +174,15 @@ HQ answers with the company's name and a key for this server, which your server 
 - **The company's status**: its credit, whether a payment method is on file, its billing page and whether it may borrow
   cloud machines. Read when someone opens the page or your server manages borrowed machines; nothing about your team goes
   with it.
-- **A Tico Gateway key**, when the server has none: the Gateway ID and secret your server made for itself, so the key can be
-  billed to the company. What requests through the Gateway carry is [below](#tico-models-through-tico-hq).
+- **An Agent Tools key**, when the server has none: the ID and secret your server made for itself, so the key can be
+  billed to the company. What requests through Agent Tools carry is [below](#tico-models-through-tico-hq).
 - **Requests for cloud machines**, only if you turn on borrowing them: an ID and size for each machine, your server's
   address and a one-time code the machine joins with.
 
 As with any request, HQ sees the address it comes from.
 
-**Disconnect** stops all of these: HQ ends the link and cancels the Gateway key it gave, and your server deletes its key,
-the link and that Gateway key, and stops borrowing machines. A Gateway key you pasted yourself stays. It does not stop
+**Disconnect** stops all of these: HQ ends the link and cancels the Agent Tools key it gave, and your server deletes its key,
+the link and that Agent Tools key, and stops borrowing machines. An Agent Tools key you pasted yourself stays. It does not stop
 the usage count, which has [its own switch](#turn-it-off), and it does not change your `install_id`. HQ has to be
 reachable: if it is not, Disconnect says so and the link stays. The sending code is `backend/company_server.py`.
 
@@ -372,20 +372,20 @@ for you or reach a Tico server you run. Only `https://tico.dev` (and the legacy 
 ## The server's own model calls
 
 Bots call their models from the computers they run on. The server itself calls a model for a few things, only with keys
-set in its environment, its Tico AI Gateway key (which Tico's install setup may have added) or a key saved in Settings,
+set in its environment, its Agent Tools key (which Tico's install setup may have added) or a key saved in Settings,
 and never in rehearsal mode. Each provider keeps what it receives under its own terms.
 
 | What | What is sent | To whom |
 |---|---|---|
-| **Decisions** (`POST /api/v2/decisions`, `tico_decision_ask`, scoring saved listening posts, live-meeting routing) | The JSON state and the typed questions the caller sends: whatever it puts there, which can be a mail's subject and body or a stretch of a transcript. The nightly learning run sends up to 600 of the day's items (chat and task text, Slack channel messages, mail people sent, and the titles and summaries, or else notes, of meetings the whole team may see), each with its source and a label that names where it came from and who wrote it, with the IDs and profiles of the bots it may reach | The Tico AI Gateway (Tico HQ unless you set another address) when the server holds a gateway key (`TICO_GATEWAY_KEY`, or one saved in Settings > Providers > Tico Gateway): the current version of Tico's Decide Low tier, which asks TypeSafe's Jev. HQ keeps the same per-call records as for a bot's call ([below](#tico-models-through-tico-hq)), never the state, the questions, the answers or the call's label. Then, only when the Gateway is not set up or fails, TypeSafe (api.typesafe.ai, the Jev model) directly when you set your own `TYPESAFE_API_KEY`. Only when neither is set: the one model you name with `TICO_DECIDE_PROVIDER` or `TICO_DECIDE_BASE_URL` (a server of your own stays on your network), or, when you name none, the provider of the company's own API key in Settings > Providers (Anthropic, else OpenAI; never a key that belongs to a person). With none of these nothing is sent |
+| **Decisions** (`POST /api/v2/decisions`, `tico_decision_ask`, scoring saved listening posts, live-meeting routing) | The JSON state and the typed questions the caller sends: whatever it puts there, which can be a mail's subject and body or a stretch of a transcript. The nightly learning run sends up to 600 of the day's items (chat and task text, Slack channel messages, mail people sent, and the titles and summaries, or else notes, of meetings the whole team may see), each with its source and a label that names where it came from and who wrote it, with the IDs and profiles of the bots it may reach | Tico Agent Tools (Tico HQ unless you set another address) when the server holds an Agent Tools key (`TICO_GATEWAY_KEY`, or one saved in Settings > Providers > Tico Agent Tools): the current version of Tico's Decide Low tier, which asks TypeSafe's Jev. HQ keeps the same per-call records as for a bot's call ([below](#tico-models-through-tico-hq)), never the state, the questions, the answers or the call's label. Then, only when Agent Tools is not set up or fails, TypeSafe (api.typesafe.ai, the Jev model) directly when you set your own `TYPESAFE_API_KEY`. Only when neither is set: the one model you name with `TICO_DECIDE_PROVIDER` or `TICO_DECIDE_BASE_URL` (a server of your own stays on your network), or, when you name none, the provider of the company's own API key in Settings > Providers (Anthropic, else OpenAI; never a key that belongs to a person). With none of these nothing is sent |
 | **Slack routing** (`backend/modules/channels/slack/slack_gateway.py`, when the Slack gateway is on) | The message's text; the sender's name, roster id, team and the bots they are primary for; the channel's name and registry purpose; the last twelve exchanges in the thread and their previous routing; and the active roster (each bot's name, team, description and manager) | The same decision model as above |
 | **Topic changed** (`backend/topic_change.py`, when Settings > General > **Start fresh when the topic changes** is on) | Before a message in a person's direct chat with a bot is sent, and only when the chat is long or idle: the chat's last 3 turns since its last clear (what the person said and what the bot answered, each cut to about 1,500 characters) and the new message. Task lines, task chats, group chats and shared bots' rooms are never sent. The audit keeps the answer, never the text | The same decision model as above |
 | **Inbox ranking** (`backend/inbox_cache.py`, only while a person has Inbox Rules and opens their Inbox) | The person's Inbox Rules and, for each of the first 150 items of their main list: a task's or a thread's kind, who it is from, its title and at most 400 characters of its newest line; a mail's sender name and address, subject, Gmail's own labels, list id and whether the sender is a teammate, never its body or snippet. Each mail is asked in a call of its own. The answers are kept in the server's memory only; the audit keeps the answers, never the rules or the items | The same decision model as above |
-| **Inbox rewrites** (`backend/inbox_rewrite.py`, opt-in per person in Inbox Rules) | For unclear free-text threads and unbound task asks only (never mail or structured approvals): the item's title, up to 4 bounded message excerpts (at most 1,800 characters total, with secrets screened out), and the reader's `@handle`. Originals are preserved; rewrites stay in the server's memory only | The provider and model the person chose: the Tico AI Gateway, their chosen API key (personal, company, or server environment), or their own personal subscription pool run on one of their own Tico computers (which may be a shared computer). A personal subscription choice never falls back to another provider or pool when unavailable |
-| **Skill screening** (every proposed skill and skill update, before an admin can approve it) | The skill's name and description, every file's path and text, the pattern matches found in it and, for an update when it fits, the diff | Tico's Decide High tier on the Tico AI Gateway, which HQ sends through OpenRouter to Claude Opus. Without the Gateway: the model you set in `TICO_DECIDE_*`, else the provider of the company API key saved in Settings > Providers. No other model answers when the call fails, and with none of these nothing is sent |
-| **Writing and summaries** (daily update drafts, Flow's and Needs you's order, rule drafts from feedback) | The text the feature works from: for Flow, each ask with its task's title, stage, due date and first message, who asked and since when, and up to 30,000 characters of what the ask shows (its pages at the version shown, its other references, and the subject and content of an OK it asks for); for Needs you, each item's title and ask, who it waits on, since when, when it is due and how many other tasks it holds up; for an update or an edition, the facts and updates it draws on; for a lens, the strategy, the answers and market notes; for a rule draft from a 👎, the bot's name, what was rated, the person's reason and up to 1,500 characters of the rated work | Under the models choices **subscriptions plus Tico Gateway** and **Tico Gateway only** ([docs/ai-gateway.md](docs/ai-gateway.md#choose-how-bots-get-their-models)), while the Gateway is connected: Tico Medium on the Tico AI Gateway (Low for the Needs you order). Under the other choices, or while the Gateway is not connected: the company's default provider, else another it enabled, whose API key is set in the server's environment (Anthropic, OpenAI, Google, xAI or OpenRouter); keys and sign-ins saved in Settings do not count. With neither nothing is sent |
-| **Job descriptions** (a person drafting a job) | The role's title, who it reports to and the composed description | Google's Gemini API (`gemini-3.7-flash`) with the server's Gemini key, else the Tico AI Gateway's Low tier with the gateway key. With neither nothing is sent |
-| **Physical mail** (Tico Mail) | Each scanned letter, as a PDF with its file name or as an image, to have it read; then what was read (sender, summary, deadline and text), to route it, as a decision above. For a letter going out, the recipient's name and address and the letter's text, as a decision above, to see whether it needs an OK | Reading: the Tico AI Gateway's Low tier, while the Gateway is connected. A letter that still cannot be read after the last try is filed unread. Where the letters themselves go: **Tico Mail** [below](#tico-models-through-tico-hq) |
+| **Inbox rewrites** (`backend/inbox_rewrite.py`, opt-in per person in Inbox Rules) | For unclear free-text threads and unbound task asks only (never mail or structured approvals): the item's title, up to 4 bounded message excerpts (at most 1,800 characters total, with secrets screened out), and the reader's `@handle`. Originals are preserved; rewrites stay in the server's memory only | The provider and model the person chose: the Tico models, their chosen API key (personal, company, or server environment), or their own personal subscription pool run on one of their own Tico computers (which may be a shared computer). A personal subscription choice never falls back to another provider or pool when unavailable |
+| **Skill screening** (every proposed skill and skill update, before an admin can approve it) | The skill's name and description, every file's path and text, the pattern matches found in it and, for an update when it fits, the diff | Tico's Decide High tier on Tico Agent Tools, which HQ sends through OpenRouter to Claude Opus. Without Agent Tools: the model you set in `TICO_DECIDE_*`, else the provider of the company API key saved in Settings > Providers. No other model answers when the call fails, and with none of these nothing is sent |
+| **Writing and summaries** (daily update drafts, Flow's and Needs you's order, rule drafts from feedback) | The text the feature works from: for Flow, each ask with its task's title, stage, due date and first message, who asked and since when, and up to 30,000 characters of what the ask shows (its pages at the version shown, its other references, and the subject and content of an OK it asks for); for Needs you, each item's title and ask, who it waits on, since when, when it is due and how many other tasks it holds up; for an update or an edition, the facts and updates it draws on; for a lens, the strategy, the answers and market notes; for a rule draft from a 👎, the bot's name, what was rated, the person's reason and up to 1,500 characters of the rated work | Under the models choices **subscriptions plus Tico models** and **Tico models only** ([docs/ai-gateway.md](docs/ai-gateway.md#choose-how-bots-get-their-models)), while Agent Tools is connected: Tico Medium on Tico Agent Tools (Low for the Needs you order). Under the other choices, or while Agent Tools is not connected: the company's default provider, else another it enabled, whose API key is set in the server's environment (Anthropic, OpenAI, Google, xAI or OpenRouter); keys and sign-ins saved in Settings do not count. With neither nothing is sent |
+| **Job descriptions** (a person drafting a job) | The role's title, who it reports to and the composed description | Google's Gemini API (`gemini-3.7-flash`) with the server's Gemini key, else the Low tier of Tico's models with the Agent Tools key. With neither nothing is sent |
+| **Physical mail** (Tico Mail) | Each scanned letter, as a PDF with its file name or as an image, to have it read; then what was read (sender, summary, deadline and text), to route it, as a decision above. For a letter going out, the recipient's name and address and the letter's text, as a decision above, to see whether it needs an OK | Reading: the Low tier of Tico's models, while Agent Tools is connected. A letter that still cannot be read after the last try is filed unread. Where the letters themselves go: **Tico Mail** [below](#tico-models-through-tico-hq) |
 
 Of each decision, the server keeps an audit event, never the text that was sent: `judge.call` (the label,
 the number of questions, the value and confidence per answer, the model, token usage and latency; Slack routing adds the
@@ -394,20 +394,20 @@ has a sliding 24-hour call ceiling in `backend/limits.py` (`decide.call`), plus 
 
 ## Tico models through Tico HQ
 
-Only when your team has a Tico AI Gateway key (Settings > Providers > Tico Gateway, which Tico's install setup may fill
+Only when your team has an Agent Tools key (Settings > Providers > Agent Tools, which Tico's install setup may fill
 in, or `TICO_GATEWAY_KEY`). A bot's turn then goes this way, and only on a computer that runs bots as their own user or
 is a Tico cloud machine, when:
 
 - the model the turn runs on is a Tico model (a level from X-Low to X-High): the company's default, the bot's own or a
   task's;
 - the bot names a Tico model as its fallback and its own model is unavailable;
-- under the models choice **subscriptions plus Tico Gateway**, the bot is on Claude or ChatGPT and neither a sign-in or
+- under the models choice **subscriptions plus Tico models**, the bot is on Claude or ChatGPT and neither a sign-in or
   API key on its computer nor a subscription given to the turn covers it: its turns run on Medium (or the level, or
   Fast, set for the bot) until one does;
-- under **subscriptions plus Tico Gateway** or **Tico Gateway only**, the bot's provider refuses the turn for a usage or
+- under **subscriptions plus Tico models** or **Tico models only**, the bot's provider refuses the turn for a usage or
   capacity limit, and the bot neither names a fallback of its own nor has fallback turned off: a Tico model is the last
   fallback, after the company's other providers signed in on that computer, while automatic fallback is on and only on
-  a computer whose **Fall back to Tico Gateway** switch (Settings > Computers) an owner or admin turned on (it is off by
+  a computer whose **Fall back to Tico models** switch (Settings > Computers) an owner or admin turned on (it is off by
   default);
 - it is a review or check run on a Tico model (under the other two choices, only one the owner lists in the
   check-model order);
@@ -418,29 +418,29 @@ is a Tico cloud machine, when:
 
 A fallback is sent the turn's conversation so far.
 
-The bot's computer sends each of those model calls, with the gateway key, to the Gateway's address (Tico HQ's
+The bot's computer sends each of those model calls, with the Agent Tools key, to Agent Tools' address (Tico HQ's
 `https://updates.tico.team/v1/gateway/chat/completions` unless you set another), and HQ sends it on to **OpenRouter**
 (openrouter.ai) with HQ's own OpenRouter key. OpenRouter passes it to a provider that serves the model behind that Tico
 model (Claude Haiku, Sonnet, Opus or Fable, DeepSeek, or MiniMax); X-Low is served only by DeepInfra and Low Fast only
 by Together. Once Tico's install setup has enrolled your install with HQ, even if you later paste a key of your own,
 each call also carries an opaque ID for the bot, made from a secret your install sends HQ only when it enrolls (HQ keeps
 only a hash of it), so HQ can tell bots apart without learning their names. The server's own decision calls carry one
-fixed ID, except with a key set in its environment, when they carry none. The server's own calls on the Gateway
+fixed ID, except with a key set in its environment, when they carry none. The server's own calls on Agent Tools
 ([above](#the-servers-own-model-calls)) take the same route, except that Decide Low asks TypeSafe's Jev with HQ's own
-TypeSafe key (skill screening's Decide High goes through OpenRouter). Without a gateway key nothing goes this way.
+TypeSafe key (skill screening's Decide High goes through OpenRouter). Without an Agent Tools key nothing goes this way.
 
 **What OpenRouter is sent:** the call's messages (the system, user, assistant and tool text the bot sends, which can be
 anything it has read: a task, a chat, a mail, a file's text) and its tools, with the tool calls, tool choice, output
-limit, stop words, reasoning effort and answer format. That is all. Not your gateway key, its label or your install ID,
+limit, stop words, reasoning effort and answer format. That is all. Not your Agent Tools key, its label or your install ID,
 and not a caller's own id or metadata (`user`, `metadata` and fields like them are dropped at HQ). Images and PDFs in
 a user's message go on only to a version whose model reads them; today those are Low, Medium, Medium Fast, High, High
 Fast, X-High and X-High Fast. X-Low, X-Low Fast, Low Fast and Meeting take text only, and this route takes no audio.
 HQ refuses what a version does not take before anything goes to OpenRouter. An image goes on as the call gave it, its
 data or its web address; a PDF goes with its file name. A bot sends images, never PDFs. The server's mail reading sends
-PDFs and images, and a caller that uses the gateway key directly may send both.
+PDFs and images, and a caller that uses the Agent Tools key directly may send both.
 
 **What HQ keeps:** none of the call's content. No message, tool or answer is stored or logged, and an error from
-OpenRouter is answered with a fixed code, never its words. Separately, HQ keeps your gateway key's record: a hash of the
+OpenRouter is answered with a fixed code, never its words. Separately, HQ keeps your Agent Tools key's record: a hash of the
 key and the label the Tico team gave it, which the team sees in its key list and usage reports. Per call, HQ writes
 the Tico model, its token counts, cost and price (added up per key and month, kept 13 months, for the monthly cap), one
 ledger row (the time, the key, its install and billing account, the bot's opaque ID, the model, the route, the outcome,
@@ -461,16 +461,16 @@ OpenRouter's and the provider's normal retention, and Tico's bots do not ask for
 US. A call that asks for the US (`"filters": {"region": "us"}`) is refused with `no_route` and sent nowhere, until
 a route confirmed to stay in the US exists.
 
-**Tico Meet calls:** while a call runs, the server sends each stretch of speech it records, as an audio clip, to the
-Gateway to be written down, and each sentence a bot says, with its voice, to be spoken. HQ sends clips through
+**Tico Meet calls:** while a call runs, the server sends each stretch of speech it records, as an audio clip, to
+Agent Tools to be written down, and each sentence a bot says, with its voice, to be spoken. HQ sends clips through
 OpenRouter to Microsoft's MAI-Transcribe 2 (ElevenLabs' Scribe v2 when that is busy) and sentences to Speechify's
 Simba 3.5, with zero retention and data collection denied on each. HQ stores and logs neither the audio nor the text.
 After the call, the server sends the transcript (each line's time, speaker and words) to the Meeting tier, or to the
 company's meeting model when that is a Tico model, to draft its summary and action items.
 
-**Gateway tools:** whatever model a bot runs on, it or a person can use the Gateway's tools: web search, reading a web
+**Agent Tools:** whatever model a bot runs on, it or a person can use Tico's tools: web search, reading a web
 page or PDF, grouping items into a digest, making images and videos, and marketing data lookups. The server sends each
-request with the gateway key (and, for a bot, its opaque ID): the search query; the page's address; the items and the
+request with the Agent Tools key (and, for a bot, its opaque ID): the search query; the page's address; the items and the
 focus; the prompt and any reference images or frames; or the lookup's fields (for a
 person's listed contacts, their name and street address). HQ sends all but data lookups through OpenRouter:
 search, reading and digests to Anthropic's Claude Haiku, images to Google's or OpenAI's image model or Recraft (vector
@@ -487,7 +487,7 @@ DataForSEO. HQ keeps a lookup's results for a day and its
 record (which lookup, its status, cost, key and bot ID) for a week, and nothing of an email check's addresses or
 answers. HQ stores no other request content or answer: for a video it keeps the job's length, size, sound and status,
 and the finished video stays with OpenRouter. If OpenRouter refuses a video request, HQ logs and returns up to 300
-characters of its error message, which can repeat part of the request. A caller that uses the gateway key directly can
+characters of its error message, which can repeat part of the request. A caller that uses the Agent Tools key directly can
 also stream audio for live transcription, which HQ relays, with the stream's settings, to xAI, without zero retention;
 Tico does not use it.
 
@@ -503,8 +503,8 @@ number, a hash that stands for them and their consent; HQ texts a code through T
 sends the phone and a fixed message, which Twilio delivers by text or, if the person allowed it, by a call. HQ keeps the
 confirmed phone and its consent.
 
-**A server Tico hosts** (`TICO_HOSTED`) also tells Tico HQ, with the same gateway key, the release it runs, every 15
-minutes (`POST <Gateway URL>/servers/update {"version"}`), and after an update Tico support scheduled for it, how that
+**A server Tico hosts** (`TICO_HOSTED`) also tells Tico HQ, with the same Agent Tools key, the release it runs, every 15
+minutes (`POST <Agent Tools URL>/servers/update {"version"}`), and after an update Tico support scheduled for it, how that
 went (`updated_at`, `failed`, `rolled_back` or `timed_out`, with the updater's message). HQ answers with the release
 support scheduled, if any (`backend/hosted_updates.py`). A self-run server never sends it.
 
@@ -581,7 +581,7 @@ and, unless the draft says otherwise, the version and install ID, never an email
 | `diagnostics` | Only when you attach it: off in the **?** chat until you choose **Attach diagnostics**, and already attached when you open Support with **Report this** on a problem. You can remove it before sending. **Review and edit** shows the exact attachment; edits are validated and redacted again before use. |
 | `images` | Only the images you attach to a message yourself, signed in at your own browser (paste, drop or the paperclip): never from a personal API token, your Assistant or Agent Ops. Up to 4, PNG, JPEG, WebP or GIF, at most 5 MB each, with their file names (no folders, cut to 200 characters). They go on a message, never on a new ticket: a new conversation is filed first and its images follow at once as a message of their own. Nothing reads them on the way: they go as you picked them, and a screenshot holds whatever was on screen. |
 
-When the install ID is included and the Gateway and HQ share an HTTPS origin, the server uses its Gateway key in the
+When the install ID is included and Agent Tools and HQ share an HTTPS origin, the server uses its Agent Tools key in the
 authorization header to verify the install. That request bypasses environment proxies. HQ can use the proof to link the
 ticket to the company.
 

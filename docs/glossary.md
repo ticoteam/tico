@@ -78,8 +78,8 @@ Library (Apps, Files, Skills and pages), Meetings, Goals, Check-ins, Usage.
 
 - **Incoming webhook** (also **trigger** in the CLI and API): an address outside senders post to. Tico keeps each call, starts the routines and rules that listen, and can wake a bot. Automations → Routines → Webhooks ([Webhooks](webhooks.md#incoming)).
 - **Outgoing webhook** (also **endpoint**): an address Tico posts events to when something happens in Tico, signed as Standard Webhooks. Library → Apps → Add tool → Outgoing webhook ([Webhooks](webhooks.md#outgoing)).
-- **Relay address**: a second address for an incoming webhook, held at Tico Gateway, that keeps what is sent while the server is off or asleep. Settings → Providers → Tico Gateway → Webhooks ([Webhooks](webhooks.md#through-tico-gateway)).
-- **Sleep when idle**: on a server Tico hosts, stop the server after quiet hours and start it again on a Gateway webhook, a routine, or a sign-in ([Account](account.md#sleep-when-idle)).
+- **Relay address**: a second address for an incoming webhook, held at Tico Agent Tools, that keeps what is sent while the server is off or asleep. Settings → Providers → Agent Tools → Webhooks ([Webhooks](webhooks.md#through-tico-agent-tools)).
+- **Sleep when idle**: on a server Tico hosts, stop the server after quiet hours and start it again on an Agent Tools webhook, a routine, or a sign-in ([Account](account.md#sleep-when-idle)).
 
 ## Instead of
 

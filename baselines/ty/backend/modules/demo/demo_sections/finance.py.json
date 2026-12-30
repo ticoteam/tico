@@ -286,44 +286,44 @@
       },
       {
         "rule": "unsupported-operator",
-        "startColumn": 60,
-        "endColumn": 73,
+        "startColumn": 64,
+        "endColumn": 77,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 63,
+        "startColumn": 65,
+        "endColumn": 67,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 63,
+        "startColumn": 65,
+        "endColumn": 67,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 63,
+        "startColumn": 65,
+        "endColumn": 67,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 63,
+        "startColumn": 65,
+        "endColumn": 67,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 63,
+        "startColumn": 65,
+        "endColumn": 67,
         "lineCount": 1
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 61,
-        "endColumn": 63,
+        "startColumn": 65,
+        "endColumn": 67,
         "lineCount": 1
       },
       {

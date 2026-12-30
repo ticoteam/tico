@@ -66,7 +66,7 @@ SENDS = {
     "webhook_sends": "state IN ('ready')",
     "personal_alerts": "state='pending'",
 }
-NO_KEY = "Connect the Tico Gateway in Settings > Providers first: Sleep when idle asks Tico with its key."
+NO_KEY = "Connect Tico Agent Tools in Settings > Providers first: Sleep when idle asks Tico with its key."
 NOT_HOSTED = "Sleep when idle is only for servers Tico hosts."
 
 
@@ -611,7 +611,7 @@ def health(c, settings=None):
     if not effective(current)[0] or not hosted or not current["last_error"]:
         return None
     words = (
-        "Tico does not accept this server's Gateway key"
+        "Tico does not accept this server's Agent Tools key"
         if current["last_error"] == "key_revoked"
         else "this server cannot reach Tico"
         if current["last_error"] == "unreachable"

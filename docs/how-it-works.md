@@ -415,7 +415,7 @@ its result, so a login sees one try per window however many runs wait. **Setting
 and when it resumes. When the provider gave no known reset time, a person's message written after the limit
 lets it try once at once. A known reset keeps new messages queued until then. The hold is the only record of the
 limit that decides anything: the bot shows *limited* exactly while a hold keeps its next run waiting (its own login's,
-with no fallback ready, or the Gateway's for a Tico model), and the scheduler clears that the moment none does. **Try now** explicitly ends a hold (and also works while
+with no fallback ready, or the shared one for a Tico model), and the scheduler clears that the moment none does. **Try now** explicitly ends a hold (and also works while
 only the bot's own login is held and its work goes on on a fallback); a run that
 hits the limit again goes back to the hold. **Try now**, beside the warning on the bot's page and in its Chat line for anyone who
 manages the bot (`POST /api/v2/bots/{bot}/limit/retry`, Agent Ops as the person who asked), ends the
@@ -436,7 +436,7 @@ A bot with no fallback of its own, or whose named fallback is another model on t
 once the login is spent), still gets one on a usage limit, while automatic fallback is enabled (a spend cap such as "monthly spend limit" counts).
 The runner runs that turn once on the first of the company's other providers that is signed in on the same computer, either by its
 own sign-in or by a company subscription given to that computer ([Computers](computers.md)). It runs the company's default
-model when that model is on that tool and is not a Tico Gateway model (a Gateway model runs only through Tico's own provider,
+model when that model is on that tool and is not a Tico model (a Tico model runs only through Tico's own provider,
 `fallback_models` in `GET /api/v2/config`); otherwise it runs that provider's recommended model. The run reports `fallback` with
 `primary_limited`. A
 provider signed in only by a key in the environment is skipped (a turn carries only its own runtime's keys; Codex turns
@@ -444,7 +444,7 @@ its key into a login).
 A login on that computer that failed a turn on its usage limit is skipped until the provider's reset time, or for
 30 minutes when the provider gives none, and the next provider in the list takes the turn (a subscription profile
 that shares the computer's own logins counts as that login; a bot's own key is never shared with another bot). When the fallback itself
-hits its limit, the same turn moves on to the next signed-in provider instead of ending. Under the two choices that include the Gateway (`subscriptions-gateway` and `gateway`), while automatic fallback is enabled, a bot with no fallback of its own (**None** is no fallback) gets a Tico model last, after every signed-in provider. That hop goes only to a bot whose own model is not a Tico model, and only on a computer that runs bots as their own user or is a Tico cloud machine ([AI Gateway](ai-gateway.md)); a computer that is neither leaves it out. A bot that names a fallback, even one on the same login, gets no company Tico hop. With no ready provider and no such hop, the run is limited as above. A limit is named by the login that returned it: the bot's status, its run log and
+hits its limit, the same turn moves on to the next signed-in provider instead of ending. Under the two choices that include Tico models (`subscriptions-gateway` and `gateway`), while automatic fallback is enabled, a bot with no fallback of its own (**None** is no fallback) gets a Tico model last, after every signed-in provider. That hop goes only to a bot whose own model is not a Tico model, and only on a computer that runs bots as their own user or is a Tico cloud machine ([Tico models](ai-gateway.md#tico-models)); a computer that is neither leaves it out. A bot that names a fallback, even one on the same login, gets no company Tico hop. With no ready provider and no such hop, the run is limited as above. A limit is named by the login that returned it: the bot's status, its run log and
 Health say *Primary* or *Fallback*, the provider and login, and whether it was an API key's quota or billing refusal
 or the plan's usage limit (with its 5-hour or weekly window when the provider says so), for example *Fallback codex
 API quota or billing limit; primary claude not limited*. Each login keeps its own hold and retry time: a fallback's
@@ -487,7 +487,7 @@ A named merge, publish, send, payment or consumed approval still holds the run f
 Like restart recovery, a time-limit continuation also permits a harness that does not report tool calls
 when no named outside action or consumed approval was recorded; it must check previous work before continuing.
 Two consecutive time-limit cuts hold the job with an open review task; a run that finishes inside its limit
-resets that count. Provider quotas and the Gateway credential lifetime limit keep their existing recovery rules.
+resets that count. Provider quotas and the Agent Tools credential lifetime limit keep their existing recovery rules.
 
 **Failed runs wait, then stop.** A run that fails within 60 seconds of starting did no work and will fail the same way again. The bot
 waits before its next run, 15 seconds after the first such failure, doubling each time up to 8 hours; a run that completes normally

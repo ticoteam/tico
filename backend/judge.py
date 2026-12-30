@@ -437,7 +437,7 @@ def gateway(settings, store=None, vault=None):
                 url = G.decisions_url(url)
                 bot = gateway_connection.bot_header(c, keys, DECIDE_BOT)
         if not secret:
-            raise J.JudgeError("unconfigured", "no Tico AI Gateway key is saved")
+            raise J.JudgeError("unconfigured", "no Agent Tools key is saved")
         return J.gateway(secret, url, headers=bot)(state, questions, label)
 
     engine.model, engine.provider, engine.saved = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER, not settings.gateway_key
@@ -812,7 +812,7 @@ def ask(request: Request, body: Ask, deps: Injected):
     if engine is None:
         raise Problem(
             "judge_unconfigured",
-            "No decision model is configured on this server: connect the Tico AI Gateway, set your own TypeSafe key, or "
+            "No decision model is configured on this server: connect Tico Agent Tools, set your own TypeSafe key, or "
             "name your own model with TICO_DECIDE_PROVIDER or TICO_DECIDE_BASE_URL",
             503,
         )

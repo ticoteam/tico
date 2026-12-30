@@ -40,7 +40,7 @@ def test_the_strict_call_asks_the_gateway_at_high_once_and_nothing_else(api, gat
     ((url, body, timeout),) = gateway.sent  # one call, to the Gateway, and no other provider
     assert url == GATEWAY_URL and body["model"] == "tico-decide-high-1.0" and body["label"] == "skill-screen@1"
     assert timeout == B.STRICT_SECONDS == 90
-    assert result["model"] == "tico-decide-high-1.0" and result["provider"] == "Tico AI Gateway"
+    assert result["model"] == "tico-decide-high-1.0" and result["provider"] == "Tico Agent Tools"
     assert result["answers"]["bucket"]["choice"] == "reply"
 
 

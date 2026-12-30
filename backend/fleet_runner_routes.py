@@ -714,7 +714,7 @@ def runner_gateway_fallback(request: Request, rid: str, body: M.RunnerGatewayFal
     who = request.state.identity
 
     def work(c):
-        services(request).admin_only(who, "says which computers fall back to Tico Gateway")
+        services(request).admin_only(who, "says which computers fall back to Tico models")
         if not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone():
             raise Problem("not_found", "Computer not found", 404)
         c.execute("UPDATE runners SET gateway_fallback=? WHERE id=?", (int(body.on), rid))

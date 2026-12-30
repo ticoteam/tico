@@ -526,23 +526,23 @@ pub fn plain_error(text: &str) -> String {
         return text.to_string();
     };
     match code {
-        "cap_reached" => "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)".into(),
+        "cap_reached" => "Agent Tools cap reached: this Agent Tools key has used its monthly spend limit (cap_reached)".into(),
         // One plain message for both: a person can't tell a revoked key from a mistyped one, and needn't.
-        "revoked_key" | "unknown_key" => format!("Tico AI Gateway: key not recognised (api key invalid: {code})"),
-        "rate_limited" => "Tico AI Gateway: rate limited; retrying after the Gateway's requested wait (rate_limited)".into(),
+        "revoked_key" | "unknown_key" => format!("Tico models: Agent Tools key not recognised (api key invalid: {code})"),
+        "rate_limited" => "Tico models: rate limited; retrying after the requested wait (rate_limited)".into(),
         // The company's credit is spent (Tico HQ's billing): bots run on their fallbacks and are back within a minute of a credit.
         "out_of_credit" => {
             "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added (out_of_credit)".into()
         }
-        "unknown_model" => "Tico AI Gateway: this model isn't offered. Choose another in the agent's Model controls (unknown_model)".into(),
-        "no_route" => "Tico AI Gateway: no Tico route for this request (no_route)".into(),
+        "unknown_model" => "Tico models: this model isn't offered. Choose another in the agent's Model controls (unknown_model)".into(),
+        "no_route" => "Tico models: no Tico route for this request (no_route)".into(),
         "upstream_unavailable" => match crate::hosts::edge_summary(text) {
-            Some(edge) => format!("Tico AI Gateway is unavailable, try again: {edge} (upstream_unavailable)"),
-            None => "Tico AI Gateway is unavailable, try again (upstream_unavailable)".into(),
+            Some(edge) => format!("Tico models are unavailable, try again: {edge} (upstream_unavailable)"),
+            None => "Tico models are unavailable, try again (upstream_unavailable)".into(),
         },
         _ => {
             let said = gateway_said(text).unwrap_or_else(|| "the request can't be sent as it is".into());
-            format!("Tico AI Gateway refused the request as sent: {said} ({code})")
+            format!("Tico models refused the request as sent: {said} ({code})")
         }
     }
 }
@@ -842,7 +842,7 @@ impl Pi {
                     // The Gateway's stream broke after it began: the reply keeps what came, and says it was cut off.
                     let said = plain_error(&text_of(&done["errorMessage"]));
                     turn.reply = format!(
-                        "{}\n\n(The Tico AI Gateway cut this reply off: {said})",
+                        "{}\n\n(Tico models cut this reply off: {said})",
                         partial.trim_end()
                     );
                     turn.emit("message", json!({"text": turn.reply, "final": false}));
@@ -1706,7 +1706,7 @@ impl PiHost {
             && !env.contains_key("PI_CODING_AGENT_DIR")
         {
             return Err(std::io::Error::other(
-                "cannot prepare the private Gateway configuration",
+                "cannot prepare the private Tico models configuration",
             ));
         }
         let mut command = super::harness_command(settings.identity, &argv[0]);
@@ -2525,7 +2525,7 @@ mod tests {
             vec![
                 json!({"kind": "status", "state": "active"}),
                 json!({"kind": "thread_confirmed"}),
-                json!({"kind": "turn_failed", "error": "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)", "limit": true, "code": "api_error_429", "class": "usage_limit"}),
+                json!({"kind": "turn_failed", "error": "Agent Tools cap reached: this Agent Tools key has used its monthly spend limit (cap_reached)", "limit": true, "code": "api_error_429", "class": "usage_limit"}),
                 json!({"kind": "status", "state": "idle"}),
             ]
         );
@@ -2903,7 +2903,7 @@ mod tests {
             r#"{"type":"agent_end"}"#,
         ]).await;
         std::fs::remove_dir_all(dir).unwrap();
-        let said = "Hello there, friend\n\n(The Tico AI Gateway cut this reply off: Tico AI Gateway is unavailable, try again (upstream_unavailable))";
+        let said = "Hello there, friend\n\n(Tico models cut this reply off: Tico models are unavailable, try again (upstream_unavailable))";
         assert!(
             !events.iter().any(|e| e["kind"] == "turn_failed"),
             "{events:?}"
@@ -2929,22 +2929,22 @@ mod tests {
             )
         };
         let table: &[(u16, &str, &str, &str)] = &[
-            (429, "cap_reached", "The Tico AI Gateway's monthly cap is reached.", "Gateway cap reached: this gateway key has used its monthly spend limit (cap_reached)"),
-            (401, "revoked_key", "This gateway key was revoked.", "Tico AI Gateway: key not recognised (api key invalid: revoked_key)"),
-            (401, "unknown_key", "Unknown gateway key.", "Tico AI Gateway: key not recognised (api key invalid: unknown_key)"),
-            (429, "rate_limited", "Too many refused keys from this address. Try again later.", "Tico AI Gateway: rate limited; retrying after the Gateway's requested wait (rate_limited)"),
+            (429, "cap_reached", "The Tico AI Gateway's monthly cap is reached.", "Agent Tools cap reached: this Agent Tools key has used its monthly spend limit (cap_reached)"),
+            (401, "revoked_key", "This gateway key was revoked.", "Tico models: Agent Tools key not recognised (api key invalid: revoked_key)"),
+            (401, "unknown_key", "Unknown gateway key.", "Tico models: Agent Tools key not recognised (api key invalid: unknown_key)"),
+            (429, "rate_limited", "Too many refused keys from this address. Try again later.", "Tico models: rate limited; retrying after the requested wait (rate_limited)"),
             (429, "out_of_credit", "Tico models are paused: this company is out of credit.", "Tico models are paused: this company is out of credit. Your bots use their other models until credit is added (out_of_credit)"),
             (
                 400,
                 "unknown_model",
                 "Unknown model. Tico models: tico-low-1.0, tico-medium-1.0, tico-high-1.0.",
-                "Tico AI Gateway: this model isn't offered. Choose another in the agent's Model controls (unknown_model)",
+                "Tico models: this model isn't offered. Choose another in the agent's Model controls (unknown_model)",
             ),
-            (400, "unsupported_field", "Tico models here take text and tools only: no images, audio, files or more than one choice.", "Tico AI Gateway refused the request as sent: Tico models here take text and tools only: no images, audio, files or more than one choice. (unsupported_field)"),
-            (400, "bad_request", "The request is not a chat completion the gateway can send.", "Tico AI Gateway refused the request as sent: The request is not a chat completion the gateway can send. (bad_request)"),
-            (400, "upstream_refused", "The model refused this request as it was sent.", "Tico AI Gateway refused the request as sent: The model refused this request as it was sent. (upstream_refused)"),
-            (503, "no_route", "No route for this model meets the request's filters.", "Tico AI Gateway: no Tico route for this request (no_route)"),
-            (503, "upstream_unavailable", "The model is unavailable. Try again later.", "Tico AI Gateway is unavailable, try again (upstream_unavailable)"),
+            (400, "unsupported_field", "Tico models here take text and tools only: no images, audio, files or more than one choice.", "Tico models refused the request as sent: Tico models here take text and tools only: no images, audio, files or more than one choice. (unsupported_field)"),
+            (400, "bad_request", "The request is not a chat completion the gateway can send.", "Tico models refused the request as sent: The request is not a chat completion the gateway can send. (bad_request)"),
+            (400, "upstream_refused", "The model refused this request as it was sent.", "Tico models refused the request as sent: The model refused this request as it was sent. (upstream_refused)"),
+            (503, "no_route", "No route for this model meets the request's filters.", "Tico models: no Tico route for this request (no_route)"),
+            (503, "upstream_unavailable", "The model is unavailable. Try again later.", "Tico models are unavailable, try again (upstream_unavailable)"),
         ];
         for (status, code, message, plain) in table {
             let said = plain_error(&refusal(*status, code, message));
@@ -2976,7 +2976,7 @@ mod tests {
         let edge = plain_error(crate::hosts::tests::CLOUDFLARE_502);
         assert_eq!(
             edge,
-            "Tico AI Gateway is unavailable, try again: 502 Bad gateway from updates.tico.team \
+            "Tico models are unavailable, try again: 502 Bad gateway from updates.tico.team \
              (Cloudflare ray a5c90c403eed9ea1) (upstream_unavailable)"
         );
         assert!(!is_limit(&edge) && !is_auth_rejected(&edge));

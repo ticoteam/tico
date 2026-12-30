@@ -213,9 +213,9 @@ PASS is persisted as a hidden router outcome.
 Meeting model: a live-meeting reply runs as a normal bot turn on the meeting's model at low effort, with the
 bot's instructions, memory and hub tools. The model is the meeting's own `meeting_model` when the connect
 body sets one, else the company's meeting model (Settings > Computers > Meeting model). That default is
-`tico-meeting-1.0` while the Tico AI Gateway is on and the bot's own model otherwise; `""` means the bot's own
+`tico-meeting-1.0` while Tico Agent Tools is on and the bot's own model otherwise; `""` means the bot's own
 model. Other bot work is unaffected. If the meeting model cannot run on the bot's computer (a Mac computer
-cannot reach the Gateway's meeting models), a Gateway meeting model falls back to `minimax-m3.1-flash`
+cannot reach Tico's meeting models), a Tico meeting model falls back to `minimax-m3.1-flash`
 (OpenRouter `minimax/minimax-m3.1-flash`, low effort, on pi) when the company has OpenRouter on; if that cannot run
 either, the reply uses the bot's own model. `meeting.model` records each step. A meeting model saved as
 `mercury-3` (withdrawn from OpenRouter) runs on `minimax-m3.1-flash`.

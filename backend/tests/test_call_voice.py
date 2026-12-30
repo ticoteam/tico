@@ -218,7 +218,7 @@ def test_in_a_group_call_only_a_named_bot_answers_and_a_question_left_waiting_to
 
 def test_a_clip_that_cannot_be_transcribed_asks_for_a_repeat_and_asks_no_bot(meet, monkeypatch):
     def refuse(base, key, audio, **kw):
-        raise call_media.MediaUnavailable("The Gateway's speech-to-text answered 503", 503)
+        raise call_media.MediaUnavailable("Agent Tools' speech-to-text answered 503", 503)
 
     monkeypatch.setattr(call_media, "transcribe", refuse)
     call = start_call(meet, _dm(meet), bots=["ops"])

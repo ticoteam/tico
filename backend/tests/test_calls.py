@@ -202,7 +202,7 @@ def test_action_items_wait_out_a_gateway_outage_with_backoff_then_give_up_with_a
     def draft(base, key, model, rows):
         drafts.append(len(rows))
         if not gateway_up:
-            raise call_items.ItemsUnavailable("The Gateway answered 0")
+            raise call_items.ItemsUnavailable("Agent Tools answered 0")
         return {
             "summary": [],
             "items": [{"title": "Schedule the reliability review", "quote": SYNTHETIC_SPEECH, "owner": ""}],

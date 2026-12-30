@@ -286,7 +286,7 @@ describe('RulesSheet, the newest rules', () => {
 describe('RulesSheet, Summaries setting', () => {
   const MODELS: InboxRewriteModelChoice[] = [{ id: 'tico-low-1.0', name: 'Haiku' }, { id: 'claude-sonnet-4-5', name: 'Sonnet' }];
   const POOLS: InboxRewriteChoice[] = [
-    { id: 'default', name: 'Tico AI Gateway' },
+    { id: 'default', name: 'Tico models' },
     { id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" },
     { id: 'human:u1', name: 'Your API keys' },
   ];
@@ -370,7 +370,7 @@ describe('RulesSheet, Summaries setting', () => {
 
     // Gateway keeps existing Pool + Model selects; personal pool note is hidden.
     const combos = screen.getAllByRole('combobox');
-    expect(combos.map((el) => el.textContent)).toEqual(['On', 'Tico AI Gateway', 'GPT-5 mini']);
+    expect(combos.map((el) => el.textContent)).toEqual(['On', 'Tico models', 'GPT-5 mini']);
     expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
 
     // Selecting named personal pool picks first compatible Claude model (Haiku) and keeps picker collapsed until clicked.
@@ -410,7 +410,7 @@ describe('RulesSheet, Summaries setting', () => {
     await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull());
 
     // Switching away to Gateway and API keys still uses standard selects; returning to personal pool restores Haiku default.
-    await pick('Pool', 'Tico AI Gateway');
+    await pick('Pool', 'Tico models');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
     expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
     await pick('Pool', 'Your API keys');
@@ -473,7 +473,7 @@ describe('RulesSheet, Summaries setting', () => {
     reopen(rerender, { readSeq: 2, rewriteReadSeq: 2, rewrite: onGateway, rewriteModels: sharedModels, rewritePools: POOLS });
     await pick('Pool', 'Your API keys');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
-    await pick('Pool', 'Tico AI Gateway');
+    await pick('Pool', 'Tico models');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku (Gateway)');
     await pick('Pool', "Ada's pool");
     expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
@@ -506,7 +506,7 @@ describe('RulesSheet, Summaries setting', () => {
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
     await pick('Pool', "Ada's pool");
     expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
-    await pick('Pool', 'Tico AI Gateway');
+    await pick('Pool', 'Tico models');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku (Gateway)');
     await pick('Pool', "Ada's pool");
     expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
@@ -566,7 +566,7 @@ describe('RulesSheet, Summaries setting', () => {
 
   it('never auto-changes unavailable personal pool or disconnected runtime models, allows text edits and turning off, and restores when available again', async () => {
     const savedPlan: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID };
-    const withoutPlan: InboxRewriteChoice[] = [{ id: 'default', name: 'Tico AI Gateway' }];
+    const withoutPlan: InboxRewriteChoice[] = [{ id: 'default', name: 'Tico models' }];
     const claudeModels: InboxRewriteModelChoice[] = [
       { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID, 'default'], runtime: 'claude' },
       { id: 'gpt-5-mini', name: 'GPT-5 mini', pools: ['default'] },
@@ -871,7 +871,7 @@ describe('RulesSheet, Summaries setting', () => {
       const both = {
         ...never,
         rewriteModels: [{ id: 'tico-low-1.0', name: 'Haiku (Gateway)', pools: ['default'] }, ...never.rewriteModels],
-        rewritePools: [...never.rewritePools, { id: 'default', name: 'Tico AI Gateway' }],
+        rewritePools: [...never.rewritePools, { id: 'default', name: 'Tico models' }],
       };
       const expected = { expected_rewrite: OFF, expected_rewrite_unset: true };
 
@@ -897,7 +897,7 @@ describe('RulesSheet, Summaries setting', () => {
       it('keeps a Gateway the person picked through Off and back, and saves a first Off as it was', async () => {
         answerSaves();
         const { unmount } = render(<RulesSheet {...props(both)} />);
-        await pick('Pool', 'Tico AI Gateway');
+        await pick('Pool', 'Tico models');
         await setMode('Off');
         await setMode('On');
         await save();
@@ -914,7 +914,7 @@ describe('RulesSheet, Summaries setting', () => {
         render(<RulesSheet {...props({ ...both, rewriteUnset: false })} />);
         expect(summaries().textContent).toBe('Off');
         await setMode('On');
-        expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Tico AI Gateway');
+        expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Tico models');
         expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku (Gateway)');
       });
     });

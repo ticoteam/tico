@@ -714,7 +714,7 @@ class Letters:
             or quote["total_micros"] < 0
             or quote.get("currency") != "USD"
         ):
-            raise Problem("gateway_contract", "The Gateway returned an invalid quote", 502)
+            raise Problem("gateway_contract", "Agent Tools returned an invalid quote", 502)
         proof = self.call("/quotes/" + qid + "/proof", pdf=True)
         if not proof.startswith(b"%PDF-") or hashlib.sha256(proof).hexdigest() != quote["proof_sha256"]:
             raise Problem("proof_changed", "The rendered proof changed; nothing was sent", 409)
@@ -1117,7 +1117,7 @@ class Letters:
     def update(self, ident, result):
         status = result.get("status")
         if status not in ACTIVE + FINAL or not re.fullmatch(r"lt_[A-Za-z0-9_-]{1,150}", result.get("letter_id", "")):
-            raise Problem("gateway_contract", "The Gateway returned an invalid letter", 502)
+            raise Problem("gateway_contract", "Agent Tools returned an invalid letter", 502)
         tracking = [
             {
                 "barcode": str(t.get("barcode") or "")[:100],

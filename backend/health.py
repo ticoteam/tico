@@ -641,7 +641,7 @@ def _ran_on_words(row):
     """What a row of `_fallbacks` ran on: the model the runner counted, else the Gateway for a turn the claim moved
     there, else the fallback's harness."""
     if not row.get("model") and row.get("waiting_for_sign_in"):
-        return "the Tico AI Gateway"
+        return "Tico models"
     return _model_words(row["harness"], row.get("model"))
 
 
@@ -2076,7 +2076,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     "models",
                     "Models",
                     "ok",
-                    f"Agents run on Tico AI Gateway until {_harness_name(gateway_runs)} is signed in.",
+                    f"Agents run on Tico models until {_harness_name(gateway_runs)} is signed in.",
                 )
             )
         elif online and not signed:
@@ -2194,12 +2194,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     from clients.gateway import PAUSED_MESSAGE
 
     if kind == "owner" and gateway_credit_hold(c):
-        checks.append(_check("gateway", "Tico AI Gateway", "bad", PAUSED_MESSAGE, _credit_fixes(c, kind)))
+        checks.append(_check("gateway", "Tico Agent Tools", "bad", PAUSED_MESSAGE, _credit_fixes(c, kind)))
     elif kind == "owner" and (gateway := gateway_connection.health(c, settings)):
         checks.append(
             _check(
                 "gateway",
-                "Tico AI Gateway",
+                "Tico Agent Tools",
                 gateway["status"],
                 gateway["summary"],
                 [_fix("Open Providers", "#/settings/providers")],
@@ -2210,7 +2210,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "hook_relay",
-                "Webhooks through Tico Gateway",
+                "Webhooks through Tico Agent Tools",
                 relay["status"],
                 relay["summary"],
                 [_fix("Open Providers", "#/settings/providers")],

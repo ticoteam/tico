@@ -94,7 +94,7 @@ def test_run_now_runs_every_step_in_order_like_a_scheduled_run(api):
     assert steps["clean_up"]["status"] == "ran"
     assert steps["check_health"]["status"] == "ran"
     assert steps["suggest"]["status"] == "skipped" and steps["suggest"]["reason"] in (
-        "Needs Tico Gateway",
+        "Needs Tico Agent Tools",
         "Privacy consent is off",
     )
     assert steps["improve"]["status"] == "ran" and steps["improve"]["woke"] == 0, "no shared activity: no task"

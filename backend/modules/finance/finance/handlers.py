@@ -884,7 +884,7 @@ def _reserve_parts(reserves: list[tuple[Any, Any, int]]) -> tuple[list[str], str
             labels.append(_card_label(card))
             parts.append(f"{{{len(labels)}}} reserves {reserve / 100:.2f}")
         else:
-            name = "a teammate's allocation" if row["target_kind"] == "teammate" else "a gateway key's allocation"
+            name = "a teammate's allocation" if row["target_kind"] == "teammate" else "an Agent Tools key's allocation"
             parts.append(f"{name} reserves {reserve / 100:.2f}")
     return labels, "; ".join(parts)
 

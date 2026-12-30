@@ -480,8 +480,8 @@ def _reconcile(shots: list[Row]) -> Problem:
     names = ", ".join(f"{s['name']} ({s['key']})" for s in shots)
     return Problem(
         "reconcile_shot",
-        f"The Gateway never confirmed {names}, so it may have been charged, and it is not sent again. Its card asks "
-        "its person to check Gateway usage and mark it reconciled. Never make it again under another name.",
+        f"Agent Tools never confirmed {names}, so it may have been charged, and it is not sent again. Its card asks "
+        "its person to check Agent Tools usage and mark it reconciled. Never make it again under another name.",
         409,
         extra={"shots": shots},
     )

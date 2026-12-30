@@ -142,7 +142,7 @@ def test_the_assistant_never_runs_two_settings_at_once_nor_cards_a_person_only_o
     post(
         api,
         "assistant/actions",
-        {"summary": "Gateway key", "method": "PUT", "path": "/api/v2/providers/gateway", "body": {"key": "x"}},
+        {"summary": "Agent Tools key", "method": "PUT", "path": "/api/v2/providers/gateway", "body": {"key": "x"}},
         token=token,
         expected=422,
     )

@@ -26,7 +26,7 @@ one. The Claude runner reads the split from `usage.cache_creation.ephemeral_1h_i
 or a Claude Code that reports no split) the server guesses from the sign-in: Claude Code (`claude` runtime) on a Claude plan
 (`billing: subscription`) writes 1-hour entries, so all its writes are 1-hour; any other run's are 5-minute
 (`execution.cache_write_split`). A runner too old to count writes apart (NULL above) has them in `input_tokens` at the input rate.
-Other providers' writes, and the Gateway's models (priced from the Gateway's rates), stay at the input rate. Runs priced before
+Other providers' writes, and Tico models (priced from Tico's rates), stay at the input rate. Runs priced before
 2026-11-18 keep the estimate they were stored with (`attempts.est_cost_usd`, `usage_facts.cost_nano`); they are not re-priced.
 
 Some models charge more for a request with a long prompt (`providers.LONG_PROMPT`, dated by `LONG_PROMPT_AS_OF`; today Claude Haiku
@@ -102,13 +102,13 @@ On `/limits`, **Money** also surfaces company caps for **Decide**, **Routines** 
   the default limit), for every level.
 - A Finance budget that refuses spend at its limit on AI services is one more limit: at its cutoff every
   bot it covers takes no new job and reads "Paused: AI services budget reached" (no amounts) until the budget is raised or its
-  period ends. Limits and budgets both apply; whichever is reached first holds the bot. Only spend billed through the Tico AI
-  Gateway counts against a budget: runs on the company's own keys, sign-ins or subscriptions do not. The Video production budget
+  period ends. Limits and budgets both apply; whichever is reached first holds the bot. Only spend billed through Tico Agent
+  Tools counts against a budget: runs on the company's own keys, sign-ins or subscriptions do not. The Video production budget
   pauses no bot (a run need not make images); at its limit new images are refused for whoever it covers. A new team's budgets start with no amount,
   so nothing is cut off until a person sets one; the team's monthly limit here is separate and does not set a budget.
   Its hold log identifies the budget and its period end (or that it must be raised), without amounts.
-  At the cutoff Finance also sets the Gateway key's own spending cap, and clears it when the budget is raised. The cap
-  follows the key in use: a new, rotated or environment key, or a new Gateway URL, is capped or cleared within a few
+  At the cutoff Finance also sets the Agent Tools key's own spending cap, and clears it when the budget is raised. The cap
+  follows the key in use: a new, rotated or environment key, or a new Agent Tools URL, is capped or cleared within a few
   minutes. A key that is no longer in use keeps the cap it had; if it comes back, Finance sets its cap again.
 - Separate from these cost limits, each bot has a run budget (runs per hour and per day, default 900 and 7500) that stops a runaway loop; see [Run budgets](how-it-works.md).
 - A message is sent once per bot or pool, period and limit, so raising a limit arms it again.
@@ -164,7 +164,7 @@ fallback uses a different billing method. Existing spend limits use the same por
 Each measured part of a run (the primary model, and a fallback if one ran) is counted once, and recorded counts are never
 edited. The usage page and the limits add these up. A run that counted nothing has no count, and its row says why.
 
-Spend billed through the Tico AI Gateway is booked in Finance from the Gateway's meter, the amount the Gateway charges. Finance
+Spend billed through Tico Agent Tools is booked in Finance from Agent Tools' meter, the amount Agent Tools charges. Finance
 reads the meter once a day. The usage page still shows the estimate, which can differ from the meter.
 
 Older runs retain their recorded totals. Unreported harness, effort or subscription values are shown

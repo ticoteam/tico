@@ -623,10 +623,10 @@ export function Providers({ open }: { open?: string }) {
         </Section>
       )}
       {gateway && (gateway.connected || (me?.role === 'owner' && gateway.editable)) && (
-        <Section name="Tico Gateway" target="setting:fallback">
-          <Facts label="Tico Gateway">
+        <Section name="Agent Tools" target="setting:fallback">
+          <Facts label="Agent Tools">
             <GatewayLines />
-            {gateway.connected && <Line label="Gateway limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>}
+            {gateway.connected && <Line label="Agent Tools limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>}
           </Facts>
         </Section>
       )}

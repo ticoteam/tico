@@ -411,7 +411,7 @@ def test_the_key_goes_only_to_an_https_or_exact_loopback_url_and_never_follows_a
     "answer,state,status,words",
     [
         (lambda f: f.active(KEY, 0.79), "connected", None, "Connected."),
-        (lambda f: f.active(KEY, 0.8), "warning", "warn", "80% of its monthly Gateway cap"),
+        (lambda f: f.active(KEY, 0.8), "warning", "warn", "80% of its monthly Agent Tools cap"),
         (lambda f: f.revoked(KEY), "revoked", "bad", "Not working: key not recognised"),
         # Every other state reaches settings and health the same way; the key check's own test reads each one.
     ],
@@ -727,7 +727,7 @@ def test_a_tico_bot_is_ready_with_the_connection_not_an_openrouter_grant(api, mo
     )
     with api.app.state.store.read() as c:
         verdict = readiness.can_run(c, "ops", "pi", model="tico-medium-1.0")
-    assert verdict["can_run"] is False and "Tico AI Gateway is not connected" in verdict["problem"]
+    assert verdict["can_run"] is False and "Tico Agent Tools is not connected" in verdict["problem"]
     with fake_gateway() as fake:
         fake.active(KEY, 0.1)
         save(api, fake)
@@ -797,7 +797,7 @@ def test_at_the_cap_the_bot_says_gateway_cap_reached(api, monkeypatch, at, retry
     )
     with api.app.state.store.read() as c:
         status = H.status(c, "ops")
-    assert status["state"] == "limited" and status["focus"].startswith("Gateway cap reached at ")
+    assert status["state"] == "limited" and status["focus"].startswith("Agent Tools cap reached at ")
     assert "usage limit" not in status["focus"]
     # The next attempt waits no more than 30 minutes.
     assert status["focus"].endswith(f"retrying after {retry_after}"), status["focus"]
@@ -967,7 +967,7 @@ def test_a_rate_limited_gateway_waits_its_retry_after_and_is_not_called_a_cap(ap
     )
     status, job = ended(api, attempt)
     assert status["state"] == "limited" and job == "queued"
-    assert status["focus"].startswith("Tico AI Gateway rate limited at ") and "cap" not in status["focus"]
+    assert status["focus"].startswith("Tico models rate limited at ") and "cap" not in status["focus"]
     # Never a tight retry: an early one with a refused key would extend the address block.
     with api.app.state.store.read() as c:
         from backend.execution import limit_cooldown
@@ -1116,7 +1116,7 @@ def test_a_refused_key_says_the_connection_is_not_working(api, monkeypatch):
         f"Tico AI Gateway: key not recognised (api key invalid: {code})",
         auth_rejected={"runtime": "pi", "reason": f"key not recognised (api key invalid: {code})"},
     )
-    assert ended(api, attempt)[0]["focus"].startswith("The Tico AI Gateway key is not working")
+    assert ended(api, attempt)[0]["focus"].startswith("The Agent Tools key is not working")
 
 
 REFUSED = "Tico AI Gateway refused the request as sent: {message} ({code})"
@@ -1130,13 +1130,13 @@ def test_the_gateways_run_errors_are_read_to_one_code_and_its_plain_words():
         (
             "Tico AI Gateway: this model isn't offered. Choose another in the agent's Model controls (unknown_model)",
             "unknown_model",
-            "The Tico AI Gateway doesn't offer this model. Choose another in the agent's Model controls",
+            "Tico doesn't offer this model. Choose another in the agent's Model controls",
         ),
         *(
             (
                 REFUSED.format(code=code, message=ERRORS[code][1]),
                 code,
-                "The Tico AI Gateway refused the request as sent: " + ERRORS[code][1],
+                "Tico models refused the request as sent: " + ERRORS[code][1],
             )
             for code in ("unsupported_field", "bad_request", "upstream_refused")
         ),
@@ -1144,20 +1144,22 @@ def test_the_gateways_run_errors_are_read_to_one_code_and_its_plain_words():
         (
             "404 status code (no body)",
             G.NOT_FOUND,
-            G.NOT_SERVED + ". Check the Gateway address in Settings > Providers",
+            G.NOT_SERVED + ". Check the Agent Tools address in Settings > Providers",
         ),
         (
             "Tico AI Gateway is unavailable, try again (upstream_unavailable)",
             G.UNAVAILABLE,
-            "Tico AI Gateway is unavailable, try again",
+            "Tico models are unavailable, try again",
         ),
-        (CLOUDFLARE_502, G.UNAVAILABLE, "Tico AI Gateway is unavailable, try again"),
+        (CLOUDFLARE_502, G.UNAVAILABLE, "Tico models are unavailable, try again"),
     ]
     for error, code, words in cases:
         assert G.run_code(error) == code, error
         assert G.run_status(code, error) == words, error
         assert (code in G.FINAL) is (code != G.UNAVAILABLE), "only an outage is worth asking again"
     assert all(G.out_of_credit(error) for error in OUT_OF_CREDIT)
+    assert G.rate_limited("Tico models: rate limited; retrying after the requested wait (rate_limited)")
+    # A runner from before the rename still says the old name.
     assert G.rate_limited("Tico AI Gateway: rate limited; retrying after the Gateway's requested wait (rate_limited)")
     assert not G.rate_limited(OUT_OF_CREDIT[0])
     assert G.run_code("Model error: context window exceeded") == ""
@@ -1169,7 +1171,7 @@ def test_a_request_the_gateway_refused_as_sent_is_not_retried(api, monkeypatch):
     machine, attempt = tico_run(api, monkeypatch)
     finish(api, machine, attempt, REFUSED.format(code=code, message=ERRORS[code][1]))
     status, job = ended(api, attempt)
-    focus = "The Tico AI Gateway refused the request as sent: " + ERRORS[code][1]
+    focus = "Tico models refused the request as sent: " + ERRORS[code][1]
     assert status["focus"] == f"{focus}. This run is saved for later", status["focus"]
     assert job == "uncertain" and status["state"] == "crashed"
 
@@ -1306,7 +1308,7 @@ def test_an_unavailable_gateway_says_try_again_and_keeps_a_run_that_acted(api, m
         machine["token"],
     )
     status, job = ended(api, attempt)
-    assert status["focus"].startswith("Tico AI Gateway is unavailable, try again"), status["focus"]
+    assert status["focus"].startswith("Tico models are unavailable, try again"), status["focus"]
     # Nothing ran: back in the queue. A run that had acted is kept for a person, as any interrupted run.
     assert (job, "back in the queue" in status["focus"]) == (("uncertain", False) if acted else ("queued", True))
 
@@ -1340,7 +1342,7 @@ def test_a_cloudflare_502_is_the_gateway_unavailable_not_a_usage_limit(api, monk
     machine, attempt = tico_run(api, monkeypatch)
     finish(api, machine, attempt, CLOUDFLARE_502, limited=True)
     status, job = ended(api, attempt)
-    assert job == "queued" and status["focus"].startswith("Tico AI Gateway is unavailable, try again"), status
+    assert job == "queued" and status["focus"].startswith("Tico models are unavailable, try again"), status
     assert "try 1 of 3" in status["focus"]
     with api.app.state.store.read() as c:
         row = c.execute("SELECT usage_reason FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
@@ -1384,7 +1386,7 @@ def test_a_gateway_outage_retries_a_run_a_few_times_without_holding_the_login(ap
         attempt = claim(api, machine, "ops")
         assert attempt and attempt["job_id"] == job_id
     assert job == "uncertain" and status["state"] == "crashed"
-    assert status["focus"] == "Tico AI Gateway is unavailable, try again. This run is saved for later"
+    assert status["focus"] == "Tico models are unavailable, try again. This run is saved for later"
 
 
 @pytest.mark.parametrize(
@@ -1402,7 +1404,7 @@ def test_a_gateway_outage_retries_a_run_a_few_times_without_holding_the_login(ap
             False,
             False,
             "uncertain",
-            "The Tico AI Gateway doesn't serve Tico models at its URL",
+            "Tico models aren't served at this Agent Tools URL",
         ),
         (
             "Tico AI Gateway is unavailable, try again (upstream_unavailable)",
@@ -1416,7 +1418,7 @@ def test_a_gateway_outage_retries_a_run_a_few_times_without_holding_the_login(ap
             True,
             False,
             "uncertain",
-            "Tico AI Gateway is unavailable, try again. This run is saved for later",
+            "Tico models are unavailable, try again. This run is saved for later",
         ),
     ],
 )
@@ -1464,7 +1466,7 @@ def test_a_reply_the_gateway_cut_off_is_posted_with_what_happened(api, monkeypat
     (runner-rs/src/hosts/pi.rs), so the bot never stops mid-sentence without a word."""
     machine, attempt = tico_run(api, monkeypatch)
     reply = (
-        "Hello there, friend\n\n(The Tico AI Gateway cut this reply off: Tico AI Gateway is unavailable, try "
+        "Hello there, friend\n\n(Tico models cut this reply off: Tico models are unavailable, try "
         "again (upstream_unavailable))"
     )
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "gateway"}, machine["token"])
@@ -1496,7 +1498,7 @@ def test_a_gateway_with_no_chat_endpoint_yet_reads_plainly(api, monkeypatch):
         fake.keys[KEY] = (404, {"error": {"message": "Not Found"}})
         shown = save(api, fake)
         assert shown["state"] == "not_ready" and shown["working"] is True
-        assert shown["message"].startswith("Not ready: the Gateway at this URL doesn't serve Tico models yet")
+        assert shown["message"].startswith("Not ready: Agent Tools at this URL doesn't serve Tico models yet")
         assert {r["id"]: r for r in get(api, "health")["checks"]}["gateway"]["status"] == "warn"
     put_bot_on(api, "ops", "tico-medium-1.0")
     machine = runner(api)
@@ -1517,7 +1519,7 @@ def test_a_gateway_with_no_chat_endpoint_yet_reads_plainly(api, monkeypatch):
     with api.app.state.store.read() as c:
         focus = H.status(c, "ops")["focus"]
     assert focus == (
-        "The Tico AI Gateway doesn't serve Tico models at its URL yet. Check the Gateway address in "
+        "Tico models aren't served at this Agent Tools URL yet. Check the Agent Tools address in "
         "Settings > Providers. This run is saved for later"
     ), focus
 
@@ -1531,7 +1533,7 @@ def test_a_404_on_another_model_is_not_blamed_on_the_gateway(api, monkeypatch):
     post(api, "chat/ops", {"text": "Use only the synthetic fixture"})
     finish(api, machine, claim(api, machine, "ops"), "404 status code (no body)")
     with api.app.state.store.read() as c:
-        assert "Tico AI Gateway" not in H.status(c, "ops")["focus"]
+        assert "Tico models" not in H.status(c, "ops")["focus"]
 
 
 def test_the_servers_default_gateway_url_does_not_hide_the_saved_one(api, monkeypatch):

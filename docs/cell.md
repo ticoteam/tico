@@ -184,12 +184,12 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
 
 ### Rules
 
-- **Secrets come only from files.** These are the client secret, the Gateway invite, the backup key, the KMS access
+- **Secrets come only from files.** These are the client secret, the Agent Tools invite, the backup key, the KMS access
   key and the tunnel token. Each file must be readable by its owner only (mode 0600 or stricter). Secrets never appear in argv, and never
   on stdout: every detail and log line is scrubbed. They are written only to the company's `.env` (0600).
 - **Every command is idempotent.** Running `add` again with the same settings changes nothing and gives the same answer
   (`changed: false`). Running it with new settings, such as a rotated client secret, applies them. An optional input
-  that is left out keeps its saved value: the release, memory, Gateway invite, backup settings,
+  that is left out keeps its saved value: the release, memory, Agent Tools invite, backup settings,
   aliases and carried settings (`--env-file`). A
   failed `add` leaves the company in place, so the same `add` resumes it. `add` never changes a company's release:
   `--version` with another release is refused (`use_update`), since a new release migrates the database.
@@ -429,7 +429,7 @@ python3 -m setup cell add --company ticoteam --own-domain --domain hub.tico.team
   sets it: see Live chat pages), `TICO_BLOB_BUCKET`, `TICO_BLOB_REGION`, `TICO_INBOUND_KEY`,
   `TYPESAFE_API_KEY`, `TICO_STALE_REVIEW`, `TICO_SUPPORT_ACCESS`, `TICO_OIDC_ALLOWED_DOMAINS`. They are kept in
   `extra.env` (0600) and added to `.env` on every `add` and `update`. The cell refuses (lists in `ignored`, never
-  keeps) every key it writes with a value, the keys a later `add` reads back from `.env` (team name, owner, Gateway
+  keeps) every key it writes with a value, the keys a later `add` reads back from `.env` (team name, owner, Agent Tools
   invite, owner link, backup), its sign-in, network, preset and support keys, and the ones that belong
   to a single-company install: `CLOUDFLARE_TUNNEL_TOKEN`, `COMPOSE_PROFILES`, `COMPOSE_PROJECT_NAME`,
   `TICO_UPDATER_URL`, `TICO_UPDATES`, `TICO_CELL`, `TICO_TAG`, `TICO_PORT`, `TICO_EXPECTED_AWS_ACCOUNT`,

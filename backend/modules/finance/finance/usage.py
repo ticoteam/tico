@@ -288,16 +288,16 @@ def _post_one(ctx: Ctx, snap: Mapping[str, object], by: str) -> list[dict[str, o
                 item: dict[str, object] = {
                     "account_id": account,
                     "amount": part,
-                    "description": f"Tico AI Gateway, {month}",
+                    "description": f"Tico Agent Tools, {month}",
                 }
                 if mate:
                     item["tags"] = {"teammate": mate}
                 lines.append(item)
                 touched.append((account, mate))
-            lines.append({"account_id": ids[CREDIT], "amount": -delta, "description": f"Tico AI Gateway, {month}"})
+            lines.append({"account_id": ids[CREDIT], "amount": -delta, "description": f"Tico Agent Tools, {month}"})
             entry = {
                 "date": _entry_day(ctx, month, as_of),
-                "memo": f"Tico AI Gateway usage, {month}",
+                "memo": f"Agent Tools usage, {month}",
                 "source": "usage",
                 "source_id": prefix + sid,
                 "lines": lines,

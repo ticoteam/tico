@@ -627,7 +627,7 @@ def _build_active(
             seen_subjects.add(("login", hid))
             until = str(row["until_at"] or "")
             label = (
-                "Tico AI Gateway"
+                "Tico models"
                 if hid == "gateway"
                 else "Shared subscription"
                 if hid.startswith("sub:")

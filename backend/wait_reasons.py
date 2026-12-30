@@ -55,11 +55,11 @@ REASONS: dict[str, Reason] = {
     # A task made from a draft an agent wrote in setup (backend/setup_drafts.py).
     "draft_wait": _r("Its draft from setup waits for your approval", RUNS, "a setup draft's approval"),
     "draft_needs_plan": _r(
-        "Its draft from setup runs on your connected plan, never on Gateway credit", RUNS, "a connected plan"
+        "Its draft from setup runs on your connected plan, never on Tico credit", RUNS, "a connected plan"
     ),
     # Before the owner connects a plan in setup, agents wait for it (setup_drafts.plan_owed).
     "needs_plan": _r(
-        "Agents start once you connect your plan in setup, never on Gateway credit", RUNS, "a connected plan"
+        "Agents start once you connect your plan in setup, never on Tico credit", RUNS, "a connected plan"
     ),
     # The task was given to this bot while another bot's turn on it was out (execution.turn_moved_on).
     "task_turn_out": _r(
@@ -134,7 +134,7 @@ REASONS: dict[str, Reason] = {
     # A person limited the bot's claims to one task (execution.scoped_sql): the rest waits for the scope's release.
     "scoped": _r("Limited to one task: its other work starts when the limit is lifted", BOT_SETTINGS, "a scope"),
     "cooling_off": _r(
-        "Waiting out its model plan's usage limit, or a Tico AI Gateway outage, before it tries again",
+        "Waiting out its model plan's usage limit, or a Tico models outage, before it tries again",
         SWITCH_MODEL,
         "a usage limit",
     ),
@@ -153,9 +153,7 @@ REASONS: dict[str, Reason] = {
     "sign_in_rejected": _r("Its model sign-in was rejected on {computer}", COMPUTERS, "sign-in"),
     # The computer read a plan's sign-in as ready, and no plan signs it in now (execution.signed_in_by_lapsed_plan).
     "sign_in_missing": _r("Its model is not signed in on {computer}", COMPUTERS, "sign-in"),
-    "gateway_disconnected": _r(
-        "Reconnect the Tico AI Gateway to start relationship turns", COMPUTERS, "the Tico AI Gateway"
-    ),
+    "gateway_disconnected": _r("Reconnect Tico Agent Tools to start relationship turns", COMPUTERS, "Tico Agent Tools"),
     "model_key_missing": _r(
         "Grant the relationship worker an API key for its model in Credentials", COMPUTERS, "a model API key"
     ),
@@ -166,13 +164,12 @@ REASONS: dict[str, Reason] = {
     ),
     # A Tico model runs only where bots run as their own user (execution.claim_refusal): the bot waits, it never fails.
     "not_isolated": _r(
-        "{computer} can't run Tico Gateway work (it needs Tico's Docker runner): it waits for another "
-        "model or computer",
+        "{computer} can't run Tico models (they need Tico's Docker runner): it waits for another model or computer",
         BOT_SETTINGS,
-        "a computer that runs Tico Gateway work",
+        "a computer that runs Tico models",
     ),
     "isolation_unknown": _r(
-        "{computer} hasn't said it can run Tico Gateway work: it waits until its runner is updated",
+        "{computer} hasn't said it can run Tico models: it waits until its runner is updated",
         COMPUTERS,
         "a runner update",
     ),

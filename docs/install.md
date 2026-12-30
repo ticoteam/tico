@@ -128,18 +128,18 @@ a local server, with no Open link.
 
 `--recommended` is the quick start with two more choices saved, and takes the same options. Bots run on **your Claude
 and ChatGPT subscriptions only** (`TICO_MODELS_PRESET=subscriptions`): they wait for a sign-in on their computer and
-never spend the Gateway unless you pick a Tico model for one. [Choose how bots get their
+don't use Tico models. [Choose how bots get their
 models](ai-gateway.md#choose-how-bots-get-their-models) has the four choices. It writes
 `TICO_INSTALL_PRESET=recommended` and `TICO_MODELS_PRESET=subscriptions` into `.env`; the server reads them on its first
 start only.
 
-You need no invite or Gateway key. To use the Tico AI Gateway later, connect it in the app
+You need no invite or Agent Tools key. To use Tico Agent Tools later, connect it in the app
 ([Connect a self-run server](ai-gateway.md#connect-a-self-run-server-through-your-tico-company)).
 
 **Only for operators who run installs for other people** (such as Tico's own team). Both values below go in the
 installer's environment, and the installer never prints them:
 
-- `TICO_GATEWAY_INVITE` connects the Gateway on Tico's first start, for Tico's own services such as decide and search.
+- `TICO_GATEWAY_INVITE` connects Agent Tools on Tico's first start, for Tico's own services such as decide and search.
   `--offline` refuses it.
 - `TICO_SETUP_HANDOFF` is a one-time setup secret. With it, the owner's own coding agent can finish a server Tico hosts
   with no one signed in. The secret is 32 to 128 letters, digits, `-` and `_`, and is never saved: the server gets only
@@ -170,8 +170,8 @@ The first run is a short chat with Tico, the same on every install ([First-run s
    and their first drafts in the Inbox.
 
 Bots need a computer and a plan or key to run. Until a provider is ready a bot says "Add an AI provider", and
-**Settings > Providers** adds one. With a gateway key from Tico, the [Tico AI Gateway](ai-gateway.md) card there adds
-the Tico picks (level, Fast, version). Other harnesses use their own terminal sign-in; API credentials and profiles are
+**Settings > Providers** adds one. [Tico Agent Tools](ai-gateway.md) there adds
+pay-as-you-go tools, not a model. Other harnesses use their own terminal sign-in; API credentials and profiles are
 explained in [Harnesses](harnesses.md). Choose a bot's model in **Settings > Agents**.
 
 ### Your first result
@@ -184,7 +184,7 @@ like the one above.
 a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No GitHub account, outside Tool or real company data.
 
 1. **Check the AI provider is ready** before any real work. Open **Settings > Status > Health > Details**: **Models** should read "Codex is signed
-   in." (or Claude Code), or "Agents run on Tico AI Gateway until Claude Code is signed in." while the Gateway runs the bots
+   in." (or Claude Code), or "Agents run on Tico models until Claude Code is signed in." while Tico models run the bots
    meanwhile. "No AI provider is chosen yet" or "No online computer is signed in to your model" means stop and follow
    [First-result recovery](#first-result-recovery). Runs cost what your provider charges; [Usage](usage.md) shows the estimate.
    With no spending limit set (the default) there is no cap. A bot that reaches an hourly, daily, weekly or monthly limit (its own, its group's or the team's) takes no new work
@@ -275,7 +275,7 @@ The server answers on this computer only: compose publishes the port on `127.0.0
 sign-in refuses to start. A public address always needs sign-in.
 
 Bots' pages and SVG show as **Open** cards here: they need a separate address to show inline. Turn on
-[Tico file hosting](files.md#tico-file-hosting) in **Settings → Providers → Tico Gateway** and they show inline from your `ticofiles.com`
+[Tico file hosting](files.md#tico-file-hosting) in **Settings → Providers → Agent Tools** and they show inline from your `ticofiles.com`
 address; nothing has to reach this computer ([Visuals](visuals.md#self-hosting)).
 
 ### Add a domain and sign-in later
@@ -340,7 +340,7 @@ uses it signs in as you, the owner.
 
 - A computer that runs bots must be on the tailnet too. The one the installer added on the server keeps working.
 - Services on the internet cannot call you, so direct [webhooks](webhooks.md) and the GitHub App's webhook do not arrive.
-  [Webhooks through Tico Gateway](webhooks.md#through-tico-gateway) do, because your server collects them.
+  [Webhooks through Tico Agent Tools](webhooks.md#through-tico-agent-tools) do, because your server collects them.
 - [Cloud Burst](cloud-machines.md#your-own-server-with-cloud-burst) needs a public `https://` address.
 
 Any other HTTPS reverse proxy on the server works the same way: point it at `127.0.0.1:8765` and set the same five
@@ -549,7 +549,7 @@ life of the server: use a client secret you can rotate. Progress is in `/var/log
 |---|---|---|
 | `oidc` | `TICO_OIDC_ISSUER`, `TICO_OIDC_CLIENT_ID`, `TICO_OIDC_CLIENT_SECRET`; optionally `TICO_OIDC_ALLOWED_DOMAINS` (comma-separated, such as `acme.com`) and `TICO_OIDC_LABEL` (the provider's name: a signed-out browser then gets a page with one "Sign in with <label>" button instead of going straight to the provider) | Google, Okta, Microsoft Entra or any OpenID Connect provider. Register `https://<TICO_DOMAIN>/auth/callback` as the redirect URI with the provider. The setup wizard's `--auth oidc --issuer <url> --client-id <id>` takes any issuer, with the secret from `TICO_OIDC_CLIENT_SECRET` in the environment and `--signin-label` for the button. On a server Tico hosts (`--hosted`), the owner sign-in link below stays as break-glass beside it (`TICO_OWNER_LINK_HASH`): it never calls the issuer, so the owner gets in while the issuer is down, and people already signed in stay signed in. |
 | `cloudflare` | `TICO_ACCESS_ISSUER`, `TICO_ACCESS_AUDIENCE` | Cloudflare Access in front of the tunnel |
-| `owner-link` | `TICO_HOSTED` (`own` or `invited`), `TICO_OWNER_EMAIL`; `TICO_OWNER_LINK_HASH` for the first link | Only for a server Tico hosts, on an https domain name (the server refuses to start on an IP address). The owner signs in once with a link our team sends (`/auth/owner-link#<secret>`): it works once, and for a week at most. The setup wizard writes it with `--hosted own|invited --hosted-zone <zone>` (the domain must be under that zone) to a 0600 file and never prints it; `python3 -m setup owner-link --domain <domain> [--sign-out]` makes a new one, the old unused one stops working, and `--sign-out` also ends the owner's sessions. `--preset recommended` adds the [recommended setup](#recommended-setup)'s choices and the server's own computer; with it, the wizard's `--no-support` also turns Tico Support off on the server (`TICO_SUPPORT=off`), and every later re-run keeps it off; the Gateway invite comes from `TICO_GATEWAY_INVITE` on each run and goes only to the server, never into setup's saved copy of the `.env`. The same holds for the setup handoff: `TICO_SETUP_HANDOFF` in the installer's environment (Tico's team passes it) reaches the server only as its hash, `TICO_SETUP_HANDOFF_HASH`, and the owner's agent trades the secret once for a token ([connect-an-agent.md](connect-an-agent.md#handed-over-from-setup)). |
+| `owner-link` | `TICO_HOSTED` (`own` or `invited`), `TICO_OWNER_EMAIL`; `TICO_OWNER_LINK_HASH` for the first link | Only for a server Tico hosts, on an https domain name (the server refuses to start on an IP address). The owner signs in once with a link our team sends (`/auth/owner-link#<secret>`): it works once, and for a week at most. The setup wizard writes it with `--hosted own|invited --hosted-zone <zone>` (the domain must be under that zone) to a 0600 file and never prints it; `python3 -m setup owner-link --domain <domain> [--sign-out]` makes a new one, the old unused one stops working, and `--sign-out` also ends the owner's sessions. `--preset recommended` adds the [recommended setup](#recommended-setup)'s choices and the server's own computer; with it, the wizard's `--no-support` also turns Tico Support off on the server (`TICO_SUPPORT=off`), and every later re-run keeps it off; the Agent Tools invite comes from `TICO_GATEWAY_INVITE` on each run and goes only to the server, never into setup's saved copy of the `.env`. The same holds for the setup handoff: `TICO_SETUP_HANDOFF` in the installer's environment (Tico's team passes it) reaches the server only as its hash, `TICO_SETUP_HANDOFF_HASH`, and the owner's agent trades the secret once for a token ([connect-an-agent.md](connect-an-agent.md#handed-over-from-setup)). |
 | unset (or `none`) | nothing; leave `TICO_DOMAIN` unset | The quick start. The server answers on `http://127.0.0.1:8765` and the owner signs in with the token from `docker compose exec server cat /data/local-owner.token` (`Authorization: Bearer <token>`, or `GET /api/v2/local-signin?token=...`). With `TICO_DOMAIN` set, the server refuses to start. |
 
 The owner is the first human on the roster; add the others in the app. The wizard writes these settings; to change
@@ -718,20 +718,20 @@ curl -fsSL https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh 
 
 ### Wake on webhook
 
-A server you run yourself may be off or asleep when a webhook arrives. An address [through Tico Gateway](webhooks.md#through-tico-gateway)
+A server you run yourself may be off or asleep when a webhook arrives. An address [through Tico Agent Tools](webhooks.md#through-tico-agent-tools)
 keeps the call at Tico HQ until the server is back, but nothing starts the server. A **wake address** does: an https address
 you run that turns the server on, such as a cloud function that starts your VM or a script on your home router.
 
 It is for servers you run. A server Tico hosts is woken by Tico already.
 
-When a call has waited at the Gateway for more than a minute, Tico HQ posts `tico.wake` to your address, at most once every 10
+When a call has waited at Agent Tools for more than a minute, Tico HQ posts `tico.wake` to your address, at most once every 10
 minutes:
 
 ```json
 {"type": "tico.wake", "install": "acme", "pending": 3, "oldest_received_at": "2026-10-25T10:00:00Z"}
 ```
 
-Set it as the owner, with the Tico Gateway connected in Settings → Providers:
+Set it as the owner, with Tico Agent Tools connected in Settings → Providers:
 
 ```
 tico relay wake-url set https://wake.acme.example/start-tico
@@ -860,8 +860,8 @@ run token, and asks the runner for its bot's GitHub token over a local socket. B
 one another, except for Tico model turns and turns on a harness that keeps no shared sign-in file (pi): each such
 turn uses its own temporary OS user from a pool of 64, in the same workspace group. Each checkout and worktree has a
 group of its own too, and a leased turn is let into only the checkouts its turn runs in. A sibling bot cannot read that turn's process environment, open file descriptors or
-private temporary files, or use its Gateway connection, even with its relay pass. The workspace remains shared;
-owner-only workspace files are made available through the group, and files a Gateway turn creates return to the
+private temporary files, or use its connection to Tico, even with its relay pass. The workspace remains shared;
+owner-only workspace files are made available through the group, and files a Tico model turn creates return to the
 ordinary bot user when it ends. The runner revokes the connection, kills leftover processes and cleans temporary
 files before reusing a user; an incomplete cleanup keeps that user out of the pool until restart. Turns on Claude
 Code, Codex and Antigravity still run as `bot`, because their sign-in files are
@@ -1120,7 +1120,7 @@ itself; cloudflared cannot, so with a tunnel the `hold` service sits between the
 configure). After an update the updater also recreates Caddy itself, a moment in which new connections are refused.
 
 A server Tico hosts (`TICO_HOSTED`) never follows new releases by itself either. Tico support can schedule a release
-for it: the server reads it from Tico HQ with its Gateway key every 15 minutes, waits until no bot turn runs (two hours
+for it: the server reads it from Tico HQ with its Agent Tools key every 15 minutes, waits until no bot turn runs (two hours
 at most), and updates through the same updater as **Update now**. Settings and Health say "Tico will update this server
 to vX when idle" meanwhile. A failed or rolled-back update is reported to support and is not tried again until they
 schedule it again. A self-run server never asks.

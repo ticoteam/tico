@@ -717,7 +717,7 @@ def window(notice):
     if gateway.out_of_credit(notice):
         return "Tico models paused, out of credit"
     if gateway.rate_limited(notice):
-        return "Tico AI Gateway rate limit"
+        return "Tico models rate limit"
     if capacity(notice):
         return CAPACITY_KIND
     if credit_refusal(notice) or BILLING_LIMIT_RE.search(notice or ""):

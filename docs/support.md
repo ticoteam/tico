@@ -41,7 +41,7 @@ order.
 | Field | |
 |---|---|
 | Message | Required, up to 4000 characters. Plain text. |
-| Email and install details | Your account's email, the version and the install ID go with a message that starts a new ticket. From the desktop app, the app's own version goes with them, labelled apart from the server's. When the Gateway and HQ share an HTTPS origin, the server uses the Gateway key to authenticate the install to HQ over a direct connection. |
+| Email and install details | Your account's email, the version and the install ID go with a message that starts a new ticket. From the desktop app, the app's own version goes with them, labelled apart from the server's. When Agent Tools and HQ share an HTTPS origin, the server uses the Agent Tools key to authenticate the install to HQ over a direct connection. |
 | Diagnostics | Off by default. The paperclip (Attach diagnostics) opens **Review and edit**; once attached, a **Diagnostics** line above the box has **Review** and **×** to remove it. Report this attaches them on its own. |
 | Computer performance | In Review and edit: how much of each computer's performance history goes with the diagnostics: None, 1 day (the default), 7 days or 14 days. Computers and bots are relabelled as everywhere else in the bundle. |
 | Review and edit | Inspect the exact JSON, remove sections, or edit fields. **Check edits** validates and redacts again; **Use diagnostics** attaches the reviewed result. |

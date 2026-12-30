@@ -100,7 +100,7 @@ Track each line on the close page as **not started**, **in progress**, **blocked
      twice: list it as a recovery for `pay-bills-and-buy`.
    - Billing against revenue: `reconcile-billing-to-the-books`.
    - Payroll liabilities against the payroll provider's report.
-   - Gateway credit (the prepaid balance AI usage draws down) against the Gateway's own balance.
+   - Agent Tools credit (the prepaid balance AI usage draws down) against Agent Tools' own balance.
    - Sales tax payable against `tico finance report sales_tax` if you may read it.
 8. **Each difference becomes reconciling items**, classified timing, adjustment or investigate, with an owner and an
    age (`references/reconciliations.md`).

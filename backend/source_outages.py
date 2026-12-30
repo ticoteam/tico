@@ -146,7 +146,7 @@ def sync(c, settings):
         source = login_holds.key(hold['runner_id'], hold.get('profile'), hold['runtime'])
         count = counts.get((hold['runner_id'], hold.get('profile') or '', hold['runtime']), 0)
         kind = (
-            'Tico AI Gateway'
+            'Tico models'
             if hold.get('profile') == login_holds.GATEWAY
             else f"{hold['runtime'].capitalize()} "
             + ('provider capacity' if hold.get('capacity') else 'subscription quota')

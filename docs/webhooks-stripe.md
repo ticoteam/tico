@@ -5,7 +5,7 @@ invoice payment. The background is on [Webhooks](webhooks.md).
 
 You need: a Stripe account where you can add webhook endpoints, a bot for the automation (this page uses `billing-specialist`), and a server
 Stripe can reach. If yours is a laptop or sits behind a firewall, use an
-[address through Tico Gateway](webhooks.md#through-tico-gateway) in step 1.
+[address through Tico Agent Tools](webhooks.md#through-tico-agent-tools) in step 1.
 
 Stripe has separate test and live modes, each with its own endpoints and signing secrets. Do this once in test mode first, then
 again in live mode with a second Tico webhook.

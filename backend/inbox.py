@@ -1926,8 +1926,7 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
     with store.read_transaction() as c:
         found = rules_of(c, me)
         hiding = _hiding(store, c, me, found["rules"])
-        rewrite_models = inbox_rewrite.models_for(c, auth, who, store.settings)
-        rewrite_pools = inbox_rewrite.pools_for(c, auth, who, store.settings)
+        rewrite_models, rewrite_pools = inbox_rewrite.offered(c, auth, who, store.settings, found["rewrite"])
         rewrite_status = inbox_rewrite.recent_plan_status(store, c, me, found["rewrite"])
     out: dict[str, Any] = {
         "rules": found["rules"],
@@ -2097,6 +2096,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                     },
                 )
                 inbox_rewrite.forget_viewer(deps.store, me, c=c)
+        rewrite_models, rewrite_pools = inbox_rewrite.offered(c, auth, who, deps.store.settings, next_rewrite)
         out: dict[str, Any] = {
             "rules": next_text,
             "previous_rules": next_prev,
@@ -2104,8 +2104,8 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             "changed": changed,
             **hiding,
             "rewrite": next_rewrite,
-            "rewrite_models": inbox_rewrite.models_for(c, auth, who, deps.store.settings),
-            "rewrite_pools": inbox_rewrite.pools_for(c, auth, who, deps.store.settings),
+            "rewrite_models": rewrite_models,
+            "rewrite_pools": rewrite_pools,
         }
         if still_unset:
             out["rewrite_unset"] = True

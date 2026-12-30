@@ -55,16 +55,16 @@ A person starts a bot's Dream from its page; nothing starts one on a schedule. S
 
 ## Which AI answered
 
-A job that asks Decide, Tico's question-answering model, shows which route answered. Decide tries the [Tico AI Gateway](ai-gateway.md) first, then your own key, then your company's AI provider. This page and the list change none of that. They only show which route answered. Learn also asks Decide; its counts and cost appear in Maintenance.
+A job that asks Decide, Tico's question-answering model, shows which route answered. Decide tries [Tico Agent Tools](ai-gateway.md) first, then your own key, then your company's AI provider. This page and the list change none of that. They only show which route answered. Learn also asks Decide; its counts and cost appear in Maintenance.
 
 | Pill | Meaning |
 |---|---|
-| **AI: Gateway** | The Tico AI Gateway answered. |
+| **AI: Agent Tools** | Tico Agent Tools answered. |
 | **AI: Company key** | Your own key answered. |
 | **AI: Company AI** | Your company's AI provider answered. |
 | **Uses AI** | The job has not asked Decide yet. |
 
-When the Gateway did not answer, a line under the pill says what ran instead and why, for example **Ran on your own key: Gateway unavailable** or **Ran on company AI: Gateway refused the key**. The pill follows the most recent run that asked Decide. A run that found nothing to ask does not change it.
+When Agent Tools did not answer, a line under the pill says what ran instead and why, for example **Ran on your own key: Agent Tools unavailable** or **Ran on company AI: Agent Tools refused the key**. The pill follows the most recent run that asked Decide. A run that found nothing to ask does not change it.
 
 **$ this month** adds up what the job's Decide calls cost since the first of the month (UTC). The job shares the team's monthly Decide cap with the other Decide users, so the figure is one slice of that cap.
 
@@ -88,7 +88,7 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | **Books watch** | Reads runway, unusual spend, duplicate charges, price increases and unused subscriptions in plain code and opens one "Watch" task for the [Finance Owner](bookkeeper.md) only when something new is found. Not a switch: the Finance Owner's pause stops it. | Daily | a Finance Owner bot |
 | **Rules digest** | Once a week, opens the Finance Owner's "Rules digest" task for the posting rules made in the last seven days. No new rules is a quiet run. Not a switch. | Weekly | a Finance Owner bot |
 | **Goal colours** | Works out every goal's colour again as its data ages. | Hourly |  |
-| **Gateway key check** | Asks the Tico AI Gateway whether this server's key still works and how much of the month's cap is used. | Hourly | a Gateway key |
+| **Agent Tools key check** | Asks Tico Agent Tools whether this server's key still works and how much of the month's cap is used. | Hourly | an Agent Tools key |
 | **Billing check** | Reads HQ's nightly billing check for the owner's Health page. | Hourly | HQ's staff key (Tico's own server) |
 | **Release and feed check** | Checks for a new Tico release and fetches subscribed updates. | Every 10 seconds; a new release is looked for every 6 hours |  |
 | **Directory sync** | Brings people in from the company directory. | Hourly, or the interval you set; "Off: no directory connected" until you connect one | a directory connected |
@@ -99,16 +99,16 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | **Skill usage** | Folds skill uses into daily counts for Library › Skills and deletes raw uses, and the daily counts of skills outside the directory, older than 90 days. | Hourly | |
 | **Tasks reading** | Checks the rules that hold at all times over every open task (each waits on something, each bot's turn has a run, a wake or a next try) and counts the tasks on a retry, with a manager, with a person or unable to run, for Health. Plain code: no model, no wake. | Hourly | |
 | **Production checks** | Reads a few production invariants in plain code and shows each failing one on Health. | Every 15 minutes | |
-| **Skill screening** (AI) | Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it, a few a pass, oldest first. With no Gateway, the team's own model screens. Mandatory: no switch, and no other model answers when it fails. See [Skills](skills.md#screening). | As skills are proposed | a skill proposal |
+| **Skill screening** (AI) | Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it, a few a pass, oldest first. With no Agent Tools, the team's own model screens. Mandatory: no switch, and no other model answers when it fails. See [Skills](skills.md#screening). | As skills are proposed | a skill proposal |
 | **Tico company heartbeat** | Tells app.tico.dev this server's version once a day. | Daily | a linked Tico company |
 | **Scheduled update** | Updates a hosted server to the release Tico support scheduled, once no bot turn runs. | Every minute | a hosted server |
 | **Outside text check** | Screens outside text a restart left waiting. | Every 10 seconds | |
-| **Finance upkeep** | Posts Finance's waiting events, Gateway usage and prepaid costs, ends expired holds, watches documents and opens next month's period. | Every 10 seconds | |
+| **Finance upkeep** | Posts Finance's waiting events, Agent Tools usage and prepaid costs, ends expired holds, watches documents and opens next month's period. | Every 10 seconds | |
 | **Hourly deadlines** | Turns off a webhook that failed for five days, retires replaced computers, hands a person a support ticket or screened item that waited an hour, and keeps unsent a held write nobody decided in time. | Hourly | |
-| **Tico Cloud check** | Reads this company's Tico Cloud access from HQ and renews its file hosting keys. | Every minute on Tico Cloud, else hourly | a Gateway key |
+| **Tico Cloud check** | Reads this company's Tico Cloud access from HQ and renews its file hosting keys. | Every minute on Tico Cloud, else hourly | an Agent Tools key |
 | **Workspace key check** | Checks a pending or failing Google Workspace key again until it works or its hour is up. | Every 10 seconds | a Workspace key |
 | **Inbound mail** | Brings in mail and bills from HQ, and deletes inbound mail older than 90 days. | Every 15 seconds | |
-| **Gateway webhooks** | Brings in webhooks and Tico notices waiting at Tico Gateway. | Every 15 seconds with a relay, else every minute | a Gateway key |
+| **Agent Tools webhooks** | Brings in webhooks and Tico notices waiting at Tico Agent Tools. | Every 15 seconds with a relay, else every minute | an Agent Tools key |
 | **Physical mail** | Reads and routes letters the mail relay and the mail-intake inbox kept. | Every minute | physical mail received |
 | **Letters sync** | Sends approved letters and follows each one until it is delivered. | Every 30 seconds | a letter sent |
 | **Sleep when idle** | Asks HQ to put this server to sleep once nobody has used it for the set time. | Every 5 minutes; every minute on a cell | sleep set, or a cell |
@@ -116,7 +116,7 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 
 Every row shows its last run. **Meeting notes sync** and **Document sync** record one run per pass, and **Start fresh when the topic changes** one per check.
 
-Not listed, because they are not timed jobs of their own: the automations engine (its runs are each automation's own), the workers that send webhooks and sync Finance's bank, books and Gateway (they act on queued work and show it on that work's page), the one-off backfills a release runs once, and the restart of a worker that stopped.
+Not listed, because they are not timed jobs of their own: the automations engine (its runs are each automation's own), the workers that send webhooks and sync Finance's bank, books and Agent Tools (they act on queued work and show it on that work's page), the one-off backfills a release runs once, and the restart of a worker that stopped.
 
 ## If a row looks wrong
 

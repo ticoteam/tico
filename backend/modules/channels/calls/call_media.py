@@ -597,14 +597,14 @@ def transcribe(base, key, audio, *, model=TRANSCRIBE_MODEL, language=TRANSCRIBE_
 
     status, answer = ask(model)
     if model != TRANSCRIBE_FALLBACK and _unknown_model(status, answer):
-        log.warning("The Gateway does not know speech-to-text model %s; using %s", model, TRANSCRIBE_FALLBACK)
+        log.warning("Agent Tools does not know speech-to-text model %s; using %s", model, TRANSCRIBE_FALLBACK)
         status, answer = ask(TRANSCRIBE_FALLBACK)
     if status != 200:
-        raise MediaUnavailable(f"The Gateway's speech-to-text answered {status}", status)
+        raise MediaUnavailable(f"Agent Tools' speech-to-text answered {status}", status)
     try:
         text = json.loads(answer).get("text")
     except (ValueError, AttributeError):
-        raise MediaUnavailable("The Gateway's speech-to-text answer was not JSON") from None
+        raise MediaUnavailable("Agent Tools' speech-to-text answer was not JSON") from None
     return str(text or "").strip()
 
 
@@ -678,7 +678,7 @@ async def speech_frames(base, key, sentences, voice, first_chunk, *, request_sta
     try:
         url = G.safe_base(base + "/audio/speech")
     except ValueError:
-        raise MediaUnavailable("The Gateway's speech URL is not allowed") from None
+        raise MediaUnavailable("Agent Tools' speech URL is not allowed") from None
     headers = {
         "Authorization": "Bearer " + key,
         "Accept": "audio/pcm",
@@ -786,7 +786,7 @@ async def _sentence_frames(client, url, headers, text, voice, first_chunk, reque
         async with client.stream("POST", url, headers=headers, json=body, follow_redirects=False) as response:
             status = response.status_code
             if status != 200:
-                raise MediaUnavailable(f"The Gateway's text-to-speech answered {status}", status)
+                raise MediaUnavailable(f"Agent Tools' text-to-speech answered {status}", status)
             named = response.headers.get("X-Audio-Sample-Rate", "").strip()
             rate = int(named) if named.isascii() and named.isdigit() and len(named) <= 5 else G.SPEECH_RATE
             if not 8000 <= rate <= 96000:
@@ -799,7 +799,7 @@ async def _sentence_frames(client, url, headers, text, voice, first_chunk, reque
                     first_chunk()
                 received += len(chunk)
                 if received > G.RELAY_LIMIT:
-                    raise MediaUnavailable("The Gateway's speech answer was too large", status)
+                    raise MediaUnavailable("Agent Tools' speech answer was too large", status)
                 data = tail + chunk
                 whole = len(data) - len(data) % 2
                 for at in range(0, whole, frame_bytes):
@@ -807,11 +807,11 @@ async def _sentence_frames(client, url, headers, text, voice, first_chunk, reque
                         yield frame
                 tail = data[whole:]
             if not received or received % 2:
-                raise MediaUnavailable("The Gateway's text-to-speech answered with invalid audio", status)
+                raise MediaUnavailable("Agent Tools' text-to-speech answered with invalid audio", status)
             for frame in pcm.frames(b"", final=True):
                 yield frame
     except httpx.HTTPError as exc:
-        raise MediaUnavailable("The Gateway's speech connection stopped", status) from exc
+        raise MediaUnavailable("Agent Tools' speech connection stopped", status) from exc
 
 
 _VOICES = {}  # Gateway base -> (when read, the voice names)

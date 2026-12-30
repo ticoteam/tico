@@ -84,7 +84,7 @@ SCHEMAS.update(
                 "sign_in": {"type": "boolean", "description": "The model has no working sign-in on this computer"},
                 "until": {"type": "string", "description": "When the provider's hold on its payer ends"},
                 "warning": {"type": "string", "description": "A sign-in that works now but needs attention"},
-                "gateway": {"type": "string", "description": "Its turns run on the Tico Gateway until it is signed in"},
+                "gateway": {"type": "string", "description": "Its turns run on Tico models until it is signed in"},
             },
             required=["can_run", "applicable", "computer", "runtime"],
         ),
@@ -664,7 +664,7 @@ SCHEMAS.update(
                 "compact_default": {"type": ["integer", "null"]},
                 "served": {
                     "type": "boolean",
-                    "description": "A provider the company turned on runs it (OpenRouter runs every pi model)",
+                    "description": "A provider the company turned on runs it (OpenRouter runs every pi model). A Tico model only where the company already uses one",
                 },
                 "maker": "s",
                 "description": "s",
@@ -675,7 +675,7 @@ SCHEMAS.update(
                 },
                 "tier": {
                     **obj({"level": "n", "fast": "b", "version": "s", "auto": "b"}),
-                    "description": "A Tico Gateway tier's version: its level (gateway.levels), fast or not",
+                    "description": "A Tico model tier's version: its level (gateway.levels), fast or not",
                 },
             },
             required=["id", "label"],
@@ -712,7 +712,7 @@ SCHEMAS.update(
                         "levels": items(obj({"id": "s", "name": "s"})),
                         "tiers": {
                             "type": "object",
-                            "description": "Each Tico Gateway tier by id",
+                            "description": "Each Tico model tier by id",
                             "additionalProperties": obj(
                                 {
                                     "name": "s",

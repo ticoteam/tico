@@ -829,7 +829,7 @@ describe('Settings: a part drawn above others is read before they show', () => {
     await waitFor(() => expect(finish).toBeTruthy());
     await waitFor(() => expect(queryClient.getQueryData(subscriptionsQuery.queryKey)).toBeTruthy());
     expect(screen.queryByRole('region', { name: 'Your pool' })).toBeNull();
-    await act(async () => finish(ok({ decide: { label: 'Tico AI Gateway' } })));
+    await act(async () => finish(ok({ decide: { label: 'Tico Agent Tools' } })));
     expect(await screen.findByRole('region', { name: 'Decide' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Your pool' })).toBeTruthy();
   });

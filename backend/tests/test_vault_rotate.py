@@ -89,7 +89,7 @@ def fill(store):
     app, directory = github(store, store.settings)
     details = {"accountNumber": "000123456789", "routingNumber": "000000001"}
     with store.transaction() as c:
-        keep_service(c, cipher, "gateway-key", "Tico AI Gateway key", "gw-synthetic-123", "tico", "gateway")
+        keep_service(c, cipher, "gateway-key", "Agent Tools key", "gw-synthetic-123", "tico", "gateway")
         keep_service(
             c, cipher, "fin-details", "Payee", json.dumps(details, sort_keys=True), "tico", "finance", reference=False
         )
@@ -339,7 +339,7 @@ def test_a_new_company_with_kms_never_makes_a_key_file(company):
     vault = server_vault(company, kms)
     app, directory = github(company, company.settings, vault)
     with company.transaction() as c:
-        keep_service(c, vault.cipher, "gateway-key", "Tico AI Gateway key", "gw-synthetic", "tico", "gateway")
+        keep_service(c, vault.cipher, "gateway-key", "Agent Tools key", "gw-synthetic", "tico", "gateway")
         vault.cipher.seal(c, "support_tickets:t1", "synthetic")
         app.save(c, "human:ana", "acme", True, {"id": 1, "slug": "s", "client_id": "c", "pem": PEM})
         directory.put_credentials(c, "human:ana", "entra", {"client_secret": "entra-synthetic"}, "hint")

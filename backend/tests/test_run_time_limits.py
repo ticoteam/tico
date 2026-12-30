@@ -244,7 +244,7 @@ def test_fractional_limit_uses_reported_budget_without_touching_task_note(api):
 @pytest.mark.parametrize(
     'reason',
     [
-        'Timeout: Gateway credential lifetime (24 hours)',
+        'Timeout: Agent Tools credential lifetime (24 hours)',
         'Computer lost or heartbeat stopped (attempt lease expired)',
     ],
 )

@@ -61,7 +61,7 @@ differences.
 | Deferred revenue | Monthly | The contract schedule |
 | Prepaid expenses, accrued expenses | Monthly | Their schedules |
 | Payroll liabilities, sales tax payable | Monthly | The provider's report, the tax workpaper |
-| Gateway credit | Monthly | The Gateway's own balance |
+| Agent Tools credit | Monthly | Agent Tools' own balance |
 | Fixed assets, loans | Monthly if anything moved, else quarterly | The asset list, the lender's statement |
 | Equity | Quarterly, and whenever anything moved | Signed documents |
 

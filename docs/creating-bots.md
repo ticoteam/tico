@@ -606,8 +606,8 @@ Levers set in **Settings → Agents**, not in the repository:
 
 - **Harness**: which CLI performs the run (`openai` / Codex, `claude`, `antigravity`, `pi`). A harness whose provider is off still
   shows in the picker, greyed out, with where to turn it on. **Model**: the latest model in that family (Sol, Astra, Gemini 4 Neon,
-  Claude Opus 5.5, Claude Fable 5.2). While the [Tico AI Gateway](ai-gateway.md) is connected, the harness list
-  also offers **Tico AI Gateway**: instead of a model list it shows Level, Fast and Version,
+  Claude Opus 5.5, Claude Fable 5.2). In a company already on [Tico models](ai-gateway.md#tico-models), the harness list
+  also offers **Tico models**: instead of a model list it shows Level, Fast and Version,
   with the model underneath and its price on one line. Search the picker: `neon` shows `google/gemini 4 neon` at every
   effort; `sol` shows `openai/gpt 5.6 sol`. The same levers set the built-in Agent Ops bot: it may
   run on any harness and model here, limited in practice to the providers the company enabled
@@ -630,8 +630,8 @@ Levers set in **Settings → Agents**, not in the repository:
   500k, 600k, 700k, 800k, 900k or 1M tokens. With none chosen it follows the model: 300k on Opus and Sonnet, 150k on
   Haiku and 250k on any other, never more than the model's own window. Agents set it with `tico bot model <bot> --compact-at
   <tokens>`, and `--compact-at default` (`{"compact_at": null}` on `POST /api/v2/bots/{bot}/compact-at`) takes a saved
-  size away, so the bot follows its model's default again and moves with the model. Claude Code and Codex follow it. pi follows it only on a Tico AI Gateway model, and there 250k or more
-  compacts at about 184k, the Gateway's 200,000-token window less the 16,384 pi keeps. pi's other models keep pi's own
+  size away, so the bot follows its model's default again and moves with the model. Claude Code and Codex follow it. pi follows it only on a Tico model, and there 250k or more
+  compacts at about 184k, that model's 200,000-token window less the 16,384 pi keeps. pi's other models keep pi's own
   compaction ([pi](harnesses.md#why-pi-is-the-catch-all)). Changing it keeps the session. A bot's tasks can use another
   length (**Task model**, **Task context length**).
 - **More** under the model picker holds **Compact** and, on Claude Code, **Output style** (Default, Concise,
@@ -654,13 +654,12 @@ Levers set in **Settings → Agents**, not in the repository:
   Compact at alone. The line under the picker shows what the bot runs on. Each run in a task's **Runs** says what woke it.
   A branch picks its own. The old **Wakes** setting (`wake_preset`) is still read and set by older clients: it changes only
   the Doer's window.
-- **`max_run_minutes`**: the ceiling on one run. Left unset it is 1440 (24 hours), the same as the Tico AI Gateway's
-  own limit, so a long build or review runs to the end in one turn. A computer that stops answering is caught within
+- **`max_run_minutes`**: the ceiling on one run. Left unset it is 1440 (24 hours), the same as the limit on a Tico model, so a long build or review runs to the end in one turn. A computer that stops answering is caught within
   minutes by its lease; a run whose computer still answers but whose harness hangs runs until this limit or a Stop.
   Set a lower number only for a short routine that should never run long. The server holds the value a run is held
   to, and no check compares a `bot.yaml` with it.
 - **`gateway:`** (optional, in a template's `bot.yaml`): `level: xlow | low | medium | high | xhigh` and `fast: true` (Fast costs more and runs on another vendor, so no template turns it on). A bot made from the
-  template that runs on the [Tico AI Gateway](ai-gateway.md) with no model of its own starts on that
+  template that runs on [Tico models](ai-gateway.md#tico-models) with no model of its own starts on that
   level, for example `gateway: {level: low}` on a mail watcher, or `level: high` on an engineering builder. It
   is read once when the bot is created and kept in the bot's settings; the pick in **Settings → Agents** replaces it. Left
   out, it is Medium and not Fast. The Inbox, Dispatcher, Issue Triage and Spend Watcher templates use Low;

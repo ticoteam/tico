@@ -98,15 +98,15 @@ work of any bot assigned to that computer, so code a bot runs must not be able t
   supervisor-owned bare mirrors with read-only access for bots (0755 directories, 0644 files). The state
   directory allows traversal (0711) so bots can read mirrors; its existing private files remain 0600 and
   private subdirectories 0700. Base clones refresh from mirrors as the bot user, without a token.
-  **Gateway exception:** each Tico model harness (primary or fallback) leases a distinct OS user, sharing the bot
+  **Tico model exception:** each Tico model harness (primary or fallback) leases a distinct OS user, sharing the bot
   group for workspace access. Sibling bot processes cannot read its live process environment, file descriptors or
   private turn directory. The relay checks the connecting socket's UID before reading its per-turn bearer token.
-  Non-Gateway hosts are never given that relay token. The runner stops the relay and all of its calls, kills the
+  Hosts running other models are never given that relay token. The runner stops the relay and all of its calls, kills the
   leased user's descendants, removes private state and temporary files, and returns workspace ownership to the
   ordinary bot user before returning the lease. Startup sweeps crash leftovers; failed or incomplete cleanup
   quarantines a UID instead of reusing it. The pool holds up to 64 concurrent leased turns.
   **Tico cloud machines** (docs/cloud-machines.md) have no leased users: all of one company's bots there run as the
-  machine's one user, with sudo, so they are that company's trust group. Gateway turns run there anyway (readiness
+  machine's one user, with sudo, so they are that company's trust group. Tico model turns run there anyway (readiness
   says `trust: "cloud_machine"`, never `isolated: true`); the key still stays in the runner's relay, never in a turn's
   environment or files, and the accepted risk is that the company's own bots on that machine could read it from the
   runner.

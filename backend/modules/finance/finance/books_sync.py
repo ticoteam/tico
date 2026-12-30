@@ -146,14 +146,14 @@ def _revoke_stopped(store: Any, vault: object, settings: Any, *, now: str) -> li
     if not stopped:
         return []
     if link is None:
-        return ["the Gateway key is not set, so the grants of stopped books cannot be taken off"]
+        return ["the Agent Tools key is not set, so the grants of stopped books cannot be taken off"]
     problems: list[str] = []
     for cid, provider in stopped:
         try:
             books_link.disconnect_books(store, vault, link, cid, provider, now=now)
         except books_link.BrokerFailed as failed:
             problems.append(
-                f"The Tico Gateway did not take off the {books_link.LABEL.get(provider, provider)} grant of a "
+                f"Tico Agent Tools did not take off the {books_link.LABEL.get(provider, provider)} grant of a "
                 f"stopped book ({failed.code})"
             )
     return problems
@@ -182,7 +182,7 @@ def _sync_pass(store: Any, vault: object, settings: Any, *, now: str) -> list[st
     if held_until and M.parse(held_until) > M.parse(now):
         return [f"Xero is rate limiting; the books wait until {day_time(held_until)}"]
     if link is None:
-        return ["the Gateway key is not set, so the books cannot be reached"]
+        return ["the Agent Tools key is not set, so the books cannot be reached"]
 
     def token(force: bool) -> str:
         return books_link.access_token(store, vault, link, cid, provider, now=now, force=force)

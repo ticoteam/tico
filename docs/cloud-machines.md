@@ -231,7 +231,7 @@ this.
   own for that tool, with no run in progress. The machine skips plans that need reconnecting, plans at their limit, and API keys. It
   prefers the plan on the shared machine, then one on another cloud machine, then the plan with the lowest known usage.
   Nothing is stopped or reset. A member's moves, and any other assignment, never give a plan. When no plan fits, nothing
-  changes and the bot keeps its current message and its Gateway path.
+  changes and the bot keeps its current message and its Tico model path.
 - A plan added, connected or reconnected after the bots were placed goes on each cloud machine's computer that needs it
   (the computer Connect signed it in on first, then the shared machine's, then the others), by the same rules: a computer
   with a plan for that tool, a working sign-in of its own (one missing, failed or refused does not count), or a run in
@@ -253,7 +253,7 @@ this.
 - Bots on one machine share its disk and `sudo`: they are one trust group, like bots sharing a computer today. Put a
   bot that must not see the others' files on its own machine.
 - Tico models run on a cloud machine even though its bots don't run as their own user: the runner keeps the company's
-  Gateway key and hands each turn only a pass for its model calls, but a bot there could still read the key from the
+  Agent Tools key and hands each turn only a pass for its model calls, but a bot there could still read the key from the
   runner. That is the company's own key on its own machine, a trade-off accepted for cloud machines only.
 - One noisy bot cannot starve the rest past the runner's turns-at-once limit (Settings > Computers); there is no
   separate CPU accounting.

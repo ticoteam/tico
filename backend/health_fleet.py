@@ -1137,7 +1137,7 @@ def runtime_choice(
         else "provider unavailable"
         if answer.get("link") == "#/settings/providers"
         else "not on this computer"
-        if "Tico Gateway work" in problem
+        if "run Tico models" in problem
         else "sign in"
     )
     if runtime in HE.model_login.RUNTIMES and str(answer.get("fix") or "").startswith(f"Sign in {runtime} "):

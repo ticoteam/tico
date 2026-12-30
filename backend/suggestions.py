@@ -77,7 +77,7 @@ def privacy(c, settings):
 def save_privacy(c, settings, actor, changes):
     before = privacy(c, settings)
     if changes.get("share_stats_for_suggestions") and not before["available"]:
-        raise Problem("validation", "Needs Tico Gateway", 422)
+        raise Problem("validation", "Needs Tico Agent Tools", 422)
     after = {name: changes.get(name, before[name]) for name in DEFAULTS}
     c.execute(
         "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -181,7 +181,7 @@ def target(store):
             and keys.cipher.cached is None
             and gateway_connection._row(c).get("key", "").startswith(vaulted)
         ):
-            raise GatewayError("Gateway key is not ready")
+            raise GatewayError("Agent Tools key is not ready")
         secret, base, _ = gateway_connection.target(c, keys, store.settings)
     base = G.safe_base(base) if secret else base
     # Suggest is a free service at /v1/suggestions, beside the model routes' /v1/gateway prefix.
@@ -205,15 +205,15 @@ def _post(secret, base, path, payload, *, decode=True):
                 json=payload,
             ) as reply:
                 if not 200 <= reply.status_code < 300:
-                    raise GatewayError(f"Gateway returned HTTP {reply.status_code}")
+                    raise GatewayError(f"Agent Tools returned HTTP {reply.status_code}")
                 data = bytearray()
                 for part in reply.iter_bytes():
                     data.extend(part)
                     if len(data) > MAX_BYTES:
-                        raise GatewayError("Gateway response is too large")
+                        raise GatewayError("Agent Tools response is too large")
                 return json.loads(data) if decode and data else None
     except (httpx.HTTPError, ValueError, UnicodeError) as exc:
-        raise GatewayError("Gateway request failed (" + type(exc).__name__ + ")") from None
+        raise GatewayError("Agent Tools request failed (" + type(exc).__name__ + ")") from None
 
 
 def _items(reply):
@@ -251,7 +251,7 @@ def fetch(store, destination=None):
         facts = snapshot(c, store.settings)
     secret, base = destination or target(store)
     if not secret:
-        raise GatewayError("Needs Tico Gateway")
+        raise GatewayError("Needs Tico Agent Tools")
     with store.read() as c:
         controls = privacy(c, store.settings)
         if not all(controls[name] for name in DEFAULTS):
@@ -443,7 +443,7 @@ def report(store):
     # Resolve the current destination again so a cleared or changed Gateway never uses the fetch's old key.
     secret, base = target(store)
     if not secret:
-        raise GatewayError("Needs Tico Gateway")
+        raise GatewayError("Needs Tico Agent Tools")
     with store.read() as c:
         controls = privacy(c, store.settings)
         if not all(controls[name] for name in DEFAULTS):

@@ -544,7 +544,7 @@ def _login_checks(c, settings):
                     "default_login_limited",
                     SETUP,
                     f"{label}'s {login} login is used up",
-                    f"{label}'s {login} login is used up. Agents are on Tico Gateway until it resets.",
+                    f"{label}'s {login} login is used up. Agents are on Tico models until it resets.",
                     f"Sign in another {login} login on {label} in Settings > Computers, or wait for it to reset.",
                 )
                 | _rest(x)
@@ -736,7 +736,7 @@ def _bot_checks(c, settings=None):
                     SETUP,
                     f"{label} stopped: its {login} login is used up",
                     f"{label} stopped: its {login} login is used up, and no computer here can run Tico "
-                    f"Gateway work. {counted(n, 'turn')} stopped in the last 24 hours.",
+                    f"models. {counted(n, 'turn')} stopped in the last 24 hours.",
                     f"Sign in another {login} login, or add a Docker runner.",
                 )
                 | _rest(_bot_wait(hits[bot]))

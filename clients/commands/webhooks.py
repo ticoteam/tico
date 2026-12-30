@@ -235,8 +235,8 @@ TRIGGER = _s("The trigger's id, from `trigger list`")
 
 @tool(
     "tico_trigger_relay_create",
-    "Give a trigger a second address through Tico Gateway, which keeps what is sent to it "
-    "while this server is off or unreachable and hands it over when the server is back. Needs the Tico Gateway "
+    "Give a trigger a second address through Tico Agent Tools, which keeps what is sent to it "
+    "while this server is off or unreachable and hands it over when the server is back. Needs Tico Agent Tools "
     "connected in Settings > Providers. The answer's `address` carries the secret and is shown only now; the trigger's "
     "own address keeps working. The server still checks signatures itself.",
     {"trigger": TRIGGER},
@@ -249,7 +249,7 @@ def trigger_relay_create(api, args):
 
 @tool(
     "tico_trigger_relay_rotate",
-    "Replace the secret of a trigger's Tico Gateway address; the old address stops at once. "
+    "Replace the secret of a trigger's Agent Tools address; the old address stops at once. "
     "The new `address` is shown only now.",
     {"trigger": TRIGGER},
     required=("trigger",),
@@ -261,7 +261,7 @@ def trigger_relay_rotate(api, args):
 
 @tool(
     "tico_trigger_relay_delete",
-    "Remove a trigger's Tico Gateway address. The trigger and its own address stay. "
+    "Remove a trigger's Agent Tools address. The trigger and its own address stay. "
     "Deleting the trigger removes this address too.",
     {"trigger": TRIGGER},
     required=("trigger",),
@@ -313,7 +313,7 @@ CLI = (
         args=(Arg("since", default=24),),
         example="tico trigger recover stripe --since 48",
     ),
-    Group("trigger relay", "a second address through Tico Gateway, so nothing is lost while this server is off"),
+    Group("trigger relay", "a second address through Tico Agent Tools, so nothing is lost while this server is off"),
     Command(
         "trigger relay create", "make the address; its secret is shown once", example="tico trigger relay create stripe"
     ),
@@ -332,8 +332,8 @@ CLI = (
 
 @tool(
     "tico_relay_set",
-    "Say whether a delivery to a trigger's Tico Gateway address starts a sleeping server (Sleep when idle). "
-    "The switch lives at the Gateway; a trigger's `relay.wake` shows it. People who manage the trigger, and Agent Ops for one of them.",
+    "Say whether a delivery to a trigger's Agent Tools address starts a sleeping server (Sleep when idle). "
+    "The switch lives at Agent Tools; a trigger's `relay.wake` shows it. People who manage the trigger, and Agent Ops for one of them.",
     {"trigger": TRIGGER, "wake": {"type": "boolean", "description": "Start the server on a delivery"}},
     required=("trigger", "wake"),
     writes=True,
@@ -346,10 +346,10 @@ def relay_set(api, args):
 
 @tool(
     "tico_relay_status",
-    "Webhooks through Tico Gateway: whether the Gateway key is connected (`key`: connected, none "
+    "Webhooks through Tico Agent Tools: whether the Agent Tools key is connected (`key`: connected, none "
     "or revoked), how many addresses exist (`relays`), when this server last pulled "
     "(`last_pull`), the last problem (`last_error`, empty when fine), and how many deliveries "
-    "wait at the Gateway (`pending`, `oldest`).",
+    "wait at Agent Tools (`pending`, `oldest`).",
     {},
 )
 def relay_status(api, args):
@@ -358,7 +358,7 @@ def relay_status(api, args):
 
 @tool(
     "tico_relay_wake_url_show",
-    "The address Tico Gateway knocks on to start this server when a webhook has waited for it "
+    "The address Tico Agent Tools knocks on to start this server when a webhook has waited for it "
     "over a minute: `url` (null when off), `set_at` and `set_by`. For servers you run yourself "
     "that sleep or are off; hosted servers are woken already. The owner only.",
     {},
@@ -369,9 +369,9 @@ def relay_wake_url_show(api, args):
 
 @tool(
     "tico_relay_wake_url_set",
-    "Set the address Tico Gateway posts a signed `tico.wake` to when a webhook has waited for "
-    "this server over a minute (at most every 10 minutes): something you run that starts the server. Needs the Tico "
-    "Gateway connected. The answer's `secret` (whsec_...) verifies the call as a Standard Webhooks signature and is "
+    "Set the address Tico Agent Tools posts a signed `tico.wake` to when a webhook has waited for "
+    "this server over a minute (at most every 10 minutes): something you run that starts the server. Needs Tico "
+    "Agent Tools connected. The answer's `secret` (whsec_...) verifies the call as a Standard Webhooks signature and is "
     "shown only now. The owner only (Agent Ops for them).",
     {"url": _s("An https address with a host and no user or password")},
     required=("url",),
@@ -381,7 +381,7 @@ def relay_wake_url_set(api, args):
     return _as_person(api).call("PUT", "hooks/wake-url", {"url": str(args["url"])}, key=_key(args))
 
 
-@tool("tico_relay_wake_url_off", "Stop Tico Gateway knocking on the wake address. The owner only.", {}, writes=True)
+@tool("tico_relay_wake_url_off", "Stop Tico Agent Tools knocking on the wake address. The owner only.", {}, writes=True)
 def relay_wake_url_off(api, args):
     return _as_person(api).call("PUT", "hooks/wake-url", {"url": None}, key=_key(args))
 
@@ -393,7 +393,7 @@ def relay_wake_url_off(api, args):
     "null while `blocker` names what keeps it up: run_queued, run_in_progress, task_session, "
     "runner_job, send_pending or routine_due), `wake_at` (the next routine), `last_request`, "
     "`last_error`. A server stopped for billing never wakes itself; a webhook through Tico "
-    "Gateway wakes an idle one.",
+    "Agent Tools wakes an idle one.",
     {},
 )
 def sleep_status(api, args):
@@ -425,7 +425,7 @@ def sleep_set(api, args):
     "tico_notice_list",
     "Notices from Tico Team, newest first: `kind` (info, security or billing; empty for a "
     "release-check message), `body`, `url`, `sent_at`, `received_at`, and `source` (`relay` "
-    "through Tico Gateway, `latest` for the release check). A security or billing notice already "
+    "through Tico Agent Tools, `latest` for the release check). A security or billing notice already "
     "reached the rules as the event tico.notice.",
     {},
 )
@@ -857,21 +857,21 @@ def quiet_hours(word):
 
 
 RELAY = (
-    Group("relay", "webhooks through Tico Gateway"),
+    Group("relay", "webhooks through Tico Agent Tools"),
     Command(
         "relay status",
-        "the Gateway key, the addresses, the last pull and what waits at the Gateway",
+        "the Agent Tools key, the addresses, the last pull and what waits at Agent Tools",
         example="tico relay status",
     ),
     Command(
         "relay set",
-        "whether a delivery to a trigger's Gateway address starts a sleeping server",
+        "whether a delivery to a trigger's Agent Tools address starts a sleeping server",
         args=(Arg("wake", "--wake", action="store", type=on_off, metavar="on|off"),),
         example="tico relay set stripe --wake on",
     ),
     Group(
         "relay wake-url",
-        "an address Tico Gateway knocks on to start a server you run when a webhook waits for it",
+        "an address Tico Agent Tools knocks on to start a server you run when a webhook waits for it",
     ),
     Command("relay wake-url show", "the address, who set it and when", example="tico relay wake-url show"),
     Command("relay wake-url off", "stop knocking", example="tico relay wake-url off"),

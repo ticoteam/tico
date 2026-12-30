@@ -119,10 +119,10 @@ def test_a_rescreen_during_a_screen_drops_that_result_and_a_lapsed_claim_is_take
     "fail, reason",
     [
         (J.JudgeError("spend_cap", "the cap", 429), "cap"),
-        (J.JudgeError("unavailable", "the Tico AI Gateway did not answer: TimeoutError", retryable=True), "timeout"),
-        (J.JudgeError("unavailable", "the Tico AI Gateway answered 503", 503, retryable=True), "error"),
+        (J.JudgeError("unavailable", "Tico Agent Tools did not answer: TimeoutError", retryable=True), "timeout"),
+        (J.JudgeError("unavailable", "Tico Agent Tools answered 503", 503, retryable=True), "error"),
         (J.JudgeError("shape", "a finding is not a file, line, issue and severity"), "error"),
-        (J.JudgeError("unconfigured", "no Tico AI Gateway key is saved"), "unavailable"),
+        (J.JudgeError("unconfigured", "no Agent Tools key is saved"), "unavailable"),
         (RuntimeError("a bug"), "error"),
     ],
 )

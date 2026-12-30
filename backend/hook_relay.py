@@ -90,7 +90,7 @@ def _prefix(address, relay_id):
 
 
 WAKE_URL_MAX = 2000
-NO_KEY = "Connect the Tico Gateway in Settings > Providers first: an address through Tico Gateway needs its key."
+NO_KEY = "Connect Tico Agent Tools in Settings > Providers first: an address through Tico Agent Tools needs its key."
 
 
 def now():
@@ -691,14 +691,14 @@ class HookRelay:
             if triggers.builtin(trigger_id):
                 raise Problem(
                     "relay",
-                    f"{tico_notices.NAME} notices come through Tico Gateway already; there is no address to make",
+                    f"{tico_notices.NAME} notices come through Tico Agent Tools already; there is no address to make",
                     422,
                 )
             relay = _row(c, trigger_id)
             if create and relay:
-                raise Problem("relay", "This trigger already has an address through Tico Gateway", 409)
+                raise Problem("relay", "This trigger already has an address through Tico Agent Tools", 409)
             if not create and not relay:
-                raise Problem("not_found", "This trigger has no address through Tico Gateway", 404)
+                raise Problem("not_found", "This trigger has no address through Tico Agent Tools", 404)
             link = self.link(c)
         if not link:
             raise Problem("gateway", NO_KEY, 409)
@@ -717,10 +717,10 @@ class HookRelay:
         )
         relay_id, secret = str(answer.get("relay_id") or ""), answer.get("secret")
         if not RELAY.fullmatch(relay_id):
-            raise Problem("gateway", "The Tico Gateway gave an answer this server cannot use. Try again.", 502)
+            raise Problem("gateway", "Tico Agent Tools gave an answer this server cannot use. Try again.", 502)
         prefix = _prefix(str(answer.get("address") or ""), relay_id)
         if not prefix:
-            raise Problem("gateway", "The Tico Gateway gave an answer this server cannot use. Try again.", 502)
+            raise Problem("gateway", "Tico Agent Tools gave an answer this server cannot use. Try again.", 502)
         extra = None
         with self.store.transaction() as c:
             existing = _row(c, trigger_id)
@@ -733,7 +733,7 @@ class HookRelay:
                 tico_notices.ensure(c, self.owner(c))  # HQ made this install's Tico Team relay with its first
         if extra:
             self.ask(link, "POST", f"relays/{extra}/delete", {}, "forget:" + extra, quiet=True)
-            raise Problem("relay", "This trigger already has an address through Tico Gateway", 409)
+            raise Problem("relay", "This trigger already has an address through Tico Agent Tools", 409)
         replayed = not secret
         self.listed = 0.0  # the next tick lists HQ's relays, which say whether this one wakes
         return {
@@ -834,7 +834,7 @@ class HookRelay:
             "wake",
             {"url": url, "secret": None},
             "wake-url:" + (key or H.new_id()),
-            refused=("invalid_url", "The Tico Gateway cannot use that address. It must be a public https address."),
+            refused=("invalid_url", "Tico Agent Tools cannot use that address. It must be a public https address."),
         )
         if url is not None and isinstance(answer.get("url"), str):
             url = answer["url"]  # HQ's own spelling of it
@@ -856,7 +856,7 @@ class HookRelay:
             return link.call(method, path, body, idempotency)
         except Stop:
             raise Problem(
-                "gateway", "The Tico Gateway does not accept this server's key. Check it in Settings > Providers.", 409
+                "gateway", "Tico Agent Tools does not accept this server's key. Check it in Settings > Providers.", 409
             ) from None
         except Failed as failed:
             if refused and failed.code == refused[0]:
@@ -865,9 +865,9 @@ class HookRelay:
                 return {}
             raise Problem(
                 "gateway",
-                "The Tico Gateway did not answer. Try again in a minute."
+                "Tico Agent Tools did not answer. Try again in a minute."
                 if failed.code == "unreachable"
-                else f"The Tico Gateway refused this ({failed.code}).",
+                else f"Tico Agent Tools refused this ({failed.code}).",
                 502,
             ) from None
 
@@ -918,13 +918,13 @@ def health(c, settings=None):
     current, at = state(c), now()
     if current["failing_since"] and at - current["failing_since"] >= FAILING_FOR:
         words = (
-            "Tico Gateway does not accept this server's key"
+            "Tico Agent Tools does not accept this server's key"
             if current["last_error"] == "key_revoked"
-            else "this server cannot reach Tico Gateway"
+            else "this server cannot reach Tico Agent Tools"
         )
         return {
             "status": "warn",
-            "summary": f"Webhooks sent to an address through Tico Gateway are waiting: {words}. "
+            "summary": f"Webhooks sent to an address through Tico Agent Tools are waiting: {words}. "
             "They are delivered once it works again.",
         }
     oldest = current["oldest"]
@@ -935,7 +935,7 @@ def health(c, settings=None):
         if waited and at - waited.timestamp() >= OLD_PENDING:
             return {
                 "status": "warn",
-                "summary": f"{counted(current['pending'], 'webhook has', 'webhooks have')} waited over an hour at Tico Gateway "
+                "summary": f"{counted(current['pending'], 'webhook has', 'webhooks have')} waited over an hour at Tico Agent Tools "
                 f"and {'is' if current['pending'] == 1 else 'are'} not coming through.",
             }
     return None
@@ -964,7 +964,7 @@ router = api_routing.router()
     **api_v2(
         "Webhook relay",
         "getWebhookRelay",
-        "The Gateway key, how many relay addresses exist, the last pull, the last problem and what waits at the Gateway",
+        "The Agent Tools key, how many relay addresses exist, the last pull, the last problem and what waits at Agent Tools",
         "WebhookRelayState",
     ),
 )
@@ -982,7 +982,7 @@ def relay_status(request: Request, deps: Injected):
     **api_v2(
         "Webhook relay",
         "getWebhookWakeUrl",
-        "The address Tico Gateway knocks on to start this server when a webhook waits for it, who set it and when (the owner)",
+        "The address Tico Agent Tools knocks on to start this server when a webhook waits for it, who set it and when (the owner)",
         "WebhookWakeUrl",
     ),
 )
@@ -997,7 +997,7 @@ def wake_url_read(request: Request):
     **api_v2(
         "Webhook relay",
         "setWebhookWakeUrl",
-        "Set the wake address (https) or turn it off (url null); the answer carries the signing secret once, for the receiver (the owner; needs the Gateway key)",
+        "Set the wake address (https) or turn it off (url null); the answer carries the signing secret once, for the receiver (the owner; needs the Agent Tools key)",
         "WebhookWakeUrlSet",
         idempotency=KEYLESS,
     ),
@@ -1014,7 +1014,7 @@ def wake_url_set(request: Request, body: WakeUrl):
     **api_v2(
         "Webhook relay",
         "createWebhookRelay",
-        "Give a trigger an address through Tico Gateway; the answer carries the secret once (people who manage the trigger, and Agent Ops)",
+        "Give a trigger an address through Tico Agent Tools; the answer carries the secret once (people who manage the trigger, and Agent Ops)",
         "WebhookRelayAddress",
     ),
 )
@@ -1029,7 +1029,7 @@ def relay_create(request: Request, trigger_id: str, body: Empty):
     **api_v2(
         "Webhook relay",
         "rotateWebhookRelay",
-        "Replace the Gateway address's secret; the old address stops at once and the new one is shown once",
+        "Replace the Agent Tools address's secret; the old address stops at once and the new one is shown once",
         "WebhookRelayAddress",
     ),
 )
@@ -1044,7 +1044,7 @@ def relay_rotate(request: Request, trigger_id: str, body: Empty):
     **api_v2(
         "Webhook relay",
         "setWebhookRelayWake",
-        "Say whether a delivery to the Gateway address starts a sleeping server (people who manage the trigger, and Agent Ops)",
+        "Say whether a delivery to the Agent Tools address starts a sleeping server (people who manage the trigger, and Agent Ops)",
         "WebhookRelayWake",
     ),
 )
@@ -1059,7 +1059,7 @@ def relay_wake(request: Request, trigger_id: str, body: RelayWake):
     **api_v2(
         "Webhook relay",
         "deleteWebhookRelay",
-        "Remove the Gateway address; the trigger and its own address stay",
+        "Remove the Agent Tools address; the trigger and its own address stay",
         "WebhookRelayDeleted",
     ),
 )

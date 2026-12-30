@@ -70,10 +70,10 @@ who is in it every 10 s and ends it. It needs no running Tico.
 ## Tico Meet
 
 Status on this branch: the call API, the CLI, the MCP tools, the OpenAPI operations, the server's own recorder, the
-bots' voice and the browser signal path are built. Most tests run against fakes for LiveKit and the Gateway. The live
+bots' voice and the browser signal path are built. Most tests run against fakes for LiveKit and Agent Tools. The live
 tests (`backend/tests/test_call_live.py`) run against a real `livekit-server` in dev mode when `TICO_LIVE_LIVEKIT` names
 one; CI does not start one (no CI job runs a `livekit-server`). In the first, a synthetic speaker publishes audio through the LiveKit SDK, the recorder
-hears it, the Gateway's speech-to-text is the only fake, and the transcript posts into the thread and the LiveKit
+hears it, Agent Tools' speech-to-text is the only fake, and the transcript posts into the thread and the LiveKit
 session is closed. In the second, the call's Tico voice speaks into the room and a person subscribed to it hears it.
 No install has run calls yet.
 
@@ -150,16 +150,16 @@ A Google Meet call still opens Meet in a tab of its own.
    gets 700 ms of quiet so the speaker has more time to continue. A clip keeps 200 ms before the first loud frame and
    after the last, and is cut at 60 seconds when nobody pauses. A clip needs at least 200 ms of speech.
    Gaps between microphone frames count as quiet, and the recorder's timer uses the same pause threshold when frames
-   stop coming. The recorder flushes when the track ends. Each clip goes to the Gateway's speech-to-text
-   (`tico-transcribe-1.1`; when the Gateway answers 400 that it does not know that model, the call falls back once to
-   `elevenlabs/scribe-v2` and logs it). Transcription workers handle Gateway requests while a separate worker writes
+   stop coming. The recorder flushes when the track ends. Each clip goes to Agent Tools' speech-to-text
+   (`tico-transcribe-1.1`; when Agent Tools answers 400 that it does not know that model, the call falls back once to
+   `elevenlabs/scribe-v2` and logs it). Transcription workers handle Agent Tools requests while a separate worker writes
    the chunks in speech order. Once a speaker has been quiet for 200 ms, the clip so far starts transcribing. That
    audio is exactly the clip the pause will cut if they stay quiet, so the clip then uses that text instead of asking
    again. If they speak again first, that text is unused.
    A ready clip can move past an earlier request that has been out for six seconds. That earlier clip is marked late.
    A clip still waits for an utterance someone else began before it and is still saying. The text becomes the call's
    live meeting chunks. Audio is held in memory until its clip is settled. At most 4 clips of a call wait for their text
-   at once. Past that the oldest is dropped. In a 1:1 call with a bot, a late or dropped clip or one the Gateway
+   at once. Past that the oldest is dropped. In a 1:1 call with a bot, a late or dropped clip or one Agent Tools
    cannot turn into text shows `Please repeat that`. The server writes one `call_clip` line per clip with only its call
    ID, clip number, duration, outcome, whether the early text was used (`early=hit|miss|none`) and elapsed time since
    the cut.
@@ -188,10 +188,10 @@ A Google Meet call still opens Meet in a tab of its own.
    - `Action items: <title>`, with one `- ` line per item only when there are items, and then `Summary:` with 3 to 5
      `- ` lines only when there is a summary. A call with neither posts no message, and its drafting still completes,
      so the sweep does not draft it again. The items and the summary come from one call to the install's meeting
-     model through the Gateway. The
+     model through Agent Tools. The
      drafting follows a prompt and rule (an item stands only when its quote is in the transcript word for word; at most
      5; its owner, when someone took it on, is one of the speakers), in `backend/modules/channels/calls/call_items.py`. The message keeps them
-     as data too (`refs.call.notes`), which the meeting window reads. If the Gateway does not answer, the items stay
+     as data too (`refs.call.notes`), which the meeting window reads. If Agent Tools does not answer, the items stay
      owed. The sweep tries again, each wait longer than the last (two minutes, doubling, up to an hour). A day after the
      first failure the thread gets one line, `Action items for <title> could not be made`, with the retry route, and the
      call gives up on them. The connector can ask again (`POST /api/v2/calls/{call_id}/action-items/retry`), and the
@@ -261,7 +261,7 @@ only a bot whose name was said answers; the router's other windows and its decis
 A call has one open question: a bot asked while another answers waits its turn (the latest question for it), and a
 question is dropped with a note (`<bot> missed a question`) 30 seconds after it was heard. Lines sent to the meeting's
 own transcript and chat routes ask through the same queue, so they never open a second question. A question heard 30
-seconds or more before it was transcribed (a slow Gateway) is not asked; a 1:1 call shows `Please repeat that`.
+seconds or more before it was transcribed (a slow Agent Tools) is not asked; a 1:1 call shows `Please repeat that`.
 
 **The answer.** When a bot joins, a current runner starts a Claude Code or Codex session on the bot's computer using
 the plan selected by **Paid by** for that tool. Its first model request warms the bot's identity, the call notes and
@@ -296,9 +296,9 @@ In a voice call, an attached bot can read a short version at a pause, after any 
 if the recorder needs to reconnect. Failed or unanswered work leaves a brief message once recovery settles. Ended
 calls show up to 100 follow-ups in their notes.
 
-**Speaking it.** The first complete sentence goes to the Gateway's text-to-speech while the model continues writing.
+**Speaking it.** The first complete sentence goes to Agent Tools' text-to-speech while the model continues writing.
 Later sentences are prepared as they arrive and play in order on the Tico voice track as PCM frames stream in. The full reply is posted to
-the thread when the model finishes. The bot keeps its voice across calls. The Gateway's voices are read when the call
+the thread when the model finishes. The bot keeps its voice across calls. Agent Tools' voices are read when the call
 starts and kept for an hour. The spoken part is capped at about 600 characters. Before synthesis and playback, the
 call must still be live and the bot's attacher must still have access. Bots speak at most 30 minutes in a call. A
 failed synthesis leaves the reply text in the thread. Detach, lost access and End stop playback and close the bot's
@@ -411,7 +411,7 @@ same as a call that does not exist. `call_meeting` (409) when the live meeting's
 | `GET /api/v2/calls/{call_id}/bot-notes` | A bot's brief as `{text}`, newest additions last, up to 8,000 UTF-8 bytes. People who can read the call's thread name a bot they can see with `?bot=<id-or-slug>`. Attached bots read their own brief |
 | `POST /api/v2/calls/{call_id}/bot-notes` | An attached bot appends to its own brief. Body: `{text}`. The oldest text falls out as the brief grows |
 | `POST /api/v2/calls/{call_id}/ring` | Ring a person into a live call. Body: `actor`. Someone who reads the thread keeps their role; anyone else is added to it first. Answers `actor` and `added` |
-| `POST /api/v2/calls/{call_id}/action-items/retry` | Ask again for action items the Gateway could not make (the connector, after the call ended) |
+| `POST /api/v2/calls/{call_id}/action-items/retry` | Ask again for action items Agent Tools could not make (the connector, after the call ended) |
 | `POST /api/v2/calls/{call_id}/bots` | Attach bots. Body: `bots`, 1 to 10 slugs; at most 10 in the call (`422 bot_limit`) |
 | `DELETE /api/v2/calls/{call_id}/bots/{bot}` | Detach a bot |
 
@@ -492,5 +492,5 @@ on every company host to LiveKit. The design, the production steps in order and 
   when its TURN and media ports are open to browsers on the host.
 - **Live LiveKit beyond one dev server.** The live tests cover one speaker and Tico voice on one `--dev` server, run by
   hand (`TICO_LIVE_LIVEKIT`). Not run yet: browsers
-  through TURN and TLS, several calls at once, a LiveKit restart in the middle of a call, and the real Gateway.
+  through TURN and TLS, several calls at once, a LiveKit restart in the middle of a call, and the real Agent Tools.
 - **Bot replies need a runner.** The bot's runner claims the call turn and posts its final reply.

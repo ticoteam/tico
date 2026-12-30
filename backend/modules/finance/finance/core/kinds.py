@@ -726,7 +726,7 @@ SHAPES: dict[str, tuple[Field, ...]] = {
     ),
     "gateway_topup": (
         ("money_account_id", "str", "a bank money account the money comes from"),
-        ("amount", "minor", "more than zero: the money moved onto Gateway credit"),
+        ("amount", "minor", "more than zero: the money moved onto Agent Tools credit"),
         ("date?", "day", "default today"),
         ("memo?", "str", "up to 140 characters"),
     ),
@@ -964,7 +964,7 @@ WORDS: dict[str, str] = {
     "bill_mark_paid": "Record that a bill was paid, from a bank or card row, a money account or line.",
     "bill_void": "Void a bill (an entered one is reversed).",
     "prepaid_amortize": "Expense one due month of a prepaid bill line, out of its prepaid asset.",
-    "gateway_topup": "Top up Gateway credit from a bank account: a prepaid asset moves, no expense.",
+    "gateway_topup": "Top up Agent Tools credit from a bank account: a prepaid asset moves, no expense.",
     "attribute": "Set who a posted P&L line counts for, in shares (teammates and teams); [] clears it.",
     "attribute_undo": "Put back the attribution a line had before its latest change.",
     "attribution_rule_set": "Create or change a rule that attributes lines by vendor, account or money account.",

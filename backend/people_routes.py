@@ -394,13 +394,15 @@ def models(request: Request, deps: Injected):
         cat = gateway_page.catalog(c, deps.settings)
         # Codex and Antigravity rows as the company's harnesses list them (backend/harness_models.py), once one has.
         catalog = Providers.offered(c).values()
+        tico_models = gateway_page.in_use(c, deps.settings, choice)
     return {
         # Each with where a bot on it compacts when none is saved (the Compact list marks it "(default)").
         "models": [
             {
                 **row,
                 "compact_default": Providers.compact_default(row["id"]),
-                "served": not row.get("provider") or Providers.runtime_enabled(row["runtime"], choice["enabled"], row),
+                "served": (not row.get("provider") or Providers.runtime_enabled(row["runtime"], choice["enabled"], row))
+                and (tico_models or not Providers.gateway_model(row["id"])),
             }
             for row in catalog
             if not row.get("held")

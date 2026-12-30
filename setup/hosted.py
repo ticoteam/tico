@@ -136,9 +136,9 @@ def plan_lines(s: Settings) -> list[str]:
             f"Recommended setup: bots run on your Claude and ChatGPT subscriptions, "
             f"Tico Support {s.support or 'on'}, and a computer on the server (the Docker runner). "
             + (
-                "The Gateway invite is in the environment; it connects on the first start."
+                "The Agent Tools invite is in the environment; it connects on the first start."
                 if s.gateway_invite
-                else "No Gateway invite in the environment (TICO_GATEWAY_INVITE): the Gateway is not set up by this run."
+                else "No Agent Tools invite in the environment (TICO_GATEWAY_INVITE): Agent Tools is not set up by this run."
             )
         )
     if s.setup_handoff_hash:

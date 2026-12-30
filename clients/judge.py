@@ -65,7 +65,7 @@ KEY_ENV = "TYPESAFE_API_KEY"
 # The Tico AI Gateway (Tico HQ): the same contract, answered as a Tico model. Low is `tico-decide-low`, the tier's current
 # version (Jev 1.16, the same model as MODEL); a choice question (`tico_classify`'s spam check) is a Decide question like
 # any other.
-GATEWAY_PROVIDER = "Tico AI Gateway"
+GATEWAY_PROVIDER = "Tico Agent Tools"
 GATEWAY_MODEL = "tico-decide-low"
 # How hard the Gateway thinks on a decision: Low uses a typed decision model. Medium and High use language models and
 # take longer (the lineup's `tico-decide-{level}-1.0`, backend/gateway_tiers.py).
@@ -716,7 +716,7 @@ def gateway(api_key, url, model=GATEWAY_MODEL, timeout=GATEWAY_TIMEOUT, opener=N
     a loopback URL without a proxy (`gateway_open`). `headers` adds the Gateway's own (its opaque bot id).
     `opener(request, timeout)` is the seam the tests use."""
     if not api_key or not url:
-        raise JudgeError("unconfigured", "no Tico AI Gateway key or URL")
+        raise JudgeError("unconfigured", "no Agent Tools key or URL")
     extra = dict(headers or {})
     opener = opener or gateway_open
 
@@ -725,7 +725,7 @@ def gateway(api_key, url, model=GATEWAY_MODEL, timeout=GATEWAY_TIMEOUT, opener=N
         and a level that answers none (Decide Low) keeps no `evidence` key."""
         validate(state, questions, label)
         if not safe_gateway_url(url):  # checked at use, so the next provider is asked instead
-            raise JudgeError("unconfigured", "the Tico AI Gateway URL is neither https nor this computer")
+            raise JudgeError("unconfigured", "the Agent Tools URL is neither https nor this computer")
         body = {"state": state, "model": model, "questions": clean(questions)}
         if label:
             body["label"] = label
@@ -750,25 +750,23 @@ def gateway(api_key, url, model=GATEWAY_MODEL, timeout=GATEWAY_TIMEOUT, opener=N
             with exc:
                 status = exc.code
                 if 300 <= status < 400:  # not the Gateway's own answer: its key went no further
-                    raise JudgeError(
-                        "http", f"the Tico AI Gateway answered with a redirect ({status})", status
-                    ) from exc
+                    raise JudgeError("http", f"Tico Agent Tools answered with a redirect ({status})", status) from exc
                 if status in (401, 403):  # unknown or revoked key
-                    raise JudgeError("auth", f"the Tico AI Gateway refused the key ({status})", status) from exc
+                    raise JudgeError("auth", f"Tico Agent Tools refused the key ({status})", status) from exc
                 if status in (402, 429, 529) or status >= 500:  # the Gateway's cap, a rate limit, or down
                     raise JudgeError(
-                        "unavailable", f"the Tico AI Gateway answered {status}", status, retryable=True
+                        "unavailable", f"Tico Agent Tools answered {status}", status, retryable=True
                     ) from exc
                 # A 422 too: the request passed `validate` here, so the Gateway disagreeing is its problem, not the
                 # caller's, and the next provider is asked.
-                raise JudgeError("http", f"the Tico AI Gateway answered {status}", status) from exc
+                raise JudgeError("http", f"Tico Agent Tools answered {status}", status) from exc
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
             raise JudgeError(
-                "unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True
+                "unavailable", f"Tico Agent Tools did not answer: {type(exc).__name__}", retryable=True
             ) from exc
         ms = round((time.monotonic() - started) * 1000)
         if not isinstance(payload, dict):
-            raise JudgeError("shape", "the Tico AI Gateway answered with something other than an object")
+            raise JudgeError("shape", "Tico Agent Tools answered with something other than an object")
         answered = payload.get("model") if is_gateway_decision_model(payload.get("model")) else model
         usage = clean_usage(payload.get("usage"))
         wants_evidence = bool(evidence) and model in DECIDE_LLM_MODELS
@@ -958,9 +956,9 @@ def gateway_writer(key_of, url, model, timeout=TIMEOUT, opener=None):
     def write(system, user):
         api_key = key_of()
         if not api_key or not url or not model:
-            raise JudgeError("unconfigured", "no Tico AI Gateway key or model to write with")
+            raise JudgeError("unconfigured", "no Agent Tools key or model to write with")
         if not safe_gateway_url(url):
-            raise JudgeError("unconfigured", "the Tico AI Gateway URL is neither https nor this computer")
+            raise JudgeError("unconfigured", "the Agent Tools URL is neither https nor this computer")
         body = {
             "model": model,
             LLM_OUTPUT_LIMIT["openai"]: MAX_OUTPUT_TOKENS,
@@ -978,7 +976,7 @@ def gateway_writer(key_of, url, model, timeout=TIMEOUT, opener=None):
         except urllib.error.HTTPError as exc:
             with exc:
                 raise JudgeError(
-                    "unavailable", f"the Tico AI Gateway answered {exc.code}", exc.code, retryable=True
+                    "unavailable", f"Tico Agent Tools answered {exc.code}", exc.code, retryable=True
                 ) from exc
         except (
             urllib.error.URLError,
@@ -991,14 +989,14 @@ def gateway_writer(key_of, url, model, timeout=TIMEOUT, opener=None):
             TypeError,
         ) as exc:
             raise JudgeError(
-                "unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True
+                "unavailable", f"Tico Agent Tools did not answer: {type(exc).__name__}", retryable=True
             ) from exc
         usage = _usage(payload)
         try:
             text = llm_text("openai", payload).strip()
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise _paid(
-                JudgeError("unavailable", f"the Tico AI Gateway did not answer: {type(exc).__name__}", retryable=True),
+                JudgeError("unavailable", f"Tico Agent Tools did not answer: {type(exc).__name__}", retryable=True),
                 model,
                 usage,
             ) from exc

@@ -781,7 +781,7 @@ def test_the_public_address_refuses_intuit_even_with_a_signature_the_install_cou
     url = "/api/v2/hooks/books-qb/" + BOOKS_ADDRESS
     headers = {"content-type": "application/json", "intuit-signature": _intuit_signed(body)}
     refused = api.post(url, content=body, headers=headers)
-    assert refused.status_code == 401 and "Tico Gateway" in refused.text
+    assert refused.status_code == 401 and "Tico Agent Tools" in refused.text
     unsigned = api.post(url, content=body, headers={"content-type": "application/json"})
     assert unsigned.status_code == 401
     # A header that says the call came over the relay is only a header: `via` is never read from the request.

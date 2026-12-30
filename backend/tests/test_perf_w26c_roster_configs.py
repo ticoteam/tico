@@ -68,7 +68,7 @@ def _runnable(c, app, monkeypatch):
 
 
 def _computers(c, app, monkeypatch):
-    monkeypatch.setattr(models_preset, "gateway_line", lambda *_, **__: "Using Tico AI Gateway")
+    monkeypatch.setattr(models_preset, "gateway_line", lambda *_, **__: "Using Tico models")
     return (
         {row["bot"]: (row["runner_id"], row["config"]) for row in health.active_configs(c)},
         health._login_dependencies(c, app.settings),

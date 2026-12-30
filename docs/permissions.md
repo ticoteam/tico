@@ -147,7 +147,7 @@ Settings > People (owners and admins) shows each human on one row: their role (t
 Connecting a workspace Inbox to a portal company requires a direct signed-in owner or admin in both places.
 The workspace previews the named company before confirmation. Members, bots, runners, support sessions, personal
 API tokens and delegated Assistant/Agent Ops actions cannot link it. This grants shared Inbox access only; it does not
-grant Hosting, Billing, Gateway or Support access. Every company agent can continue reading messages without consuming
+grant Hosting, Billing, Agent Tools or Support access. Every company agent can continue reading messages without consuming
 them, but the eight Inbox agent tools carry no company-linking authority.
 
 The **team's domain** is the domain(s) the owner allows to sign in (Settings > People, **Anyone at <domain> can sign in**); when
@@ -300,7 +300,7 @@ Connecting, disconnecting and replacing the GitHub App stay the Owner's alone, a
 An incoming webhook (a trigger) is an address outside senders post to ([Webhooks](webhooks.md#incoming)).
 
 - **Anyone**, person or bot, may add one. The address and its secret are shown once, to whoever added it.
-- **Managing one** (a new secret, its settings, signing, running a call again, deleting it, its Tico Gateway address) belongs to the
+- **Managing one** (a new secret, its settings, signing, running a call again, deleting it, its Agent Tools address) belongs to the
   owner, an admin, whoever added it and Agent Ops (acting for a person, with that person's rights).
 - **Reading a call.** People who manage the webhook read the whole body. A bot reads it in parts, and only for a call that opened
   one of its tasks or that a notice from Tico to it names, or if it manages the webhook. A body is always handed over fenced as
@@ -695,17 +695,17 @@ on a Confirm card in their Agent Ops chat is, and it runs the stored request as 
   (`POST /api/v2/system/update`), a change to the rules **Agent Ops changes providers and limits without asking** or
   **Agent Ops manages every bot**, and a new computer's one-time code, which shows on the card once the person taps it and
   never in Agent Ops' answer;
-- always, too: moving the Gateway connection or an outgoing webhook that holds secret headers to another service while
-  credentials are saved (the Gateway's default address included). The request says `credentials` `keep` or `clear`
+- always, too: moving the Agent Tools connection or an outgoing webhook that holds secret headers to another service while
+  credentials are saved (Agent Tools' default address included). The request says `credentials` `keep` or `clear`
   (and a webhook its `expected_revision`), the card names the old and new scheme, host and port and the choice, and it
   is stale at the tap once the revision, the address, the credentials or the person's rights changed;
-- providers (turning the Tico AI Gateway off or back to automatic included, the owner only) and raised limits when the
+- providers (turning Tico Agent Tools off or back to automatic included, the owner only) and raised limits when the
   owner turned **Agent Ops changes providers and limits without asking** off.
 
 What only an owner or an admin may ask for is refused at once for a member, not handed over as a card that fails. A few
 routes give back a secret's value, and Agent Ops acting for a person is refused them (`403 person_only`, with where the person
 does it): revealing a stored credential, making someone a password, making a personal API token and making a SCIM token.
-A secret in a request body is refused too (`422 secret_in_request`), including the Gateway's `key` and Slack's
+A secret in a request body is refused too (`422 secret_in_request`), including Agent Tools' `key` and Slack's
 `bot_token` and `app_token`. A body the route itself would refuse, an unknown field included, gets the route's own
 `422` and no card: a card never stores or shows back what its route has no place for. Each step of a bulk card is
 checked against its own route, and one step refused refuses the whole card.
@@ -862,7 +862,7 @@ what `set` does when Agent Ops or the Assistant asks for a person (the same answ
   put on a card is person-only until it can (`NO_CARD_YET`, empty now; the catalogue test fails once one can, so it
   goes back to confirm).
 - **person** (a sign-in, a secret value, an upload such as the team icon, the person's own OKs and mail, and a
-  new outgoing webhook or Gateway wake URL, whose signing secret is shown only once, in Settings): Agent Ops answers with
+  new outgoing webhook or Agent Tools wake URL, whose signing secret is shown only once, in Settings): Agent Ops answers with
   a one-line reason and the card's link.
 
 The Assistant's Confirm card is in the person's own Assistant chat, and it may card every

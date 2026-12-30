@@ -143,7 +143,7 @@ def parser() -> argparse.ArgumentParser:
         "--preset",
         metavar="recommended",
         help="with --hosted: the recommended setup (your Claude and ChatGPT subscriptions, Tico Support, a computer on "
-        "the server, and the Tico Gateway invite in TICO_GATEWAY_INVITE when the environment has one)",
+        "the server, and the Agent Tools invite in TICO_GATEWAY_INVITE when the environment has one)",
     )
     p.add_argument("--sign-out", action="store_true", help="owner-link: also sign the owner out everywhere")
     p.add_argument("--tenant", help="Microsoft tenant id or domain")

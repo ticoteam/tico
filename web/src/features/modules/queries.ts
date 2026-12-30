@@ -42,7 +42,7 @@ export async function freezeCards(): Promise<Record<string, FreezeOutcome>> {
   return answer.cards ?? {};
 }
 
-/** While Finance turns off: keep one card active, or the current Gateway key stopped; `keep: false` takes it back. */
+/** While Finance turns off: keep one card active, or the current Agent Tools key stopped; `keep: false` takes it back. */
 export async function acknowledge(body: { what: 'card' | 'gateway_key'; card_id?: string; keep: boolean }): Promise<void> {
   await operation('POST /api/v2/finance/turn-off/acknowledge', { body });
   await queryClient.invalidateQueries({ queryKey: modulesKey });
