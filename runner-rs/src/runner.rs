@@ -2793,6 +2793,222 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// A server that takes `delay` for a claim and answers several at once. It gives each waiting turn out once, to the
+    /// key that asked, and loses the first answers of the turns in `loses`. Any other request stays unanswered.
+    struct Line {
+        waiting: Mutex<Vec<String>>,
+        loses: Vec<&'static str>,
+        managed: bool,
+        delay: Duration,
+        given: Mutex<HashMap<String, String>>,
+        /// Every claim: its key and body.
+        asked: Mutex<Vec<(String, String)>>,
+        open: AtomicUsize,
+        most_open: AtomicUsize,
+        /// Turns given out and claims on their way, at their most.
+        most_held: AtomicUsize,
+    }
+
+    impl Line {
+        async fn serve(
+            turns: usize,
+            loses: Vec<&'static str>,
+            managed: bool,
+        ) -> (Arc<Line>, Arc<Runner>, std::path::PathBuf) {
+            let line = Arc::new(Line {
+                waiting: Mutex::new((1..=turns).rev().map(|n| format!("t{n}")).collect()),
+                loses,
+                managed,
+                delay: Duration::from_millis(60),
+                given: Mutex::default(),
+                asked: Mutex::default(),
+                open: AtomicUsize::new(0),
+                most_open: AtomicUsize::new(0),
+                most_held: AtomicUsize::new(0),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let hub = line.clone();
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    tokio::spawn(hub.clone().answer(socket));
+                }
+            });
+            let dir =
+                std::env::temp_dir().join(format!("tico-line-{}", uuid::Uuid::new_v4().simple()));
+            let config = Config {
+                path: dir.join("runner.json"),
+                data: json!({"projects_dir": dir.join("projects")})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            };
+            let runner = Arc::new(Runner::new(
+                config,
+                Client::new(&url, "t", 5, 0).unwrap(),
+                State::open(&dir.join("state")).unwrap(),
+            ));
+            runner.stop.store(true, Ordering::SeqCst); // keep background relays out of these ticks
+            runner.start_places.store(managed, Ordering::SeqCst);
+            runner.turn_limit.store(20, Ordering::SeqCst);
+            (line, runner, dir)
+        }
+
+        async fn answer(self: Arc<Self>, mut socket: tokio::net::TcpStream) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut got, mut buf) = (Vec::new(), [0u8; 8192]);
+            let (head, body) = loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let head = head.to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok());
+                    if body.len() >= length.unwrap_or(0) {
+                        break (head, body.to_string());
+                    }
+                }
+            };
+            if !head.starts_with("post /api/v2/jobs/claim") {
+                return std::future::pending().await;
+            }
+            let key = head
+                .lines()
+                .find_map(|l| l.strip_prefix("idempotency-key:"))
+                .unwrap()
+                .trim()
+                .to_string();
+            let open = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_open.fetch_max(open, Ordering::SeqCst);
+            self.most_held
+                .fetch_max(open + self.given.lock().unwrap().len(), Ordering::SeqCst);
+            self.asked.lock().unwrap().push((key.clone(), body));
+            tokio::time::sleep(self.delay).await;
+            let (turn, again) = {
+                let mut given = self.given.lock().unwrap();
+                let again = given.contains_key(&key);
+                if !again {
+                    if let Some(next) = self.waiting.lock().unwrap().pop() {
+                        given.insert(key.clone(), next);
+                    }
+                }
+                self.open.fetch_sub(1, Ordering::SeqCst);
+                (given.get(&key).cloned(), again)
+            };
+            let lost = turn.as_deref().is_some_and(|t| self.loses.contains(&t)) && !again;
+            let mut attempt =
+                json!({"id": turn, "bot": turn, "message": {"from_actor": "human:ana"}});
+            if self.managed {
+                attempt["start_reserved"] = json!(true);
+                attempt["start_reservation_seconds"] = json!(180);
+            }
+            let (status, body) = match (lost, turn) {
+                (true, _) => (503, json!({})),
+                (_, None) => (200, json!({"attempt": null})),
+                _ => (200, json!({"attempt": attempt})),
+            };
+            let body = body.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_turns_are_asked_for_two_at_a_time_and_a_lone_one_as_before() {
+        // (turns waiting) -> (claims open at once, claims in all)
+        for (turns, open, claims) in [(0, 1, 1), (1, 1, 2), (2, 2, 4), (8, 2, 10)] {
+            let (line, runner, dir) = Line::serve(turns, vec![], true).await;
+            let mut ticks = Ticks::new();
+            ticks.tick(&runner).await;
+            assert_eq!(ticks.turns(), turns);
+            assert_eq!(
+                line.most_open.load(Ordering::SeqCst),
+                open,
+                "{turns} turns waiting"
+            );
+            assert_eq!(
+                line.asked.lock().unwrap().len(),
+                claims,
+                "{turns} turns waiting"
+            );
+            ticks.workers.values().for_each(JoinHandle::abort);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_on_their_way_count_against_what_this_computer_may_hold() {
+        // (turns at once, start places, the most turns the server may have given out or be asked for)
+        for (limit, managed, most) in [(3, false, 3), (4, false, 4), (2, true, 4), (3, true, 6)] {
+            let (line, runner, dir) = Line::serve(12, vec![], managed).await;
+            runner.turn_limit.store(limit, Ordering::SeqCst);
+            let mut ticks = Ticks::new();
+            ticks.tick(&runner).await;
+            let case = (limit, managed);
+            assert_eq!(ticks.turns(), most, "{case:?}");
+            assert_eq!(line.most_held.load(Ordering::SeqCst), most, "{case:?}");
+            let places = runner.places.lock().unwrap().clone();
+            assert!(places.len() <= limit, "{case:?}: {places:?}");
+            assert!(
+                !places.iter().any(|p| p.starts_with("<claim")),
+                "{places:?}"
+            );
+            ticks.workers.values().for_each(JoinHandle::abort);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// Two answers are lost at once, each with a turn in it. Both claims go again as they were, also once the computer
+    /// may take no new work, and every turn is here once.
+    #[tokio::test]
+    async fn each_of_two_lost_answers_is_asked_for_again_with_its_key() {
+        for stopping in [false, true] {
+            let (line, runner, dir) = Line::serve(6, vec!["t3", "t4"], true).await;
+            let mut ticks = Ticks::new();
+            let missed = Box::pin(runner.tick(
+                &mut ticks.clock,
+                &mut ticks.workers,
+                &mut ticks.maintenance,
+                &mut String::new(),
+            ))
+            .await;
+            assert!(missed.unwrap_err().retryable && runner.has_unanswered_claim());
+            assert_eq!(ticks.turns(), 2);
+            let before = line.asked.lock().unwrap().clone();
+            assert_eq!(before.len(), 4);
+            if stopping {
+                let now = Instant::now();
+                *runner.shutdown.lock().unwrap() = Some(now);
+                runner.drain.stop(now);
+            }
+            ticks.tick(&runner).await;
+            assert!(!runner.has_unanswered_claim());
+            let after = line.asked.lock().unwrap()[4..].to_vec();
+            assert!(
+                before[2..].iter().all(|lost| after.contains(lost)),
+                "{before:?} {after:?}"
+            );
+            let turns: HashSet<_> = ticks.workers.keys().cloned().collect();
+            let given: HashSet<_> = line.given.lock().unwrap().values().cloned().collect();
+            assert_eq!(turns, given, "a turn the server gave out is not here");
+            assert_eq!(turns.len(), if stopping { 4 } else { 6 });
+            if stopping {
+                assert_eq!(after.len(), 2, "a new claim while stopping");
+                assert!(runner.drain.returning("t3") && runner.drain.returning("t4"));
+            }
+            ticks.workers.values().for_each(JoinHandle::abort);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
     #[tokio::test]
     async fn start_places_are_opt_in_and_a_server_rollback_drops_only_that_protocol() {
         let (url, seen) = crate::client::tests::serve(vec![
