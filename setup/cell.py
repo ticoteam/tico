@@ -472,6 +472,9 @@ MAX_ROUTE_HOSTS, MAX_ROUTE_PORTS = 5, 2
 NOINDEX = "noindex, nofollow"
 ROBOTS_TXT = "User-agent: *\nDisallow: /\n"  # a literal newline inside a quoted Caddyfile token is kept
 HEALTH_POLL = 0.15  # seconds between /healthz probes while a server starts
+MIGRATION_POLL = 1.0  # Docker probes need not follow the faster HTTP poll
+MIGRATION_PROGRESS = "/tmp/tico-migration-progress"  # written by the server, see docker/entrypoint.sh
+CRASH_RESTARTS = 2
 # A timed wake (`sleep --wake-at`): the record's wake_at, always UTC in this format, at most WAKE_AT_DAYS out when set.
 WAKE_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 WAKE_AT_DAYS = 31
@@ -950,7 +953,9 @@ def parser() -> Parser:
         help=f"the sleep policy: idle minutes before it sleeps, 0 to "
         f"{SLEEP_MINUTES_MAX} (0 = never); kept from the record when left out",
     )
-    a.add_argument("--timeout", type=int, default=HEALTH_TIMEOUT, help="seconds to wait for /healthz")
+    a.add_argument(
+        "--timeout", type=int, default=HEALTH_TIMEOUT, help="seconds to wait for /healthz without migration progress"
+    )
     cmd("list", "every company on this host")
     for name, help in (
         ("status", "one company"),
@@ -981,12 +986,16 @@ def parser() -> Parser:
     k = cmd("set-slack", "a company's Slack gateway (docs/slack.md) on or off; off until turned on, kept in its record")
     k.add_argument("--company", required=True, metavar="SLUG")
     k.add_argument("state", choices=["on", "off"])
-    k.add_argument("--timeout", type=int, default=HEALTH_TIMEOUT, help="seconds to wait for /healthz")
+    k.add_argument(
+        "--timeout", type=int, default=HEALTH_TIMEOUT, help="seconds to wait for /healthz without migration progress"
+    )
     cmd("prune", "remove the release images and core folders no company here needs any more (also after each update)")
     u = cmd("update", "run another release; the database is snapshotted first and put back if it does not come up")
     u.add_argument("--company", required=True, metavar="SLUG")
     u.add_argument("--version", required=True)
-    u.add_argument("--timeout", type=int, default=HEALTH_TIMEOUT)
+    u.add_argument(
+        "--timeout", type=int, default=HEALTH_TIMEOUT, help="seconds to wait for /healthz without migration progress"
+    )
     kms_flags(u)
     q = cmd("kms-policy", "the IAM policy for one company's KMS access key: the cell's key, its own context only")
     q.add_argument("--company", required=True, metavar="SLUG")
@@ -1507,9 +1516,7 @@ def company_override(c: dict, data_dir: Path) -> str:
                 "# cell marker and a label for `list`; the same for its Slack gateway when it is on.",
                 "services:",
                 "  server:",
-                # Compose waits for a healthy server before starting Slack. During a migration
-                # an early unhealthy verdict would abort up before wait_healthy even starts.
-                # The image counts four failures 15s apart after grace. Success counts immediately.
+                # Align Docker's initial health grace with the cell's default startup window.
                 f"    healthcheck: {{start_period: {HEALTH_TIMEOUT - 3 * 15}s}}",
                 f"    mem_limit: {c['memory']}",
                 f"    memswap_limit: {c['memory']}",
@@ -1820,11 +1827,34 @@ class Cell:
         tagged = [line for line in rules if f" --comment {MEET_TAG} " in line]
         return r.returncode == 0 and (rules[:3] == MEET_INPUT == tagged if on else not tagged)
 
+    def startup_state(self, slug: str) -> tuple[str, int, str]:
+        """State, restart count and migration progress of the Compose server. Missing Docker reads are retried."""
+        result = self.system.run(self.compose(slug, "ps", "-a", "-q", SERVER_SERVICE), timeout=5)
+        if result.returncode or len(ids := result.stdout.split()) != 1:
+            return "", 0, ""
+        ident = ids[0]
+        result = self.system.run(
+            ["docker", "inspect", "--format", "{{.State.Status}}|{{.RestartCount}}", ident], timeout=5
+        )
+        state, _, count = result.stdout.strip().partition("|")
+        if result.returncode or not count.isdecimal():
+            return "", 0, ""
+        progress = ""
+        if state == "running":
+            marker = self.system.run(["docker", "exec", ident, "cat", MIGRATION_PROGRESS], timeout=5)
+            if marker.returncode == 0:
+                progress = marker.stdout.strip()
+        return state, int(count), progress if progress.isdecimal() else ""
+
     def wait_healthy(self, c: dict, started: float, timeout: int) -> int:
         """Milliseconds from `started_at` (the command's start) until /healthz answers 200 through the router (with
         `direct`, on the server's own loopback port: a sleeping company's route leads to the wake service); the wait
-        itself is up to `timeout` seconds from now, so a slow image pull does not use it up."""
-        deadline = self.system.monotonic() + max(timeout, 1)
+        itself allows `timeout` seconds without startup progress. Each new migration marker renews that window."""
+        window = max(timeout, 1)
+        deadline = self.system.monotonic() + window
+        last_progress = ""
+        next_probe = 0.0
+        restarts = None
         while True:
             if self.direct:
                 status = self.system.http_status(c["domain"], contract.HEALTH_PATH, timeout=1, port=int(c["port"]))
@@ -1832,15 +1862,39 @@ class Cell:
                 status = self.system.http_status(c["domain"], contract.HEALTH_PATH)
             if status == 200:
                 return int((self.system.monotonic() - started) * 1000)
-            if self.system.monotonic() > deadline:
-                logs = self.system.run(self.compose(c["slug"], "logs", "--no-color", "--tail", "15", "server"))
+            now = self.system.monotonic()
+            reason = ""
+            if now >= next_probe:
+                state, count, progress = self.startup_state(c["slug"])
+                now = self.system.monotonic()
+                next_probe = now + MIGRATION_POLL
+                if state:
+                    if restarts is None:
+                        restarts = count
+                    if state in ("exited", "dead"):
+                        reason = f"the server container {state} during start"
+                    elif count - restarts >= CRASH_RESTARTS:
+                        reason = f"the server container restarted {count - restarts} times during start"
+                    elif progress and progress != last_progress:
+                        deadline = now + window
+                        last_progress = progress
+            if reason or now >= deadline:
+                if not reason:
+                    reason = (
+                        f"migration progress stopped for {timeout}s"
+                        if last_progress
+                        else f"startup timed out after {timeout}s"
+                    )
+                logs = self.system.run(
+                    self.compose(c["slug"], "logs", "--no-color", "--tail", "15", "server"), timeout=5
+                )
                 tail = " | ".join(line.strip() for line in (logs.stdout or "").splitlines()[-15:] if line.strip())
                 where = f"on its port {c['port']}" if self.direct else "through the router"
                 raise CellError(
                     "unhealthy",
                     self.scrub(
                         f"{c['domain']} did not answer {contract.HEALTH_PATH} {where} "
-                        f"within {timeout}s" + (f"; last log lines: {tail}" if tail else "")
+                        f"({reason})" + (f"; last log lines: {tail}" if tail else "")
                     ),
                 )
             self.system.sleep(HEALTH_POLL)
@@ -1953,9 +2007,14 @@ class Cell:
                 f"pulling {SERVER_IMAGE}:{version}",
             )
 
-    def up(self, slug: str, version: str) -> None:
-        self.pull(version)
-        self.run(self.compose(slug, "up", "-d", "--remove-orphans"), "docker_failed", "docker compose up")
+    def up(self, c: dict) -> None:
+        self.pull(c["version"])
+        # Compose waits on Slack's server dependency with its own fixed Docker health budget.
+        # Bring up the server first so the cell can supervise its migrations.
+        services = [SERVER_SERVICE] if c.get("slack") else []
+        self.run(
+            self.compose(c["slug"], "up", "-d", "--remove-orphans", *services), "docker_failed", "docker compose up"
+        )
 
     def services(self, slug: str) -> list[str]:
         """What has the company's database open: its server, and its Slack gateway when that is on (gateway first)."""
@@ -1975,7 +2034,7 @@ class Cell:
         pending (`c["pending"]`: the release before it and its database snapshot, see `update`), a release that does
         not come up is rolled back; one that does ends the pending update."""
         try:
-            self.up(c["slug"], c["version"])
+            self.up(c)
         except CellError as e:
             self.undo_update(c, e, timeout)
             raise
@@ -1988,6 +2047,12 @@ class Cell:
             raise
         if c.pop("pending", None) is not None:
             self.save(c)
+        if c.get("slack"):
+            self.run(
+                self.compose(c["slug"], "up", "-d", "--no-deps", SLACK_SERVICE),
+                "slack_failed",
+                f"starting Slack after {c['version']} became healthy",
+            )
         return ready
 
     def undo_update(self, c: dict, err: CellError, timeout: int) -> None:

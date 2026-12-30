@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -634,3 +635,31 @@ def test_a_person_has_many_open_assistant_rooms_and_one_of_every_other_personal_
                 )
             )
             assert "one_active_personal_room" in plan, plan
+
+
+def test_sqlite_progress_changes_during_one_migration_statement(tmp_path, monkeypatch):
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    migration = folder / "20261230000000_build_index.sql"
+    migration.write_text(
+        "CREATE TABLE work AS WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<100000)"
+        " SELECT n, see_progress() AS sample FROM seq;\n"
+        "CREATE INDEX work_value ON work(n);\n"
+    )
+    marker = tmp_path / "progress"
+    ticks = iter(range(0, 1000_000_000_000, 2_000_000_000))
+    monkeypatch.setattr(migrations, "time", SimpleNamespace(monotonic_ns=ticks.__next__, monotonic=lambda: 0))
+    observed = set()
+    timed = []
+
+    def see_progress():
+        observed.add(marker.read_text())
+        return ""
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        conn.create_function("see_progress", 0, see_progress)
+        migrations.apply(conn, folder, progress_path=marker, finished=lambda *record: timed.append(record))
+        assert conn.execute("SELECT COUNT(*) FROM work").fetchone()[0] == 100_000
+        migrations.apply(conn, folder, progress_path=marker, finished=lambda *record: timed.append(record))
+    assert len(observed) > 1 and not marker.exists()
+    assert timed == [(migration.stem, 0)]

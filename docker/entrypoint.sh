@@ -297,6 +297,8 @@ supervise() {
 }
 
 server() {
+  export TICO_MIGRATION_PROGRESS=/tmp/tico-migration-progress
+  rm -f "$TICO_MIGRATION_PROGRESS" "$TICO_MIGRATION_PROGRESS.tmp"
   prepare "$@"
   local serve=(python -m backend.server --host 0.0.0.0 --port 8765)
   if rehearsal; then

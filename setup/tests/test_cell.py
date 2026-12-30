@@ -960,6 +960,61 @@ def migrate_then_fail(host, bad="v2.0.0"):
     return d
 
 
+def test_cell_update_waits_for_migration_progress_before_starting_slack(ready):
+    ready(*add_args(ready))
+    ready("set-slack", "--company", "boatyard", "on")
+    migrate_then_fail(ready)
+    started = ready.system.monotonic()
+    run = ready.system.run
+    probes = []
+    calls = len(ready.system.calls)
+
+    def migration(argv, **kwargs):
+        age = ready.system.monotonic() - started
+        if argv[-4:] == ["ps", "-a", "-q", "server"]:
+            return Result(0, "server-id\n")
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == "server-id":
+            return Result(0, "running|0")
+        if argv[-2:] == ["cat", cell.MIGRATION_PROGRESS]:
+            probes.append(age)
+            if age >= 9:
+                ready.system.health.clear()
+                return Result(1)
+            return Result(0, str(int(age) + 1))
+        if argv[-3:] == ["-d", "--no-deps", "slack"]:
+            assert age >= 9
+        return run(argv, **kwargs)
+
+    ready.system.run = migration
+    answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "3")
+    assert answer["ok"] and answer["ready_ms"] >= 9000 and probes[-1] > 3
+    assert any(argv[-3:] == ["-d", "--no-deps", "slack"] for argv in ready.system.calls[calls:])
+    assert record(ready)["version"] == "v2.0.0" and "pending" not in record(ready)
+
+
+@pytest.mark.parametrize("crashes", [False, True])
+def test_cell_update_rolls_back_after_migration_progress_stalls_or_the_server_exits(ready, crashes):
+    ready(*add_args(ready))
+    db = migrate_then_fail(ready) / "data" / "hub.sqlite"
+    db.write_text("db v1")
+    run = ready.system.run
+
+    def stalled(argv, **kwargs):
+        if argv[-4:] == ["ps", "-a", "-q", "server"]:
+            return Result(0, "server-id\n")
+        if argv[:2] == ["docker", "inspect"] and argv[-1] == "server-id":
+            return Result(0, "exited|0" if crashes else "running|0")
+        if argv[-2:] == ["cat", cell.MIGRATION_PROGRESS]:
+            return Result(0, "1234\n")
+        return run(argv, **kwargs)
+
+    ready.system.run = stalled
+    answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "3")
+    reason = "exited during start" if crashes else "migration progress stopped"
+    assert answer["error"] == "update_failed" and reason in answer["detail"]
+    assert db.read_text() == "db v1"
+
+
 @pytest.mark.parametrize("how", ["start", "add"])
 def test_updating_a_stopped_company_is_guarded_when_it_next_starts(ready, how):
     ready(*add_args(ready))
@@ -2767,12 +2822,12 @@ def child(host, answers=None):
     (its own is the marker), on the same fake Docker. Records each run; `answers` replaces the run's answer."""
     runs = []
 
-    def run(argv, cwd, env, timeout):
+    def run(argv, cwd, env):
         assert argv[:4] == [sys.executable, "-m", "setup", "cell"] and argv[-1] == "--json"
         # The worker holds no lock while the child runs: the child takes the company's itself.
         with cell.Cell(Path(env["TICO_CELL_ROOT"]), host.system, host.etc).lock("company-boatyard", timeout=0):
             pass
-        runs.append((argv, Path(cwd), env, timeout))
+        runs.append((argv, Path(cwd), env))
         if answers is not None:
             return answers
         out = io.StringIO()
@@ -2816,9 +2871,9 @@ def test_a_release_newer_than_the_core_installs_its_core_and_runs_its_update(rea
     assert fetch.fetched == [U.CORE_URL % "v1.3.0"] and (folder / "setup" / "cell.py").is_file()
     assert (folder / "CLAUDE.md").is_symlink() and not (folder / "tico-1.3.0").exists()  # the top folder stripped
     assert sorted(p.name for p in (ready.tmp / "cores").iterdir()) == ["core-v1.3.0"]  # no staging left
-    ((argv, cwd, env, timeout),) = run.runs
+    ((argv, cwd, env),) = run.runs
     assert argv[4:] == ["update", "--company", "boatyard", "--version", "v1.3.0", "--json"] and cwd == folder
-    assert env["TICO_CELL_ROOT"] == str(ready.root) and timeout == U.CORE_RUN_S
+    assert env["TICO_CELL_ROOT"] == str(ready.root)
     assert (d / "compose.yaml").read_text().endswith("# core v1.3.0\n")  # the company's file is that core's
     assert record(ready)["version"] == "v1.3.0" and envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v1.3.0"
     assert svc.diagnostics("boatyard")["note"] == "updated with core v1.3.0; host init still at v1.2.9"
@@ -2920,7 +2975,7 @@ def test_a_core_download_is_capped(ready, monkeypatch):
         ({"ok": False, "error": "rollback_failed", "detail": "putting v1.2.3 back failed"}, "failed", False, "putting"),
         ({"ok": False, "error": "unhealthy", "detail": "no /healthz"}, "failed", False, "no /healthz"),
         ({"ok": False, "error": "busy", "detail": "another command holds boatyard"}, "failed", False, "Not updated: "),
-        (None, "failed", False, "The v1.3.0 core's `cell update` gave no answer (exit 124, stopped after"),
+        (None, "failed", False, "The v1.3.0 core's `cell update` gave no answer (exit 1)"),
     ],
 )
 def test_a_cores_update_answer_becomes_the_status(ready, answer, state, restored, starts):
@@ -2928,7 +2983,7 @@ def test_a_cores_update_answer_becomes_the_status(ready, answer, state, restored
     folder = ready.tmp / "cores" / "core-v1.3.0"
     (folder / "setup").mkdir(parents=True)
     (folder / "setup" / "cell.py").write_text("")
-    out = (1, json.dumps(answer) + "\n") if answer else (124, "")
+    out = (1, json.dumps(answer) + "\n") if answer else (1, "")
     svc = service(ready, core="v1.2.9", run_core=child(ready, out))
     assert ask(svc)[0] == 202
     s = status(svc)
@@ -3108,8 +3163,7 @@ def test_set_slack_on_starts_an_isolated_gateway_beside_the_running_server(ready
     assert answer == {"ok": True, "company": "boatyard", "slack": True, "changed": True, "ready_ms": answer["ready_ms"]}
     assert record(ready)["slack"] is True and env_of(ready)["COMPOSE_PROFILES"] == "slack"
     services = services_of(ready)
-    # A slow database upgrade must have the same startup budget even when Compose
-    # waits for server health before launching the gateway.
+    # Docker's initial startup grace matches the cell's default.
     probe = next(
         line
         for line in (ROOT / "Dockerfile").read_text().splitlines()

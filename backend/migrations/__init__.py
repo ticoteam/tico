@@ -35,12 +35,14 @@ connection, before its first write.
 import functools
 import hashlib
 import importlib.util
+import logging
 import re
 import shutil
 import sqlite3
 import tempfile
+import time
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from .. import hubdb as H
@@ -366,14 +368,15 @@ def _check_bot_archives(conn, migration, checkpoint):
         )
 
 
-def _run(conn, migration):
+def _run(conn, migration, finished=None):
     """One migration in one transaction with its row, so a failure rolls back both. `conn` must be in autocommit."""
     module = _module(migration) if migration.kind == "py" else None
     # A cutover can need both the tables and the data made by an earlier migration on an install at the floor.
     for filename in CUTOVER_PREREQUISITES.get(migration.version, ()):
         path = migration.path.with_name(filename)
         if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (path.stem,)).fetchone():
-            _run(conn, _migration(path))
+            _run(conn, _migration(path), finished)
+    started = time.monotonic() if finished is not None else 0
     keys_off = bool(module and getattr(module, "FOREIGN_KEYS_OFF", False))
     prior = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     if keys_off:
@@ -421,10 +424,49 @@ def _run(conn, migration):
         if keys_off:
             conn.execute(f"PRAGMA foreign_keys={'ON' if prior else 'OFF'}")
 
+    if finished is not None:
+        finished(migration.version, time.monotonic() - started)
 
-def apply(conn, directory=None):
+
+@contextmanager
+def _report_progress(conn, path):
+    """Update a container-local marker as SQLite executes instructions, including inside a single CREATE INDEX."""
+    if path is None:
+        yield
+        return
+
+    path = Path(path)
+    temporary = path.with_suffix(".tmp")
+    last = -2_000_000_000
+
+    def advance():
+        nonlocal last
+        now = time.monotonic_ns()
+        if now - last >= 2_000_000_000:
+            last = now
+            try:
+                temporary.write_text(f"{now}\n")
+                temporary.replace(path)
+            except OSError:
+                # A missing progress signal must not abort a migration.
+                logging.getLogger(__name__).warning("Could not write migration progress", exc_info=True)
+        return 0
+
+    advance()
+    conn.set_progress_handler(advance, 100_000)
+    try:
+        yield
+    finally:
+        conn.set_progress_handler(None, 0)
+        for marker in (temporary, path):
+            with suppress(OSError):
+                marker.unlink()
+
+
+def apply(conn, directory=None, *, progress_path=None, finished=None):
     """Load the baseline into a new file, or refuse one below the floor; then run each migration file the database has
-    not recorded, in version order. `conn` must be in autocommit."""
+    not recorded, in version order. `conn` must be in autocommit. If given, `finished(version, seconds)`
+    receives the time of each migration that committed, including prerequisites."""
     tables = _tables(conn)
     if tables:
         _at_floor(conn, tables, directory)
@@ -435,10 +477,11 @@ def apply(conn, directory=None):
     recorded = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
     _verify(recorded, known, retired(directory))
     applied = {version for version, _ in recorded}
-    for migration in known:
-        if migration.version in applied:
-            continue
-        _run(conn, migration)
+    pending = [migration for migration in known if migration.version not in applied]
+    if pending:
+        with _report_progress(conn, progress_path):
+            for migration in pending:
+                _run(conn, migration, finished)
 
 
 def retire_builtin_bot(conn, bot_id):

@@ -1093,7 +1093,7 @@ class Store:
         from . import migrations as Migrations
 
         Migrations.preflight(self.settings.db_path)
-        H.connect(self.settings.db_path).close()
+        H.connect(self.settings.db_path, migration_progress=os.environ.get("TICO_MIGRATION_PROGRESS")).close()
 
     def initialize(self):
         self.settings.db_path.parent.mkdir(parents=True, exist_ok=True)
