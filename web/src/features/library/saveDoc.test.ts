@@ -60,7 +60,7 @@ describe('saveDoc', () => {
     queryClient.setQueryData(docQuery('d1').queryKey, doc(3));
     // a rename, then text typed from the same version 3 before the rename was answered
     const first = saveDoc('d1', { version: 3, title: 'Plan B' });
-    const second = saveDoc('d1', { version: 3, body: 'New text' });
+    const second = saveDoc('d1', { version: 3, title: undefined, body: 'New text' });
     expect(shown()).toMatchObject({ title: 'Plan B', body: 'New text', version: 3 });
     await turns();
     expect(patches().map((p) => p.body)).toEqual([{ version: 3, title: 'Plan B' }]);

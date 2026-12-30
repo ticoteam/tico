@@ -50,13 +50,13 @@ interface Sent {
   method: string;
   body: unknown;
 }
-/** Each call answers `reply`: a body (`undefined` is `{}`), or a whole Response. */
+/** Each call awaits `reply`: a body (`undefined` is `{}`), or a whole Response. */
 function serve(reply: (url: string, method: string) => unknown = () => ({})) {
   const sent: Sent[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
-    const r = reply(String(url), method);
+    const r = await reply(String(url), method);
     if (r instanceof Response) return r;
     return new Response(JSON.stringify(r ?? {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
@@ -191,8 +191,10 @@ describe('a doc', () => {
 
 describe('a doc', () => {
   it('renames from its title in the head, sending only the title and the version it read @s815', async () => {
-    const sent = serve((_url, method) => (method === 'PATCH' ? { doc: full({ title: 'Plan B', version: 4 }) } : { docs: [], next_cursor: null }));
-    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    const pending = holdResponse();
+    const notes = full();
+    const sent = serve((_url, method) => (method === 'PATCH' ? pending.response : { docs: [], next_cursor: null, versions: [] }));
+    queryClient.setQueryData(docQuery('d1').queryKey, notes);
     queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
     at('/library/d1', <DocPage doc="d1" search={{}} />);
     fireEvent.click(await screen.findByRole('heading', { name: 'Plan' }));
@@ -200,23 +202,41 @@ describe('a doc', () => {
     fireEvent.change(title, { target: { value: 'Plan B' } });
     fireEvent.keyDown(title, { key: 'Enter' });
     await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    const optimistic = queryClient.getQueryData(docQuery('d1').queryKey);
+    pending.send(Response.json({ doc: { ...notes, title: 'Plan B', version: 4 } }));
+
     expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, title: 'Plan B' } });
+    expect(optimistic).toMatchObject({ title: 'Plan B', body: notes.body, path: notes.path, version: 3 });
+    expect(await screen.findByRole('heading', { name: 'Plan B' })).toBeTruthy();
+    expect(screen.getByText('Grow slowly.')).toBeTruthy();
+    await waitFor(() => expect(queryClient.getQueryData(docQuery('d1').queryKey)?.version).toBe(4));
   });
 
   it('is typed in place, with no edit mode, and saves on leaving the text @s815', async () => {
-    // the write reads the doc again after: the saved text
-    const sent = serve((url) => (url === '/api/v2/docs/d1' ? { doc: full({ body: 'Grow fast.', version: 4 }) } : { docs: [], next_cursor: null, versions: [] }));
-    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    const pending = holdResponse();
+    const notes = full({ body: '# Plan\n\nGrow slowly.' });
+    const draft = '# Plan\n\nGrow fast.';
+    const saved = { ...notes, body: draft, version: 4 };
+    const sent = serve((url, method) => {
+      if (method === 'PATCH') return pending.response;
+      return url === '/api/v2/docs/d1' ? { doc: saved } : { docs: [], next_cursor: null, versions: [] };
+    });
+    queryClient.setQueryData(docQuery('d1').queryKey, notes);
     queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
     at('/library/d1', <DocPage doc="d1" search={{}} />);
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
     fireEvent.focus(await screen.findByLabelText('Text'));
     const text = await screen.findByRole('textbox', { name: 'Text' });
-    fireEvent.change(text, { target: { value: 'Grow fast.' } });
+    fireEvent.change(text, { target: { value: draft } });
     fireEvent.blur(text);
     await waitFor(() => expect(writes(sent)).toHaveLength(1));
-    expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, body: 'Grow fast.' } });
+    const optimistic = queryClient.getQueryData(docQuery('d1').queryKey);
+    pending.send(Response.json({ doc: saved }));
+
+    expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, body: draft } });
+    expect(optimistic).toMatchObject({ title: 'Plan', body: draft, path: notes.path, version: 3 });
     expect(await screen.findByText('Grow fast.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Plan' })).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull();
   });
 
@@ -390,32 +410,33 @@ describe('editing a doc', () => {
   });
 
   it('keeps what the person typed when the save is refused, and sends the version they started from again @s815', async () => {
-    const notes = full({ title: 'Notes', path: 'company/notes.md', body: 'Old text' });
-    const patches: unknown[] = [];
-    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (init?.method === 'PATCH') {
-        patches.push(JSON.parse(String(init.body)));
-        return Response.json({ error: { code: 'doc_version_conflict', detail: 'Changed meanwhile' } }, { status: 409 });
-      }
+    const notes = full({ body: '# Plan\n\nOld text' });
+    const draft = '# Plan\n\nMy text';
+    const pending = holdResponse();
+    const sent = serve(async (url, method) => {
+      if (method === 'PATCH') return (await pending.response).clone();
       // the conflict reads the doc again: someone else's newer text
-      if (String(url) === '/api/v2/docs/d1') return Response.json({ doc: { ...notes, version: 4, body: 'Their text' } });
-      return Response.json({ docs: [], next_cursor: null, versions: [] });
+      if (url === '/api/v2/docs/d1') return { doc: { ...notes, version: 4, body: '# Plan\n\nTheir text' } };
+      return { docs: [], next_cursor: null, versions: [] };
     });
     queryClient.setQueryData(docQuery('d1').queryKey, notes);
     queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
     at('/library/d1', <DocPage doc="d1" search={{}} />);
     fireEvent.focus(await screen.findByLabelText('Text'));
     const text = await screen.findByRole('textbox', { name: 'Text' });
-    fireEvent.change(text, { target: { value: 'My text' } });
+    fireEvent.change(text, { target: { value: draft } });
     fireEvent.blur(text);
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    pending.send(Response.json({ error: { code: 'doc_version_conflict', detail: 'Changed meanwhile' } }, { status: 409 }));
+
     await waitFor(() => expect(queryClient.getQueryData<{ version: number }>(docQuery('d1').queryKey)?.version).toBe(4));
-    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Text' }).value).toBe('My text');
-    fireEvent.blur(screen.getByRole('textbox', { name: 'Text' }));
-    await waitFor(() => expect(patches).toHaveLength(2));
-    expect(patches).toEqual([
-      { version: 3, body: 'My text' },
-      { version: 3, body: 'My text' },
-    ]);
+    const kept = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Text' });
+    expect(kept.value).toBe(draft);
+    fireEvent.blur(kept);
+    await waitFor(() => expect(writes(sent).map((patch) => patch.body)).toEqual([
+      { version: 3, body: draft },
+      { version: 3, body: draft },
+    ]));
   });
 });
 
