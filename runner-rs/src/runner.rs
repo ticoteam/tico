@@ -187,6 +187,45 @@ fn events_body(rows: &[Value], limit: usize, cap: usize) -> (Vec<u8>, usize) {
     (body, taken)
 }
 
+/// At the end of a text cut out of an event the hub would refuse whole.
+const EVENT_CUT: &str = "\n\n(Cut here: this was too large to send whole.)";
+/// An event this small that is still too large is not what the hub refuses.
+const EVENT_LEAST: usize = 1_000;
+
+/// Every text in `value` longer than `most` bytes, cut to that, with the note that it was.
+fn cut_texts(value: &mut Value, most: usize) {
+    match value {
+        Value::String(text) if text.len() > most => {
+            let mut end = most;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str(EVENT_CUT);
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| cut_texts(v, most)),
+        Value::Object(fields) => fields.values_mut().for_each(|v| cut_texts(v, most)),
+        _ => {}
+    }
+}
+
+/// The body of one event too large for the hub, with only its long texts cut to make it fit in `limit` bytes; one with
+/// too many small texts for that becomes a note. The same row and limit always give the same event: one whose answer
+/// was lost is sent again, and the hub refuses a seq that comes back with other content.
+fn shortened_body(row: &mut Value, limit: usize) -> Vec<u8> {
+    let mut most = limit / 2;
+    while most >= 100 {
+        cut_texts(&mut row["payload"], most);
+        let (body, _) = events_body(std::slice::from_ref(row), limit, 1);
+        if body.len() <= limit {
+            return body;
+        }
+        most /= 2;
+    }
+    row["payload"] = json!({"text": "(This was too large to send.)"});
+    events_body(std::slice::from_ref(row), limit, 1).0
+}
+
 /// A heartbeat the hub refused as too large, made smaller: half the AGENT.md files it carried, else no Mail
 /// instructions this time (both are sent again). False when neither is left to drop.
 fn shrink_instructions(body: &mut Value) -> bool {
@@ -493,7 +532,8 @@ impl Runner {
     }
 
     /// Send the attempt's unacknowledged events, 100 and at most HUB_BODY_BYTES at a time, keyed on their seq range so
-    /// a retry is one write.
+    /// a retry is one write. A single event over that goes up shortened, as a refused one would hold up every event
+    /// after it and end the turn without its reply.
     /// Only the events recorded when it starts (once it holds the attempt's flush lock): one recorded during an
     /// upload waits for the next flush, which its append's wake asks for, so a slow server does not turn one flush
     /// into back-to-back uploads of a few deltas each (crate::upload_pace paces those).
@@ -519,8 +559,9 @@ impl Runner {
         } else {
             i64::MAX
         };
-        // A server that refused a prefix as too large (413) takes it in halves.
+        // A server that refused a prefix as too large (413) takes it in halves, and then a single event cut by half.
         let mut cap = usize::MAX;
+        let mut most = HUB_BODY_BYTES;
         loop {
             let acked = match held.as_mut() {
                 Some(guard) => guard,
@@ -543,8 +584,12 @@ impl Runner {
             if batch.is_empty() {
                 return Ok(());
             }
-            let (body, sent) = events_body(&batch, HUB_BODY_BYTES, cap);
+            let (mut body, sent) = events_body(&batch, HUB_BODY_BYTES, cap);
             batch.truncate(sent);
+            if body.len() > most {
+                body = shortened_body(&mut batch[0], most);
+            }
+            let size = body.len();
             let key = format!(
                 "events:{aid}:{}:{}",
                 batch[0]["seq"],
@@ -561,8 +606,13 @@ impl Runner {
                     cap = sent / 2;
                     continue;
                 }
+                Err(e) if e.status == 413 && size > EVENT_LEAST => {
+                    (cap, most) = (1, size / 2);
+                    continue;
+                }
                 other => other?,
             };
+            most = HUB_BODY_BYTES;
             if had_text && self.first_posted.lock().unwrap().insert(aid.to_string()) {
                 mark("first_delta_posted", aid);
             }
@@ -2269,6 +2319,26 @@ pub(crate) mod tests {
                 serde_json::to_vec(&json!({"events": &rows[..taken]})).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn a_shortened_event_keeps_its_names_and_short_texts_and_always_fits() {
+        let output = "line of \"output\"\n".repeat(200_000);
+        let mut row = json!({"seq": 7, "kind": "tool", "payload": {
+            "id": "call-1", "status": "completed", "result": {"parts": [output, "kept"]}}});
+        let body = shortened_body(&mut row, HUB_BODY_BYTES);
+        assert!(body.len() <= HUB_BODY_BYTES && body.len() > HUB_BODY_BYTES / 4);
+        let payload = &row["payload"];
+        assert_eq!(payload["id"], "call-1");
+        assert_eq!(payload["status"], "completed");
+        assert_eq!(payload["result"]["parts"][1], "kept");
+        let cut = payload["result"]["parts"][0].as_str().unwrap();
+        assert!(output.starts_with(cut.strip_suffix(EVENT_CUT).unwrap()));
+
+        let mut row =
+            json!({"seq": 8, "kind": "tool", "payload": {"parts": vec!["0123456789"; 200_000]}});
+        assert!(shortened_body(&mut row, HUB_BODY_BYTES).len() < 200);
+        assert_eq!(row["payload"]["text"], "(This was too large to send.)");
     }
 
     #[tokio::test]

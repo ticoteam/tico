@@ -1040,7 +1040,7 @@ fn a_switch_cut_off_by_a_stop_is_undone_at_the_next_start() {
             std::fs::write(note.side.join(rel), "new").unwrap();
         }
         if cut != "signing in" {
-            note.start_moving(&files, &state).unwrap();
+            note.start_moving(&files, &state, &env).unwrap();
         }
         match cut {
             "signing in" => {}
@@ -1100,7 +1100,7 @@ fn a_sign_in_made_after_a_switch_was_cut_off_stays() {
         for rel in &files {
             std::fs::write(note.side.join(rel), "new").unwrap();
         }
-        note.start_moving(&files, &state).unwrap();
+        note.start_moving(&files, &state, &env).unwrap();
         assert!(adopt_files(&files[..moved], &home, &note.side, &env).is_ok());
         for rel in &files {
             std::fs::write(home.join(rel), "own").unwrap();
