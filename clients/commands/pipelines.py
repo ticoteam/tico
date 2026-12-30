@@ -24,6 +24,7 @@ from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
 from clients.commands._requester import PEOPLE
 from clients.commands._schemas import TASK_ID, _key, _s
+from clients.commands._shared import unread
 from clients.commands.tasks import task_create
 from clients.tico import APIError
 
@@ -420,8 +421,7 @@ def _answer(api, args, value, note):
     rid = str(entry["requirement_id"])
     if value == "ok" and entry.get("bound") and not args.get("shown"):
         # Never read here on their behalf: that would record a preview nobody looked at.
-        command = f"tico task review {args['id']} --requirement {rid}"
-        raise APIError("not_shown", f"Read what this OK is for first: {command}", 409)
+        raise unread(task.get("id") or args["id"], rid)
     path = f"tasks/{task.get('id') or args['id']}/asks/{quote(rid, safe='')}/answer"
     done = api.post(path, body, key=_key(args))
     shown = {"requirement_id": entry["requirement_id"], "line": entry.get("line"), "page": page.get("ref")}
@@ -433,6 +433,9 @@ ANSWER_FIELDS = {
     "requirement": _s("The requirement's id or line, when more than one waits on you (tico task show: To leave)"),
     "version": {"type": "integer", "minimum": 0, "description": "The task's version you read; default the latest"},
 }
+
+
+CUT = "\n(cut: longer than this)"  # an Improve brief asked before its OK held the whole text (backend/improve.py _cap)
 
 
 def _whole_email(api, sid):
@@ -466,10 +469,10 @@ def task_review(api, args):
         "shows": entry.get("shows") or [],
         **{name: entry[name] for name in ("page", "approval") if entry.get(name)},
     }
-    approve = f"tico task approve {args['id']} --requirement {rid}"
+    approve = f"tico task approve {out['task']} --requirement {rid}"  # the id: a shell drops what follows a #number
     if not entry.get("bound"):
         # A stage's own OK, or a page's: about the task as it stands now, so the OK carries the version read here.
-        about = f"the task and what it `shows`: tico task show {args['id']}"
+        about = f"the task and what it `shows`: tico task show {out['task']}"
         return {**out, "about": about, "approve": f"{approve} --version {task.get('version')}"}
     try:
         ok = api.get("oks/" + quote(rid, safe=""))
@@ -486,6 +489,8 @@ def task_review(api, args):
         preview, shown = {**preview, "read": proof or None}, shown if proof else None
     elif kind == "file":
         preview = {**preview, "read": f"files/{quote(str(preview['file']), safe='')}/versions/{preview['version']}"}
+    elif kind == "improve" and any(str(x.get("after") or "").endswith(CUT) for x in preview.get("changes") or []):
+        shown = None
     out.update(kind=kind, standing=ok["standing"], preview=preview, shown_hash=shown)
     if not shown:
         return {**out, "cannot": "All of it cannot be shown any more, so it cannot be OK'd: ask for it again"}

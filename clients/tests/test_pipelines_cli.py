@@ -356,12 +356,16 @@ def test_review_shows_a_letters_proof_and_approves_nothing_it_could_not_show_who
     for part in (
         review(oks__r1=letter, letters__s1={"proof": None}),
         review(oks__r1=bound("email_send", {}), email__sends__s1=gone),
+        review(oks__r1=bound("improve", {"changes": [{"after": "Long" + P.CUT}]})),
     ):
         assert part["shown_hash"] is None and "approve" not in part and part["cannot"]
     task = {"id": "T1", "version": 7, "to_leave": [{**ask(), "kind": "ok", "bound": True}]}
     api = Api(task)
     with pytest.raises(APIError, match="tico task review T1 --requirement r1"):
         P.task_approve(api, {"id": "T1"})
+    # Nor by the other command that answers an ask.
+    with pytest.raises(APIError, match="tico task review T1 --requirement r1"):
+        hubtools.BY_NAME["tico_task_answer"]["fn"](api, {"id": "T1", "requirement": "r1", "value": "ok", "version": 7})
     assert not api.writes()
 
 

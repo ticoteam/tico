@@ -219,6 +219,26 @@ def test_a_signed_video_redirect_uses_the_route_timeout_and_accepts_a_larger_fil
         client.request("GET", path, binary=True, limit=49_999_999)
 
 
+def test_a_hosted_picture_read_as_a_route_gives_its_bytes_and_the_link_never_gets_the_token():
+    sent = []
+
+    class Redirecting:
+        def open(self, req, timeout=None):
+            sent.append(req.has_header("Authorization"))
+            if len(sent) == 1:
+                link = "https://files.acme.example/p?e=1&k=k&s=s"
+                headers = {"Location": link, "X-Content-SHA256": hashlib.sha256(b"png").hexdigest()}
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO())
+            picture = _Files((b"png", {"Content-Type": "image/png"}))
+            return picture.open(req)
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = Redirecting()
+    read = client.get("files/f1/versions/3")
+    assert read == {"content_type": "image/png", "bytes": 3, "truncated": False, "base64": "cG5n"}
+    assert sent == [True, False]
+
+
 def test_a_file_redirect_that_is_not_a_signed_https_link_is_refused():
     """A 302 for a file download must name a signed https link and its digest: anything else is never followed."""
 

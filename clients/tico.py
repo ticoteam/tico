@@ -94,6 +94,10 @@ def file_answer(response, limit):
     data = response.read(limit + 1)
     if len(data) > limit:
         raise APIError("file_integrity", "This file is too large to read here; open it in Tico")
+    return file_body(data, kind)
+
+
+def file_body(data, kind):
     if kind.startswith("text/"):
         body = {"text": data.decode("utf-8", errors="replace")}
     else:
@@ -302,7 +306,8 @@ class Client:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 with exc:
-                    if binary and exc.code == 302:
+                    hosted = method == "GET" and exc.headers.get("X-Content-SHA256")  # a picture, video or audio file
+                    if exc.code == 302 and (binary or hosted):
                         target = exc.headers.get("Location", "")
                         parsed = urllib.parse.urlsplit(target)
                         signed = urllib.parse.parse_qs(parsed.query)
@@ -334,7 +339,10 @@ class Client:
                                 raise APIError(
                                     "file_integrity", "Tico file response failed its size or integrity check"
                                 ) from exc
-                            return data
+                            if binary:
+                                return data
+                            kind = str(response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                            return file_body(data, kind)
                     failure = http_failure(exc, key)
                     asked = retry_after(exc.headers)
             except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLEOFError):

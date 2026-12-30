@@ -400,7 +400,7 @@ def _get(c: Any, item_id: str) -> dict[str, Any]:
 def _cap(value: Any) -> Any:
     """A diff side as the page shows it: text past DIFF_CHARS is cut, with a line that says so."""
     if isinstance(value, str) and len(value) > DIFF_CHARS:
-        return value[:DIFF_CHARS] + "\n(cut: longer than this)"
+        return value[:DIFF_CHARS] + "\n(cut: longer than this)"  # clients/commands/pipelines.py CUT reads it
     return value
 
 
@@ -1397,9 +1397,8 @@ def _write_brief(
         "seen": len({r for i in items for r in i["source_refs"]}),  # the shared tasks it showed up in
         "item_ids": [i["id"] for i in items],
     }
-    # The OK binds what each item writes, as the brief shows it (a long doc body clipped): a pending item never
-    # changes, so its id stands for the rest.
-    changes = [{"change": in_words(c, i), "after": _cap(_after_value(i))} for i in items]
+    # The OK binds all of what each item writes; only the task's opening message clips a long doc body.
+    changes = [{"change": in_words(c, i), "after": _after_value(i)} for i in items]
     subject = SUBJECT + brief["id"]
     asked = task_asks.ask_ok(
         c,
@@ -1410,7 +1409,7 @@ def _write_brief(
         subject=subject,
         content={**brief, "changes": changes},
         title=brief["title"],
-        opening=_brief_text(brief, changes),
+        opening=_brief_text(brief, [{**x, "after": _cap(x["after"])} for x in changes]),
         why="A revised brief replaces it",
     )
     values = (

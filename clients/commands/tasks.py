@@ -10,7 +10,7 @@ from clients.cli_spec import NULL, Arg, Command, Group
 
 from clients.commands._registry import tool
 from clients.commands._schemas import STATUSES, TASK_ID, _key, _s, _target
-from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, _model_id, _seen, changed_task
+from clients.commands._shared import ASKED, ASKED_ON_TASK, VERSION, _model_id, _seen, changed_task, unread
 
 # A task title as every create and file tool asks for it: guidance, not a check (the server requires only a title).
 TITLE = (
@@ -714,7 +714,8 @@ def ok_use(api, args):
 @tool(
     "tico_task_answer",
     "Answer what you are asked on a task (a bot named on an OK or a question): ok, no (send it "
-    "back, with a note). The requirement id is in tico_task_show's To leave.",
+    "back, with a note). The requirement id is in tico_task_show's To leave. An OK of one exact thing (an email, a "
+    "letter, a payment) is given with tico_task_review, then tico_task_approve.",
     {
         "id": TASK_ID,
         "requirement": _s("The requirement's id"),
@@ -729,6 +730,11 @@ def ok_use(api, args):
 )
 def task_answer(api, args):
     body = {"value": args["value"], "version": _seen(args), **_why(args, "note")}
+    if args["value"] == "ok":
+        shown = api.get(f"tasks/{args['id']}", view="detail")
+        task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
+        if any(e.get("bound") and e.get("requirement_id") == args["requirement"] for e in task.get("to_leave") or []):
+            raise unread(task.get("id") or args["id"], args["requirement"])
     path = f"tasks/{args['id']}/asks/{quote(args['requirement'], safe='')}/answer"
     return changed_task(_asked(api, args).post(path, body, key=_key(args)))
 

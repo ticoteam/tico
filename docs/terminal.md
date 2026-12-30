@@ -80,7 +80,7 @@ tico inbox show                   # your Inbox: your tasks, threads and mail in 
    thing changed since. Open each `read` path it lists with `tico api GET <path>`: a letter's words are only in its
    proof.
 
-   An OK is answered with `tico task answer <id> <requirement> ok|no --version <version>`. A bot's question is answered by a Reply to its comment (`tico task comment <id> "..." --reply-to <comment id>`).
+   Any other OK is answered with `tico task answer <id> <requirement> ok|no --version <version>`. A bot's question is answered by a Reply to its comment (`tico task comment <id> "..." --reply-to <comment id>`).
 
 5. **Wait for the merge.** Product files the work into Engineering; `--tree` follows the tasks a task files. A task
    that reached a stage or went past it meets `--stage`, so this ends once the Engineering task leaves Merge:

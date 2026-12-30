@@ -624,6 +624,23 @@ def test_a_bot_can_publish_an_empty_placeholder(api, door, monkeypatch, tmp_path
     assert downloaded.status_code == 200 and downloaded.content == b""
 
 
+def test_the_door_reads_a_picture_kept_in_file_hosting(api, door, monkeypatch, tmp_path):
+    """Over HTTP it answers with a link to the file; a tool gets the bytes, never an empty answer."""
+    from backend import tico_storage
+
+    _, _, attempt = setup_attempt(api)
+    monkeypatch.setattr(BF, "checkout_root", lambda cwd=None: tmp_path)
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5sAAAAASUVORK5CYII="
+    )
+    (tmp_path / "chart.png").write_bytes(png)
+    bot = door(attempt["token"])
+    made = hubtools.files_publish_path(bot, {"path": "chart.png", "operation_id": "chart"})
+    monkeypatch.setattr(tico_storage, "edge_link", lambda *_: "https://files.acme.example/chart")
+    read = bot.get("files/" + made["file"]["id"])
+    assert base64.b64decode(read["base64"]) == png and read["content_type"] == "image/png" and not read["truncated"]
+
+
 def test_a_bot_sends_raw_bodies_through_the_door_and_they_arrive_as_sent(api, door, monkeypatch, tmp_path):
     """The tools that send a file as its own body (publish a file or a page, attach it to a task, import it) run on the
     server's door as they do from the CLI: the bytes and name arrive unchanged, under the bot's own rights."""

@@ -100,6 +100,14 @@ def _seen(args):
     return version
 
 
+def unread(task_id, requirement):
+    """The refusal to OK one exact thing (an email, a payment) that the caller was not shown."""
+    from clients.tico import APIError
+
+    line = f"Read what this OK is for first: tico task review {task_id} --requirement {requirement}"
+    return APIError("not_shown", line, 409)
+
+
 def version_needed(task_id=None):
     """The refusal of a change sent without a version: what to add, and where the number is printed."""
     return (
