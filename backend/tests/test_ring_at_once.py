@@ -19,6 +19,7 @@ from backend import hubdb as H
 from backend.tests.helpers.api import assign, post, runner, setup_attempt
 from backend.tests.helpers.api import ready as says
 from backend.tests.helpers.events import live, ready, topic  # noqa: F401 - live is a fixture
+from backend.tests.helpers.wait import wait_for
 
 SOON = 10.0  # far under NEVER, and enough for a busy computer
 NEVER = 600.0
@@ -123,9 +124,7 @@ def test_another_process_rings_the_server(api, no_looks, monkeypatch):
         stop = asyncio.Event()
         hears = asyncio.create_task(E.hear_other_processes(no_looks, stop))
         try:
-            async with asyncio.timeout(SOON):
-                while not no_looks.hears_others:
-                    await asyncio.sleep(0.01)
+            await asyncio.to_thread(wait_for, lambda: no_looks.hears_others, "the server listens")
             bell = E.runner_bell(no_looks)
             waits = [asyncio.create_task(bell.wait(m, 60)) for m in marks(no_looks, a, b)]
             await asyncio.sleep(0)
