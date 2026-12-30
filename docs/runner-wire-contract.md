@@ -155,8 +155,11 @@ The oldest runner release the server gives work to (`floor` in `backend/runner_v
 - `MIN_RUNNER_RELEASE` (0.6.458), a fixed floor, its release candidates below it. Raise it in the release that breaks
   the contract.
 - The standing window: at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release, on the server's
-  minor line. A runner on an older minor or major release than the server's is outside it. The window compares
-  release numbers only, so a release candidate server takes a runner on its own candidate.
+  minor line. While that line is younger than the window, it counts on into the line before it from the release named
+  in `LAST_OF_LINE_BEFORE`: v0.7.0 takes v0.6.604 to v0.6.618, and v0.7.15 takes no v0.6 runner. A line with no entry
+  there pauses every runner of an older line. The v0.6 releases published no `runner-contract.json`, so
+  `scripts/check_wire_contract.py` does not compare with them: do not break the contract before v0.7.15. The window
+  compares release numbers only, so a release candidate server takes a runner on its own candidate.
 
 A runner below the floor is paused: its claims answer `{"attempt": null, "paused": "<why>"}`, it logs the reason, and
 Computers shows it as incompatible. It is not refused outright, and `GET runners/desired` still gives it the release to
