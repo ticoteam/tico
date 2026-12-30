@@ -4528,7 +4528,7 @@ async fn a_copy_that_cannot_be_pushed_says_why_keeps_the_checkout_and_is_retried
         head: String::new(),
         at: Some(now),
         error: Some(shown),
-        timed_out: false,
+        soon: false,
     };
     commit(&tree, "two.txt");
     let report = worktrees::inspect(&workspace, &row, &env, None).await;
@@ -4541,7 +4541,7 @@ async fn a_copy_that_cannot_be_pushed_says_why_keeps_the_checkout_and_is_retried
     worktrees::save_backup(&workspace, &row, Some(&last.error.clone().unwrap()), false);
     let restarted = worktrees::saved_backup(&workspace, &row);
     assert_eq!(restarted.error, last.error);
-    assert!(!restarted.timed_out);
+    assert!(!restarted.soon);
     assert_eq!(
         backup_due(&report, "", Some(&restarted), Instant::now()),
         None
@@ -4550,7 +4550,7 @@ async fn a_copy_that_cannot_be_pushed_says_why_keeps_the_checkout_and_is_retried
     // A copy that only ran out of time (a slow remote, Reviewer 2 on task #3448) is tried again at the next
     // interval, its reason still shown, and a restart keeps that.
     let slow = Backup {
-        timed_out: true,
+        soon: true,
         ..last.clone()
     };
     assert_eq!(
@@ -4561,7 +4561,7 @@ async fn a_copy_that_cannot_be_pushed_says_why_keeps_the_checkout_and_is_retried
     worktrees::save_backup(&workspace, &row, slow.error.as_deref(), true);
     let restarted = worktrees::saved_backup(&workspace, &row);
     assert_eq!(
-        (restarted.error.clone(), restarted.timed_out),
+        (restarted.error.clone(), restarted.soon),
         (slow.error, true)
     );
     assert!(backup_due(
@@ -5176,7 +5176,7 @@ async fn a_healthy_copy_behind_more_stalled_ones_than_slots_still_lands_within_m
         .await
         .expect("the stalled copy outlived its deadline");
     let slow = worktrees::saved_backup(&workspace, &first_stalled);
-    assert!(slow.timed_out && slow.error.is_some(), "{slow:?}");
+    assert!(slow.soon && slow.error.is_some(), "{slow:?}");
     holder.abort();
 }
 

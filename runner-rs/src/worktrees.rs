@@ -1846,8 +1846,8 @@ pub fn wip_branch(row: &Value) -> String {
 }
 
 /// How often an open checkout's unpushed head is copied to its wip/ branch, and how long a failed copy waits before
-/// the next try (a copy that only ran out of time waits BACKUP_EVERY). A cloud machine made again on a new disk keeps
-/// only what reached GitHub (task #3448).
+/// the next try (one that only ran out of time, or was held back here, waits BACKUP_EVERY). A cloud machine made again
+/// on a new disk keeps only what reached GitHub (task #3448).
 pub const BACKUP_EVERY: Duration = Duration::from_secs(300);
 pub const BACKUP_RETRY: Duration = Duration::from_secs(3600);
 /// Copies pushing at once on this computer, each given at most COPY_DEADLINE: behind 44 stalled ones (the Shared
@@ -1856,19 +1856,19 @@ const BACKUP_AT_ONCE: usize = 8;
 const COPY_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The last copy of a checkout's head to its wip/ branch: the head copied (empty before the first), when this
-/// computer last tried, why that try failed, and whether it failed only by running out of time (`timed_out`): a slow
-/// remote is tried again at the next interval, not after BACKUP_RETRY.
+/// computer last tried, why that try failed, and whether it is tried again at the next interval, not after BACKUP_RETRY
+/// (`soon`): it ran out of time, or its commits were held back here (`held_back`) and the remote was never asked.
 #[derive(Clone, Debug, Default)]
 pub struct Backup {
     pub head: String,
     pub at: Option<Instant>,
     pub error: Option<String>,
-    pub timed_out: bool,
+    pub soon: bool,
 }
 
 /// The head to copy now for an inspected checkout `report`, if any: one that is present, holds commits origin
 /// does not have, and moved since the head last copied (`known`: this computer's last copy, else the server's
-/// record of it). A copy waits BACKUP_EVERY after the last one or one that ran out of time, and BACKUP_RETRY after
+/// record of it). A copy waits BACKUP_EVERY after the last one or one to try again `soon`, and BACKUP_RETRY after
 /// any other failure.
 pub fn backup_due(
     report: &Value,
@@ -1884,8 +1884,7 @@ pub fn backup_due(
     {
         return None;
     }
-    if let Some((at, failed)) =
-        last.and_then(|b| b.at.map(|at| (at, b.error.is_some() && !b.timed_out)))
+    if let Some((at, failed)) = last.and_then(|b| b.at.map(|at| (at, b.error.is_some() && !b.soon)))
     {
         let wait = if failed { BACKUP_RETRY } else { BACKUP_EVERY };
         if now.saturating_duration_since(at) < wait {
@@ -1923,7 +1922,7 @@ pub async fn back_up(
     }
     // Copied while its turn may still run, so before that turn's own look through its commits.
     if let Some(why) = held_back(&path, head, crate::redact::running()).await {
-        return Err(WtErr::msg(why));
+        return Err(WtErr::Deferred(why.into()));
     }
     let wip = checked_branch(&wip_branch(row)).await?;
     let origin = git(&path, env, &["config", "--get", "remote.origin.url"], false)
@@ -2065,8 +2064,8 @@ fn backup_file(workspace: &Path, row: &Value) -> Option<PathBuf> {
         .then(|| gitdir.join("tico-backup"))
 }
 
-/// Keep checkout `row`'s last copy: now, why it failed (`None`: it succeeded), and whether it only ran out of time.
-pub fn save_backup(workspace: &Path, row: &Value, failure: Option<&str>, timed_out: bool) {
+/// Keep checkout `row`'s last copy: now, why it failed (`None`: it succeeded), and whether to try again `soon`.
+pub fn save_backup(workspace: &Path, row: &Value, failure: Option<&str>, soon: bool) {
     let Some(file) = backup_file(workspace, row) else {
         return;
     };
@@ -2074,12 +2073,13 @@ pub fn save_backup(workspace: &Path, row: &Value, failure: Option<&str>, timed_o
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let mark = if timed_out { " timed-out" } else { "" };
+    // The word is from when only a copy that ran out of time was tried again soon.
+    let mark = if soon { " timed-out" } else { "" };
     let _ = std::fs::write(file, format!("{at}{mark}\n{}", failure.unwrap_or_default()));
 }
 
 /// What this computer knew of checkout `row`'s copies before a restart: the last one's time, timed back to when it
-/// happened so `backup_due` keeps its wait, and its failure, if it failed (and whether it only ran out of time).
+/// happened so `backup_due` keeps its wait, and its failure, if it failed (and whether to try again `soon`).
 pub fn saved_backup(workspace: &Path, row: &Value) -> Backup {
     let saved = backup_file(workspace, row).and_then(|f| std::fs::read_to_string(f).ok());
     let Some((at, reason)) = saved.as_deref().and_then(|t| t.split_once('\n')) else {
@@ -2087,7 +2087,7 @@ pub fn saved_backup(workspace: &Path, row: &Value) -> Backup {
     };
     let mut first = at.split_whitespace();
     let secs = first.next().and_then(|t| t.parse().ok()).unwrap_or(0);
-    let timed_out = first.next() == Some("timed-out");
+    let soon = first.next() == Some("timed-out");
     let then = std::time::UNIX_EPOCH + Duration::from_secs(secs);
     let ago = std::time::SystemTime::now()
         .duration_since(then)
@@ -2098,7 +2098,7 @@ pub fn saved_backup(workspace: &Path, row: &Value) -> Backup {
         error: Some(reason.trim())
             .filter(|r| !r.is_empty())
             .map(|r| r.chars().take(300).collect()),
-        timed_out,
+        soon,
     }
 }
 
@@ -4302,7 +4302,8 @@ impl Worktrees {
         };
         // A remote that stalls holds a slot no longer than this; its git and every process git started are killed
         // with the attempt (gitrun's process group guard), and it is tried again at the next interval.
-        let (outcome, timed_out) = match tokio::time::timeout(deadline, attempt).await {
+        let (outcome, soon) = match tokio::time::timeout(deadline, attempt).await {
+            Ok(Err(e @ WtErr::Deferred(_))) => (Err(e), true),
             Ok(outcome) => (outcome, false),
             Err(_) => (
                 Err(WtErr::msg(format!(
@@ -4313,14 +4314,14 @@ impl Worktrees {
             ),
         };
         let error = outcome.err().map(|e| backup_error(&e));
-        save_backup(&self.workspace, row, error.as_deref(), timed_out);
+        save_backup(&self.workspace, row, error.as_deref(), soon);
         let mut inner = self.inner.lock().unwrap();
         let entry = inner.backups.entry(link).or_default();
         entry.at = Some(Instant::now());
         if error.is_none() {
             entry.head = head;
         }
-        entry.timed_out = timed_out && error.is_some();
+        entry.soon = soon && error.is_some();
         entry.error = error;
     }
 
