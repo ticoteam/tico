@@ -13,6 +13,7 @@ from backend.entities import store as ES
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, claim, headers, post, ready, runner, setup_attempt  # noqa: F401
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401
+from backend.tests.helpers.mcp import rpc
 from backend.tests.helpers.email_sending import (
     BOX,
     CONTACT,
@@ -267,6 +268,59 @@ def test_a_personal_token_approves_the_exact_email_by_default_and_the_owner_can_
     refused = post(inbox, path, {"shown_hash": preview.json()["shown_hash"]}, token=token, expected=403)
     assert refused["error"]["code"] == "identity"
     approved(inbox, second)
+
+
+def _tool(api, token, name, **arguments):
+    """One call of a tool over the MCP door, as a person's own chat client makes it: (refused, what it answered)."""
+    result = rpc(api, "tools/call", {"name": name, "arguments": arguments}, token=token)["result"]
+    return result["isError"], json.loads(result["content"][0]["text"])
+
+
+def test_over_mcp_an_email_is_read_whole_then_approved_and_never_unread_or_by_an_agents_sign_in(inbox):
+    policy(inbox, undo_seconds=0, pacing_seconds=0)
+    store = inbox.app.state.store
+    token = post(inbox, "me/tokens", {"label": "Chat"})["token"]
+    agent = post(inbox, "me/tokens", {"label": "Agent"})
+    queued = queue(inbox, raw=mime("The whole text.", files=True), actor="bot:ops")
+    rid = queued["approval_id"]
+    with store.transaction() as c:  # issued to an external agent through OAuth
+        task = task_asks.task_of(c, rid)
+        c.execute("INSERT INTO oauth_clients(id,name,redirect_uris,created_at) VALUES('c1','Agent','[]',?)", (H.now(),))
+        c.execute(
+            "INSERT INTO oauth_grants(id,client_id,human,redirect_uri,code_challenge,state,created_at,token_id) "
+            "VALUES('g1','c1','ana','https://acme.example/cb','x','',?,?)",
+            (H.now(), agent["id"]),
+        )
+
+    # Unread, it is refused with the command that shows it; the refusal does not count as a showing.
+    for _ in range(2):
+        refused, answer = _tool(inbox, token, "tico_task_approve", id=task)
+        assert refused and answer["error"] == "email_not_shown", answer
+        assert f"tico task review {task} --requirement {rid}" in answer["detail"]
+
+    # An agent's own sign-in may read it: that neither approves it nor counts as the person's reading.
+    refused, seen = _tool(inbox, agent["token"], "tico_task_review", id=task)
+    assert not refused, seen
+    refused, answer = _tool(inbox, agent["token"], "tico_task_approve", id=task, shown=seen["shown_hash"])
+    assert refused and answer["error"] == "ok_not_yours", answer
+    assert _tool(inbox, token, "tico_task_approve", id=task)[1]["error"] == "email_not_shown"
+
+    refused, seen = _tool(inbox, token, "tico_task_review", id=task)
+    assert not refused, seen
+    preview = seen["preview"]
+    assert "The whole text." in preview["body"] and preview["send"]["subject"] == "Update"
+    assert [a["read"] for a in preview["attachments"]] == [
+        f"email/sends/{queued['id']}/attachments/{preview['attachments'][0]['part']}"
+    ]
+    with store.read() as c:
+        assert task_asks.standing(c, rid) == task_asks.WAITING  # reading it gives nothing
+    assert _tool(inbox, token, "tico_task_approve", id=task, shown="0" * 64)[1]["error"] == "task_changed"
+    refused, done = _tool(inbox, token, "tico_task_approve", id=task, shown=seen["shown_hash"])
+    assert not refused, done
+    with store.read() as c:
+        given = c.execute("SELECT actor, detail FROM events WHERE action='ok.given' AND target=?", (rid,)).fetchall()
+    assert [(g["actor"], json.loads(g["detail"])["personal_token"]) for g in given] == [("human:ana", True)]
+    assert len(dispatch(inbox) + dispatch(inbox)) == 1
 
 
 def test_an_approval_id_tico_does_not_know_neither_approves_nor_blocks(inbox):

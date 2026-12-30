@@ -1030,7 +1030,10 @@ def give_ok(
         "UPDATE ok_grants SET ok_at=?, ok_by_id=?, answer_id=? WHERE requirement_id=? AND used_at IS NULL",
         (H.now(), person, answered.get("answer_id"), requirement_id),
     )
-    H.event(conn, person, "ok.given", requirement_id, {"subject": row["subject"], "task": task_id})
+    given: dict[str, object] = {"subject": row["subject"], "task": task_id}
+    if H.BY_TOKEN.get():
+        given["personal_token"] = True  # the audit tells an OK given over the API from a click in Tico
+    H.event(conn, person, "ok.given", requirement_id, given)
     if step:
         step(conn, grant(conn, requirement_id), ctx)
     return answered.get("answer_id")

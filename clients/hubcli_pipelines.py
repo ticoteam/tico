@@ -5,7 +5,8 @@ heavy is imported here.
 
     tico task request <pipeline> "<title>" [--message "..."] [--owner X] [--private]
                                            file a request into a pipeline's first stage, given to its holder
-    tico task approve <id> [-m "note"] [--requirement R] [--version N]   your OK on what waits on you
+    tico task review <id> [--requirement R]   read in full what your OK is for (an email, a letter, a payment)
+    tico task approve <id> [-m "note"] [--requirement R] [--version N] [--shown HASH]   your OK on what waits on you
     tico task send-back <id> -m "what to change" [--requirement R] [--version N]   your no, with a note
     tico task wait <id> [--stage S] [--status done] [--turn person] [--needs-me] [--tree] [--timeout 30m] [--every 15s]
                                            one JSON line per change; exit 0 when met, 6 when the task ended
@@ -16,6 +17,7 @@ import argparse
 
 COMMANDS = {
     "task request",
+    "task review",
     "task approve",
     "task send-back",
 }  # each runs its tool through remotecli.via_tool; `task wait` runs in hubcli itself
@@ -51,6 +53,16 @@ def add(task):
     )
     s.add_argument("--owner", help="who works it first instead of the stage's holder: a bot slug, a person id, me")
     s.add_argument("--private", action="store_true", default=None, help="only its requester, owner and readers see it")
+    s = _leaf(
+        task,
+        "review",
+        "task review",
+        "read in full what waits for your OK on a task, before you give it",
+        "The person it waits on. It gives nothing: the last line is the command that approves exactly what it showed.",
+        "tico task review 3508775e",
+    )
+    s.add_argument("id")
+    s.add_argument("--requirement", help="its id or line, when more than one waits on you (tico task show)")
     for verb, help_, example in (
         ("approve", "give your OK on what waits on you on a task", 'tico task approve 3508775e -m "Looks right"'),
         (
@@ -64,13 +76,16 @@ def add(task):
             verb,
             "task " + verb,
             help_,
-            "The person it waits on. A personal token may OK a page; an OK a stage keeps for people is given in Tico.",
+            "The person it waits on, in Tico or with their personal token (unless the company turned Personal API "
+            "approvals off). Read an email, a letter or a payment first: tico task review.",
             example,
         )
         s.add_argument("id")
         s.add_argument("-m", "--note", required=verb == "send-back", help="what they read with it")
         s.add_argument("--requirement", help="its id or line, when more than one waits on you (tico task show)")
         s.add_argument("--version", type=int, help="the version you read; default the latest")
+        if verb == "approve":
+            s.add_argument("--shown", help="the shown_hash tico task review printed: refused if it changed since")
 
     s = _leaf(
         task,

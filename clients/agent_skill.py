@@ -59,7 +59,7 @@ EACH ITEM (one at a time, never several at once)
 - For more detail, call tico_task_show with the item's task. It shows the task's version, what
   it waits on and what is missing. Pass that version with every change you make to the task.
 - Wait for the user. Read back what you will do if it was unclear. Then, on a clear yes:
-    an OK          tico_task_answer with value ok
+    an OK          tico_task_review first, then tico_task_approve (below)
     send back      tico_task_answer with value no, and their reason as the note
     finished       tico_task_done with what was done
     not now        check `snoozable` first: holds, paused items and share-waits have snoozable
@@ -76,8 +76,10 @@ EACH ITEM (one at a time, never several at once)
     access, key,   say who asks and for what; the user grants it or types the key in Tico
     key_drop
     an instruction tico_task_comment on the task, in their own words
-- An OK to send, spend or publish is given only by the user, in Tico, from its preview. Say so
-  and go on to the next item.
+- An OK to send, spend or publish covers one exact thing. Call tico_task_review and give the user
+  all of it: who it goes to, the whole text, the files, the amount. Only on their clear yes to
+  that, call tico_task_approve with its shown_hash as `shown`. A yes from before they saw it does
+  not count. If Tico refuses your sign-in, say they give this one in Tico and go on.
 - A refusal says what is missing and what may be done next. Say it plainly and offer those.
   "Changed since you looked": call tico_task_show again and use the new version; for tico_inbox_mark,
   call tico_inbox_show again, show the user the updated item and confirm before retrying with its

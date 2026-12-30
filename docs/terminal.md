@@ -75,6 +75,10 @@ tico inbox show                   # your Inbox: your tasks, threads and mail in 
    tico task send-back <id> -m "Say what negate(-0) returns"
    ```
 
+   An OK of one exact thing (an email, a letter, a payment) is read first: `tico task review <id>` prints all of it and
+   the `tico task approve <id> --requirement <id> --shown <hash>` line that OKs exactly that. It is refused if the
+   thing changed since. An email's OK counts only from someone Tico showed the whole email.
+
    An OK is answered with `tico task answer <id> <requirement> ok|no --version <version>`. A bot's question is answered by a Reply to its comment (`tico task comment <id> "..." --reply-to <comment id>`).
 
 5. **Wait for the merge.** Product files the work into Engineering; `--tree` follows the tasks a task files. A task
@@ -172,7 +176,7 @@ bot's turn never waits: there it says how a task waits on a person or another ta
 ## Over MCP
 
 The same commands are tools on the company's MCP server (`/api/v2/mcp`): `tico_company_show`, `tico_pipeline_list`,
-`tico_pipeline_show`, `tico_pipeline_log`, `tico_stage_show`, `tico_task_request`, `tico_task_approve`,
+`tico_pipeline_show`, `tico_pipeline_log`, `tico_stage_show`, `tico_task_request`, `tico_task_review`, `tico_task_approve`,
 `tico_task_send_back`, and the changes: `tico_pipeline_create`, `tico_pipeline_update`, `tico_pipeline_save`,
 `tico_pipeline_remove`, `tico_stage_add`, `tico_stage_update`, `tico_stage_move`, `tico_stage_remove`,
 `tico_requirement_list`, `tico_requirement_add`, `tico_requirement_update` and `tico_requirement_remove`. They are
