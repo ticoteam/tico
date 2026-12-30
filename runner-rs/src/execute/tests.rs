@@ -3771,7 +3771,9 @@ async fn claude_rig_each_turn(
             assert!(died.unwrap_err().is_panic());
             continue;
         }
-        tokio::time::timeout(Duration::from_secs(60), runner.clone().execute(attempt))
+        // Too big a future for a test thread's stack.
+        let work = Box::pin(runner.clone().execute(attempt));
+        tokio::time::timeout(Duration::from_secs(60), work)
             .await
             .expect("the turn did not end")
             .unwrap();
