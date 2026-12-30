@@ -4815,8 +4815,11 @@ async fn commits_nobody_has_checked_are_not_copied_or_saved_by_cleanup() {
     assert!(kept.unwrap_err().text().contains("not checked"));
     assert_eq!(remote_head(&bare, &wip), None);
 
-    assert!(crate::redact::checked(&tree, "a-next", &Default::default()));
-    assert!(!crate::redact::checked(&tree, "a-last", &granted));
+    assert_eq!(
+        crate::redact::checked(&tree, "a-next", &Default::default()).len(),
+        1
+    );
+    assert!(crate::redact::checked(&tree, "a-last", &granted).is_empty());
     worktrees::back_up(&workspace, &row, &head, &env, false, "")
         .await
         .unwrap();
@@ -6000,7 +6003,7 @@ async fn a_left_behind_checkout_whose_folder_is_gone_has_its_commits_saved_befor
     assert_eq!(remote_head(&bare, "tico/feature"), published);
     assert_eq!(remote_head(&bare, &worktrees::wip_branch(&row)), None);
 
-    assert!(!crate::redact::checked(&tree, "a-last", &granted));
+    assert!(crate::redact::checked(&tree, "a-last", &granted).is_empty());
     std::fs::remove_dir_all(&tree).unwrap();
     // A second time, as after a report that was lost, there is nothing left to save.
     for _ in 0..2 {

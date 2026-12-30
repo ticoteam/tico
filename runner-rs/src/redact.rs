@@ -888,14 +888,14 @@ impl Redactor {
         result
     }
 
-    /// Whether a commit that would go out with the next push holds a secret, and whether that could be told. One this
-    /// turn knows is remembered: the next push may be made by a turn that was not given it, or by none.
-    pub(crate) fn look(&self, root: &Path, since: &str) -> (bool, bool) {
+    /// The changes (`change_id`) that would go out with the next push and hold a secret, and whether that could be told.
+    /// One this turn knows is remembered: the next push may be made by a turn that was not given it, or by none.
+    pub(crate) fn look(&self, root: &Path, since: &str) -> (BTreeSet<String>, bool) {
         let held = held(root);
         let cut_off: Vec<Mark> = marks(root).into_iter().filter(Mark::cut_off).collect();
         if !root.join(".git").exists() || (self.is_empty() && held.is_empty() && cut_off.is_empty())
         {
-            return (false, true);
+            return (BTreeSet::new(), true);
         }
         // A repository with no remote yet would be read from its first commit at the end of every turn.
         let whole = since.is_empty()
@@ -909,18 +909,18 @@ impl Redactor {
             format!("{since}..HEAD")
         };
         let Some(changes) = unpushed(root, &range) else {
-            return (false, false);
+            return (BTreeSet::new(), false);
         };
-        let mut found = false;
+        let mut found = BTreeSet::new();
         let mut looked = true;
         let mut fresh = String::new();
         for change in changes {
             let id = change_id(&change);
             if held.contains(&id) {
-                found = true;
+                found.insert(id);
             } else if self.adds(&change) || (!cut_off.is_empty() && adds_run_token(&change)) {
-                found = true;
                 fresh += &format!("{id}\n");
+                found.insert(id);
             }
         }
         if !fresh.is_empty() {
@@ -1065,8 +1065,8 @@ pub fn mark(root: &Path, run: &str, granted: &BTreeSet<String>) -> String {
 }
 
 /// Turn `run` looked through the unpushed commits at `root` (`Redactor::look`): drop its mark, and those of turns that
-/// were cut off and granted nothing it was not. Whether commits stay that nobody has checked.
-pub fn checked(root: &Path, run: &str, granted: &BTreeSet<String>) -> bool {
+/// were cut off and granted nothing it was not. The marks that stay for commits nobody has checked.
+pub fn checked(root: &Path, run: &str, granted: &BTreeSet<String>) -> Vec<String> {
     for mark in marks(root) {
         if mark.run == run || (mark.cut_off() && mark.granted.is_subset(granted)) {
             let _ = std::fs::remove_file(&mark.file);
@@ -1075,13 +1075,16 @@ pub fn checked(root: &Path, run: &str, granted: &BTreeSet<String>) -> bool {
     unchecked(root, "HEAD", &[])
 }
 
-/// Whether `rev` has commits to push that a turn made and nobody has checked. `known` turns still run and are looked at
-/// by what they know.
-fn unchecked(root: &Path, rev: &str, known: &[(String, Arc<Redactor>)]) -> bool {
+/// The marks of turns that made commits `rev` has to push and nobody has checked. `known` turns still run and are looked
+/// at by what they know.
+pub(crate) fn unchecked(root: &Path, rev: &str, known: &[(String, Arc<Redactor>)]) -> Vec<String> {
     marks(root)
         .iter()
         .filter(|mark| !known.iter().any(|(run, _)| *run == mark.run))
-        .any(|mark| mark.commits(root, rev).is_none_or(|made| !made.is_empty()))
+        .filter(|mark| mark.commits(root, rev).is_none_or(|made| !made.is_empty()))
+        .filter_map(|mark| mark.file.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// In a repository's git directory, for all its worktrees: the changes (`change_id`) of commits found to hold a secret.
@@ -1132,7 +1135,10 @@ fn unpushed(root: &Path, range: &str) -> Option<Vec<Vec<u8>>> {
             "--exclude=*/wip/*",
             "--remotes",
         ],
-    )?;
+    );
+    let Some(log) = log else {
+        return (range.ends_with("HEAD") && unborn(root)).then(Vec::new);
+    };
     let mut changes: Vec<Vec<u8>> = vec![];
     // A line of a merge's hunk begins with a sign for each parent, and its "@@@" with one more than there are parents.
     let mut parents = 0;
@@ -1159,6 +1165,17 @@ fn unpushed(root: &Path, range: &str) -> Option<Vec<Vec<u8>>> {
     Some(changes)
 }
 
+/// Whether the checked-out branch has no commit yet. A branch git cannot read is not one: it may have commits.
+fn unborn(root: &Path) -> bool {
+    let Some(branch) = git(root, &["symbolic-ref", "-q", "HEAD"]) else {
+        return false;
+    };
+    let branch = String::from_utf8_lossy(&branch).trim().to_string();
+    // The branches below a name that is a folder too are listed with it.
+    git(root, &["for-each-ref", "--format=%(refname)", &branch])
+        .is_some_and(|refs| !String::from_utf8_lossy(&refs).lines().any(|r| r == branch))
+}
+
 fn change_id(change: &[u8]) -> String {
     use sha2::Digest;
     hex::encode(sha2::Sha256::digest(change))
@@ -1171,7 +1188,7 @@ pub fn held_back(
     rev: &str,
     known: &[(String, Arc<Redactor>)],
 ) -> Option<&'static str> {
-    if unchecked(root, rev, known) {
+    if !unchecked(root, rev, known).is_empty() {
         return Some("what a turn committed is not checked for secrets yet");
     }
     let held = held(root);
@@ -1435,8 +1452,8 @@ pub struct Tree {
     pub left_out: Vec<PathBuf>,
     pub too_large: Vec<PathBuf>,
     pub committed: bool,
-    /// A commit that is still to be pushed holds one, whichever turn made it.
-    pub held: bool,
+    /// The changes (`change_id`) still to be pushed that hold one, whichever turn made them.
+    pub held: BTreeSet<String>,
     /// Its unpushed commits could be looked through.
     pub looked: bool,
 }
@@ -2208,31 +2225,37 @@ mod tests {
         let since = head(&root);
 
         sh("printf 'A\\nB\\n' > public.txt && git commit -qam 'Take the key out'");
-        assert!(!knows.scrub_tree(&root, &since).held);
+        assert!(knows.scrub_tree(&root, &since).held.is_empty());
         assert_eq!(held_back(&root, "HEAD", &[]), None);
         sh("git push -q");
 
         sh("echo key=granted-secret-value > key.txt && git add . && git commit -qm leak");
         let leak = head(&root);
-        assert!(!other.scrub_tree(&root, &leak).held, "nobody has seen it");
+        assert!(
+            other.scrub_tree(&root, &leak).held.is_empty(),
+            "nobody has seen it"
+        );
         let mid_turn = [(
             "a-running".to_string(),
             Arc::new(Redactor::new(&["granted-secret-value".into()])),
         )];
         assert!(held_back(&root, "HEAD", &mid_turn).is_some());
         let tree = knows.scrub_tree(&root, &leak);
-        assert!(tree.held && !tree.committed, "an earlier turn made it");
+        assert!(
+            !tree.held.is_empty() && !tree.committed,
+            "an earlier turn made it"
+        );
         sh("git switch -q -c other origin/main && echo more > more.txt && git add . && git commit -qm more && git push -q origin other:main");
         assert_eq!(held_back(&root, "HEAD", &[]), None, "another branch");
         sh("git switch -q main && git fetch -q && git rebase -q origin/main");
         assert_ne!(head(&root), leak);
         for turn in [&other, &nothing] {
-            assert!(turn.scrub_tree(&root, &head(&root)).held);
+            assert_eq!(turn.scrub_tree(&root, &head(&root)).held, tree.held);
         }
         assert!(held_back(&root, "HEAD", &[]).is_some());
 
         sh("echo key=elsewhere > key.txt && git commit -qa --amend --no-edit");
-        assert!(!knows.scrub_tree(&root, &since).held);
+        assert!(knows.scrub_tree(&root, &since).held.is_empty());
         assert_eq!(held_back(&root, "HEAD", &[]), None);
         let _ = std::fs::remove_dir_all(&top);
     }
@@ -2263,21 +2286,62 @@ mod tests {
         sh("git merge -q origin/main || printf 'a\\nours\\nkey=granted-secret-value\\nc\\n' > a.txt");
         sh("git commit -qam merge && git rev-parse -q --verify HEAD^2");
         let knows = Redactor::new(&["granted-secret-value".into()]);
-        assert!(!knows.scrub_tree(&root, &since).held);
+        assert!(knows.scrub_tree(&root, &since).held.is_empty());
         assert_eq!(held_back(&root, "HEAD", &[]), None);
 
         sh("printf 'a\\nours\\nkey=granted-secret-value\\nagain=granted-secret-value\\nc\\n' > a.txt");
         sh("git commit -qa --amend --no-edit");
-        assert!(knows.scrub_tree(&root, &since).held);
+        assert!(!knows.scrub_tree(&root, &since).held.is_empty());
         assert!(held_back(&root, "HEAD", &[]).is_some());
 
         // A commit found before the merge is known again after it.
         sh("git reset -q --hard HEAD^1 && echo key=granted-secret-value > key.txt && git add . && git commit -qm leak");
-        assert!(knows.scrub_tree(&root, &since).held);
+        assert!(!knows.scrub_tree(&root, &since).held.is_empty());
         sh("git merge -q origin/main || printf 'a\\nboth\\nc\\n' > a.txt");
         sh("git commit -qam merge");
         assert!(held_back(&root, "HEAD", &[]).is_some());
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// A repository with no commits yet has nothing to hold back. One git cannot read may have.
+    #[test]
+    fn a_repository_with_no_commits_holds_nothing_and_one_that_cannot_be_read_does() {
+        let root = std::env::temp_dir().join(format!("tico-new-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let sh = |cmd: &str| {
+            let done = Command::new("sh")
+                .args(["-ec", cmd])
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_NAME"), "t")))
+                .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_EMAIL"), "t@t")))
+                .status();
+            assert!(done.unwrap().success(), "{cmd}");
+        };
+        let knows = Redactor::new(&["granted-secret-value".into()]);
+        let nobody = BTreeSet::new();
+        sh("git init -q -b main && echo draft > a.txt");
+        mark(
+            &root,
+            "a-cut-off",
+            &BTreeSet::from(["cred-acme".to_string()]),
+        );
+        let since = mark(&root, "a-first", &nobody);
+        let tree = knows.scrub_tree(&root, &since);
+        assert!(tree.looked && tree.held.is_empty());
+        assert!(checked(&root, "a-first", &nobody).is_empty());
+        assert_eq!(held_back(&root, "HEAD", &[]), None);
+
+        // The first commit is looked through as any other.
+        sh("echo key=granted-secret-value > key.txt && git add . && git commit -qm first");
+        assert_eq!(knows.scrub_tree(&root, "").held.len(), 1);
+
+        for broken in ["not a commit", "1111111111111111111111111111111111111111"] {
+            std::fs::write(root.join(".git/refs/heads/main"), broken).unwrap();
+            assert!(!knows.scrub_tree(&root, "").looked, "{broken}");
+            assert!(held_back(&root, "HEAD", &[]).is_some(), "{broken}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A repository with no remote yet is looked through from where the turn that was cut off began. That turn's own
@@ -2304,7 +2368,10 @@ mod tests {
             let since = mark(&root, "a-next", granted);
             let tree = turn.scrub_tree(&root, &since);
             assert!(tree.looked);
-            (tree.held, checked(&root, "a-next", granted))
+            (
+                !tree.held.is_empty(),
+                !checked(&root, "a-next", granted).is_empty(),
+            )
         };
         mark(&root, "a-idle", &granted);
         assert_eq!(held_back(&root, "HEAD", &[]), None, "it left nothing");

@@ -602,8 +602,19 @@ impl State {
     }
 
     /// The files in `files` (path, stamp) not yet reported for this bot at that stamp; remembers them all, and
-    /// forgets a file gone from the list so it is reported again if it comes back.
+    /// forgets a file gone from the list so it is reported again if it comes back. What keeps a checkout's commits from
+    /// being pushed is kept the same way, under the checkout's path instead of a bot.
     pub fn unreported(&self, bot: &str, files: &[(String, String)]) -> Result<Vec<String>, String> {
+        self.report(bot, files, true)
+    }
+
+    /// `unreported`, and whether `files` is the whole list: only then is one gone from it forgotten.
+    pub fn report(
+        &self,
+        bot: &str,
+        files: &[(String, String)],
+        whole: bool,
+    ) -> Result<Vec<String>, String> {
         self.with(|c| {
             let tx = c.transaction()?;
             let seen: std::collections::HashMap<String, String> = {
@@ -613,7 +624,10 @@ impl State {
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
-            for path in seen.keys().filter(|p| !files.iter().any(|(f, _)| f == *p)) {
+            for path in seen
+                .keys()
+                .filter(|p| whole && !files.iter().any(|(f, _)| f == *p))
+            {
                 tx.execute(
                     "DELETE FROM left_out_reported WHERE bot=? AND path=?",
                     (bot, path),
