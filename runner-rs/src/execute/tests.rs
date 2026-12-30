@@ -975,6 +975,49 @@ async fn a_burst_counts_the_memory_of_turns_that_just_started() {
 }
 
 #[tokio::test]
+async fn a_full_slice_holds_a_turn_only_while_another_has_a_place() {
+    let reserved = (200, r#"{"reserved":true}"#);
+    let waiting = (200, r#"{"reserved":false}"#);
+    let answers = vec![reserved, waiting, waiting, reserved, waiting];
+    let (url, seen) = crate::client::tests::serve(answers).await;
+    let (runner, dir) = lease_runner(&url, "slice-memory");
+    runner.turn_limit.store(64, Ordering::SeqCst);
+    let turn = |id: &str| json!({"id": id, "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    assert!(
+        runner
+            .start_place_in_slice(&turn("a1"), &flags, 90.0)
+            .await
+            .unwrap(),
+        "a job that fills the slice does not keep a lone turn waiting"
+    );
+    for next in ["a2", "a3"] {
+        assert!(
+            !runner
+                .start_place_in_slice(&turn(next), &flags, 90.0)
+                .await
+                .unwrap(),
+            "the first start is counted before the next one asks"
+        );
+    }
+    assert!(seen.lock().unwrap()[1].contains("computer busy: memory 91%"));
+    runner.places.lock().unwrap().remove("a1");
+    assert!(runner
+        .start_place_in_slice(&turn("a2"), &flags, 90.0)
+        .await
+        .unwrap());
+    runner.places.lock().unwrap().clear();
+    assert!(
+        !runner
+            .start_place_with_turns_of(&turn("a3"), &flags, 90.0, 1.0)
+            .await
+            .unwrap(),
+        "a full computer holds a lone turn too"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn memory_pressure_holds_legacy_starts_and_a_stop_still_wins() {
     let (runner, dir) = lease_runner("http://127.0.0.1:9", "legacy-memory-admission");
     let turn = json!({"id": "a1"});

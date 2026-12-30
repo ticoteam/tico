@@ -211,7 +211,7 @@ impl Runner {
         let reading = crate::perf::MemoryReading {
             mem_pct: memory,
             psi_some10: psi,
-            turn_pct: 0.0,
+            ..Default::default()
         };
         self.place_with_memory(attempt, flags, reading, platform, false)
             .await
@@ -228,8 +228,28 @@ impl Runner {
     ) -> Result<bool, Fail> {
         let reading = crate::perf::MemoryReading {
             mem_pct: Some(memory),
-            psi_some10: None,
+            room_pct: Some(memory),
             turn_pct: turn,
+            ..Default::default()
+        };
+        self.place_with_memory(attempt, flags, reading, "linux", false)
+            .await
+    }
+
+    /// A start on a Linux computer with memory to spare, where a slice or a service has `room` percent of its own
+    /// limit in use.
+    #[cfg(test)]
+    pub(super) async fn start_place_in_slice(
+        &self,
+        attempt: &Value,
+        flags: &Flags,
+        room: f64,
+    ) -> Result<bool, Fail> {
+        let reading = crate::perf::MemoryReading {
+            mem_pct: Some(10.0),
+            room_pct: Some(room),
+            turn_pct: 1.0,
+            ..Default::default()
         };
         self.place_with_memory(attempt, flags, reading, "linux", false)
             .await
@@ -367,7 +387,7 @@ impl Runner {
         if attempt.get("start_reservation_seconds").is_none() {
             return Ok(true); // an older server still owns its original capacity gate
         }
-        let (local_free, short) = {
+        let (local_free, tight, short) = {
             let limit = self.turn_limit.load(Ordering::SeqCst);
             let limit = if crate::drive::in_person_name(&attempt["message"]) {
                 limit
@@ -379,13 +399,15 @@ impl Runner {
             starting.retain(|s| s.at.elapsed() < GROWS_FOR && places.contains(&s.aid));
             // Counted already, or not to be counted (not Linux, or its harness runs).
             let counted = starting.iter().any(|s| s.aid == aid);
-            let memory = memory.filter(|_| !counted);
-            // One turn alone may always start, however small the computer.
+            let memory = reading.room_pct.filter(|_| linux_unallocated && !counted);
+            // One turn alone may always start under these limits, however small they are or whatever else fills them.
+            // Its place is taken before this lock goes, so the next of a burst finds it.
             let others = places.iter().any(|p| *p != aid && p != "<claim>");
             let room = places.contains(&aid) || places.len() < limit;
-            let short = memory
+            let tight = memory
                 .map(|now| memory_with(&starting, now, reading.turn_pct))
-                .filter(|then| room && others && *then >= MEMORY_HOLD_AT);
+                .filter(|then| room && *then >= MEMORY_HOLD_AT);
+            let short = tight.filter(|_| others);
             let free = room && short.is_none();
             if free {
                 places.insert(aid.clone());
@@ -395,10 +417,12 @@ impl Runner {
                     used,
                 }));
             }
-            (free, short)
+            (free, tight.is_some(), short)
         };
-        if let Some(pct) = short {
+        if tight {
             self.free_idle();
+        }
+        if let Some(pct) = short {
             let pct = pct.min(100.0).round() as u8;
             self.wait_before_start(attempt, flags, &format!("computer busy: memory {pct}%"))
                 .await?;

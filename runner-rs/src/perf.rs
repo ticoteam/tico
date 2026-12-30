@@ -591,9 +591,12 @@ pub fn memory_percent() -> Option<f64> {
 /// Snapshot of Linux memory utilization and PSI stall percentage for start admission.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryReading {
+    /// Of the computer, or of a container with a limit of its own (`memory_percent`).
     pub mem_pct: Option<f64>,
     pub psi_some10: Option<f64>,
-    /// What one more turn adds to `mem_pct` (TURN_MEMORY).
+    /// Under the limit that leaves one more turn the least room (`tightest_memory`).
+    pub room_pct: Option<f64>,
+    /// What one more turn adds to `room_pct` (TURN_MEMORY).
     pub turn_pct: f64,
 }
 
@@ -601,7 +604,8 @@ pub struct MemoryReading {
 const TURN_MEMORY: u64 = 300 << 20;
 
 /// (used, limit) bytes where one more turn fits worst: on the computer (`host`), or under a memory limit on any of
-/// `cgroups`. A cgroup's file cache is left out, as MemAvailable leaves out the computer's: it goes when memory is short.
+/// `cgroups`. A cgroup's file cache and reclaimable kernel memory are left out, as MemAvailable leaves out the
+/// computer's: they go when memory is short.
 fn tightest_memory(host: (u64, u64), cgroups: &[PathBuf]) -> (u64, u64) {
     let with_turn = |(used, limit): (u64, u64)| (used + TURN_MEMORY) as f64 / limit.max(1) as f64;
     let limited = cgroups.iter().filter_map(|dir| {
@@ -614,6 +618,7 @@ fn tightest_memory(host: (u64, u64), cgroups: &[PathBuf]) -> (u64, u64) {
             .filter_map(|l| {
                 l.strip_prefix("inactive_file ")
                     .or_else(|| l.strip_prefix("active_file "))
+                    .or_else(|| l.strip_prefix("slab_reclaimable "))
             })
             .filter_map(|v| v.trim().parse::<u64>().ok())
             .sum();
@@ -625,7 +630,7 @@ fn tightest_memory(host: (u64, u64), cgroups: &[PathBuf]) -> (u64, u64) {
         .unwrap_or(host)
 }
 
-/// Memory as a start sees it: `mem_pct` and `turn_pct` under the limit that leaves the least room.
+/// Memory as a start sees it.
 #[cfg(not(test))]
 fn memory_for_starts() -> MemoryReading {
     let host = memory();
@@ -636,8 +641,9 @@ fn memory_for_starts() -> MemoryReading {
     let (used, limit) = tightest_memory((used, host.total), &cgroups);
     let pct = |bytes: u64| 100.0 * bytes as f64 / limit.max(1) as f64;
     MemoryReading {
-        mem_pct: (limit > 0).then(|| pct(used)),
+        mem_pct: memory_percent(),
         psi_some10: memory_psi(),
+        room_pct: (limit > 0).then(|| pct(used)),
         turn_pct: pct(TURN_MEMORY),
     }
 }
@@ -849,15 +855,17 @@ mod tests {
         set(
             "work.slice/memory.stat",
             format!(
-                "anon 1\ninactive_file {}\nactive_file {}\n",
+                "anon 1\ninactive_file {}\nactive_file {}\nslab_reclaimable {}\nslab_unreclaimable {}\n",
                 100 * MIB,
-                50 * MIB
+                50 * MIB,
+                40 * MIB,
+                30 * MIB
             ),
         );
         assert_eq!(
             tightest_memory(host, &cgroups),
-            (1550 * MIB, 2048 * MIB),
-            "a service's own limit, without its file cache"
+            (1510 * MIB, 2048 * MIB),
+            "a service's own limit, without what the kernel can take back"
         );
         assert_eq!(
             tightest_memory((3900 * MIB, 4096 * MIB), &cgroups),
