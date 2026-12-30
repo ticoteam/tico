@@ -86,6 +86,7 @@ mod mcp;
 mod model_exit;
 mod model_subscriptions;
 mod op;
+mod open_files;
 mod panics;
 mod perbot;
 mod perf;
@@ -514,6 +515,9 @@ fn main() {
             ),
             _ => harness_tools::init(&config),
         };
+    }
+    if let Command::Run = cli.command {
+        open_files::raise();
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads(std::thread::available_parallelism().ok()))
