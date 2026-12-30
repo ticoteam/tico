@@ -401,7 +401,19 @@ fn fail(message: &str) -> ! {
     std::process::exit(2)
 }
 
+/// Keep one heap (arena) in glibc's allocator. By default it makes one for almost every thread, up to eight a CPU, and
+/// memory freed in one is not used by the others. At 20 to 30 turns at once a single heap holds about 3 MiB less and
+/// delays no text and no start. The release builds for Linux use musl, which has no arenas, so this is only for a
+/// runner built against glibc. A call and not `MALLOC_ARENA_MAX`, which the programs a turn starts would inherit.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn cap_arenas() {
+    // SAFETY: called before any other thread exists; it only sets a limit inside the allocator.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    cap_arenas();
     // A turn's `gh` is this binary under that name (gitcred::shim_dir).
     let argv: Vec<String> = std::env::args().collect();
     if argv
