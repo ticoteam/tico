@@ -3094,11 +3094,12 @@ async fn recording_server() -> (
 
 /// What the fake server answers, by "METHOD /api/v2/path": a status and a JSON body (else 200 `{}`). Status 0
 /// closes the connection without an answer.
-type Routes = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Value)>>>;
+pub(crate) type Routes =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Value)>>>;
 
 /// A fake Tico server that records each request ("METHOD /path", body) and answers from `Routes`, which a test
 /// may change between calls. Returns a client for it, what it saw, its routes and its URL.
-async fn routed_server() -> (
+pub(crate) async fn routed_server() -> (
     crate::client::Client,
     std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     Routes,
@@ -3293,8 +3294,13 @@ async fn a_worktree_reserved_for_a_waiting_task_is_checked_out_set_up_and_report
 /// A workspace whose managed base clone of org/product already exists (origin is GitHub's address, read from
 /// the local bare repository), as a turn finds it after the runner's first fetch.
 fn workspace_with_base(root: &Path) -> PathBuf {
-    let (bare, _seed) = remote(root, "product");
     let workspace = root.join("ws");
+    base_clone(root, &workspace);
+    workspace
+}
+
+pub(crate) fn base_clone(root: &Path, workspace: &Path) -> PathBuf {
+    let (bare, _seed) = remote(root, "product");
     let base = workspace
         .join("repos")
         .join(crate::repositories::base_folder("org/product"));
@@ -3325,11 +3331,11 @@ fn workspace_with_base(root: &Path) -> PathBuf {
             "https://github.com/org/product.git",
         ],
     );
-    workspace
+    base
 }
 
 /// A turn's environment for `tico-runner worktree`: the git settings plus the variables a turn sets.
-fn worktree_turn(root: &Path, workspace: &Path, url: &str) -> Env {
+pub(crate) fn worktree_turn(root: &Path, workspace: &Path, url: &str) -> Env {
     let mut turn = turn_env(root, &[]);
     for (k, v) in [
         ("HUB_WORKSPACE", workspace.display().to_string()),
@@ -3343,7 +3349,7 @@ fn worktree_turn(root: &Path, workspace: &Path, url: &str) -> Env {
     turn
 }
 
-fn writable(setup: &str) -> Value {
+pub(crate) fn writable(setup: &str) -> Value {
     json!({"configured": true, "repositories": [{"full_name": "org/product", "access": "write",
            "default_branch": "main", "setup_command": setup}]})
 }
@@ -3434,6 +3440,13 @@ async fn a_turns_worktree_add_checks_out_sets_up_and_then_finds_it_ready() {
         (Some("present"), Some("ready"))
     );
     assert_eq!(patched(&seen, "link-0007").len(), before);
+
+    // No runner said whose turn this is, so what it commits waits for the next turn that is given the checkout.
+    commit(&tree, "one.txt");
+    let held = || crate::redact::held_back(&tree, "HEAD", &[]);
+    assert!(held().is_some_and(|why| why.contains("not checked")));
+    assert!(crate::redact::checked(&tree, "a-next", &Default::default()).is_empty());
+    assert_eq!(held(), None);
 }
 
 #[tokio::test]
@@ -4824,6 +4837,31 @@ async fn commits_nobody_has_checked_are_not_copied_or_saved_by_cleanup() {
         .await
         .unwrap();
     assert_eq!(remote_head(&bare, &wip), Some(head));
+}
+
+/// Cleanup would commit what a turn left in files when it was cut off. Nobody knows that turn's secrets any more.
+#[tokio::test]
+async fn files_a_turn_that_was_cut_off_left_are_not_saved_by_cleanup() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let granted = std::collections::BTreeSet::from(["cred-acme".to_string()]);
+    crate::redact::mark(&tree, "a-cut-off", &granted);
+    std::fs::write(tree.join("draft.txt"), "key=synthetic-value\n").unwrap();
+    let wip = worktrees::wip_branch(&row);
+    let mut action_row = row.as_object().unwrap().clone();
+    action_row.insert("full_name".into(), json!("org/product"));
+    action_row.insert("task_closed".into(), json!(true));
+    let open = || async { true };
+    let kept = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], open).await;
+    assert!(kept.unwrap_err().text().contains("not checked"));
+    assert_eq!(remote_head(&bare, &wip), None);
+    assert!(tree.join("draft.txt").exists());
+
+    assert!(crate::redact::checked(&tree, "a-last", &granted).is_empty());
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], open).await;
+    assert_eq!(removed.map_err(|e| e.text()), Ok("removed"));
+    assert!(remote_head(&bare, &wip).is_some());
 }
 
 /// A remote that takes connections and never answers: its URL and a signal for each connection it holds.
