@@ -3624,6 +3624,7 @@ async fn claude_rig_each_turn(
              mkdir -p \"$HOME/.claude/projects/rig\" && echo '{{\"type\": \"user\", \"uuid\": \"'$first'\", \"message\": {{\"role\": \"user\", \"content\": \"prompt\"}}}}' >> \"$HOME/.claude/projects/rig/$id.jsonl\"\n\
              for c in $(cat '{d}/compacts-'$n 2>/dev/null); do echo '{{\"type\": \"system\", \"subtype\": \"compact_boundary\", \"compact_metadata\": {{\"trigger\": \"auto\"}}}}'; done\n\
              if [ -e '{d}/edits-'$n ]; then mkdir -p memory && echo 'rewritten' > memory/learnings.md && echo 'stray' > stray.txt && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a pass commit' && echo 'more' >> memory/learnings.md; fi\n\
+             if [ -e '{d}/inits-'$n ]; then git -c init.defaultBranch=main init -q; fi\n\
              if [ -e '{d}/notes-'$n ]; then mkdir -p memory && cp '{d}/notes-'$n memory/note-$n.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a note'; fi\n\
              if [ -e '{d}/chat-writes-'$n ]; then pwd > '{d}/cwd-'$n; git remote > '{d}/remotes-'$n; echo 'Ana prefers mornings' >> memory/learnings.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'from a chat' && git -c user.name=Fixture -c user.email=fixture@example.invalid revert --no-edit HEAD >/dev/null && echo 'Ana again' >> knowledge/company.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'again'; git push -q origin HEAD:main 2>/dev/null; echo 'Ana earns 1' > knowledge/people.md; fi\n\
              if [ -e '{d}/refuses-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"API Error: 400 invalid_request_error: messages.1.content.0: Invalid signature in thinking block\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 0}}}}'; exit 1; fi\n\
@@ -7179,10 +7180,10 @@ async fn a_checkout_git_cannot_read_is_held_and_said_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A bot's folder became a repository and has no commits yet: nothing to hold back. The first one is looked through.
+/// A turn makes its folder a repository and commits nothing: nothing to hold back. The next one's commit is looked through.
 #[tokio::test]
 async fn a_checkout_with_no_commits_yet_holds_nothing() {
-    let turns = [0, 1, 2].map(|_| json!({"session": "task", "attempt": {"token": LEAKED}}));
+    let turns = [0, 1].map(|_| json!({"session": "task", "attempt": {"token": LEAKED}}));
     let (_, _, completions, _, _, dir) = claude_rig_each_turn(
         &turns,
         &[],
@@ -7190,20 +7191,16 @@ async fn a_checkout_with_no_commits_yet_holds_nothing() {
         &[],
         json!({"lane": "main"}),
         |projects| {
-            let leak = format!("key={LEAKED}\n");
-            std::fs::write(projects.parent().unwrap().join("notes-2"), leak).unwrap();
+            let root = projects.parent().unwrap();
+            std::fs::write(root.join("inits-0"), "").unwrap();
+            std::fs::write(root.join("notes-1"), format!("key={LEAKED}\n")).unwrap();
         },
-        |n, projects| {
-            // Its instruction file is up to date by now, so the runner itself commits nothing.
-            if n == 1 {
-                repo_git(&projects.join("bot-ops"), &["init", "-q"]);
-            }
-        },
+        |n, projects| assert_eq!(projects.join("bot-ops/.git").exists(), n == 1),
     )
     .await;
     let said: Vec<_> = completions.iter().map(|c| text_of(&c["text"])).collect();
-    assert!(!said[1].contains("not pushed"), "{said:?}");
-    assert!(said[2].contains("contains a secret"), "{said:?}");
+    assert!(!said[0].contains("not pushed"), "{said:?}");
+    assert!(said[1].contains("contains a secret"), "{said:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
