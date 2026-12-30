@@ -3174,6 +3174,8 @@ impl ClaudeHost {
                 // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
                 unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
             }
+            #[cfg(test)]
+            tests::after_discovery(&host, &kept_pids);
             (kept, strays)
         })
         .await;
@@ -6941,6 +6943,59 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         if let Some(hook) = hook {
             hook(host);
         }
+    }
+
+    type Found = Arc<dyn Fn(&[u32]) + Send + Sync>;
+
+    /// Per bot, what a test runs in `end_waiting` once the shells to keep are found and before Claude is killed.
+    fn found_hooks() -> &'static Mutex<HashMap<String, Found>> {
+        static H: OnceLock<Mutex<HashMap<String, Found>>> = OnceLock::new();
+        H.get_or_init(Default::default)
+    }
+
+    pub(super) fn after_discovery(host: &ClaudeHost, kept: &[u32]) {
+        let hook = found_hooks().lock().unwrap().get(&host.0.bot).cloned();
+        if let Some(hook) = hook {
+            hook(kept);
+        }
+    }
+
+    /// A shell that ends after it was found and before Claude is killed: Claude must not take its exit code along.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_shell_that_ends_just_before_claude_is_killed_keeps_its_exit_code() {
+        let first = format!("{SHELL_STARTED}\n{}\n", result_line("Suite running."));
+        found_hooks().lock().unwrap().insert(
+            "acme-late".into(),
+            Arc::new(|kept: &[u32]| {
+                for pid in kept {
+                    // SAFETY: the shell this test's fake started.
+                    unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+                    // As long as a Claude that runs takes to reap it, and longer.
+                    let until = Instant::now() + Duration::from_secs(3);
+                    while alive(*pid as i32) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            }),
+        );
+        let (got, _, pid) = wait_turn_as("acme-late", &first, "", Duration::from_millis(300)).await;
+        found_hooks().lock().unwrap().remove("acme-late");
+        let kept = got
+            .iter()
+            .find(|e| e["kind"] == "background_kept")
+            .expect("the kept shells");
+        assert_eq!(kept["kept"][0]["pid"], pid);
+        let status = std::path::PathBuf::from(kept["status_file"].as_str().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::reap::statuses(&status).contains_key(&(pid as u32))
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let codes = crate::reap::statuses(&status);
+        let _ = std::fs::remove_file(status);
+        assert_eq!(codes.get(&(pid as u32)), Some(&-libc::SIGTERM));
     }
 
     /// A turn's reader ended while its wait still looks for the shells to keep has none on record, so what the turn

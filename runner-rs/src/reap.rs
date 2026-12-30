@@ -167,6 +167,8 @@ pub fn main(args: &[String]) -> i32 {
             }
             break; // no child left
         }
+        #[cfg(test)]
+        tests::between_steps(reaped, path);
         let _ = writeln!(status, "{reaped} {}", code(raw));
         let _ = status.flush();
         if reaped == pid {
@@ -288,6 +290,50 @@ pub mod tests {
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(said.lines().any(|l| l == "named"), "Claude said: {said:?}");
+    }
+
+    /// Between the parent's two steps for a process that ended, reaping it and recording its status: says so when the
+    /// process is gone and its status is not there, as the runner would find it (crate::afterwatch).
+    pub fn between_steps(pid: i32, path: &str) {
+        // SAFETY: signal 0 only checks the pid.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        if gone && !statuses(std::path::Path::new(path)).contains_key(&(pid as u32)) {
+            eprintln!("gone without a status");
+        }
+    }
+
+    #[test]
+    fn a_status_is_recorded_before_its_process_is_gone() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-reap-order-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = dir.join("status");
+        let run = |script: &str| {
+            let args = serde_json::json!([status, "--", "/bin/sh", "-c", script]);
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "reap::tests::as_parent",
+                    "--exact",
+                    "--test-threads=1",
+                    "--nocapture",
+                    "-q",
+                ])
+                .env(ARGS, args.to_string())
+                .output()
+                .unwrap()
+        };
+        let exited = run("exit 7");
+        let killed = run("kill -9 $$");
+        let mut codes: Vec<i32> = statuses(&status).into_values().collect();
+        codes.sort();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(codes, [-9, 7]);
+        assert_eq!(
+            (exited.status.code(), killed.status.code()),
+            (Some(7), Some(137))
+        );
+        let said = String::from_utf8_lossy(&exited.stderr).into_owned();
+        assert!(!said.contains("gone without a status"), "{said}");
     }
 
     #[test]

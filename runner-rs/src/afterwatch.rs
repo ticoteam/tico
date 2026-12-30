@@ -195,6 +195,8 @@ fn poll(turn: &mut Value, now: f64) -> bool {
     };
     for c in commands.iter_mut().filter(|c| c["ended"].is_null()) {
         let pid = c["pid"].as_u64().unwrap_or(0) as u32;
+        #[cfg(test)]
+        tests::after_statuses();
         if let Some(code) = codes.get(&pid) {
             c["exit"] = json!(code);
             c["ended"] = json!(now);
@@ -461,6 +463,69 @@ mod tests {
                         .starts_with('Z')
                 })
         }
+    }
+
+    thread_local! {
+        /// What a test runs in `poll` once the status file is read and before the command's process is looked at.
+        static AFTER_STATUSES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn after_statuses() {
+        if let Some(hook) = AFTER_STATUSES.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+    }
+
+    /// A kept command that has exited with 7 and that nothing has reaped, and its turn.
+    fn exited_command(name: &str) -> (PathBuf, Child, Value) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = std::fs::canonicalize(&dir).unwrap().join("s1.output");
+        let shell = Child(
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 7"])
+                .stdout(std::fs::File::create(&out).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !crate::hosts::exited_unreaped(shell.id() as i32) {
+            assert!(std::time::Instant::now() < deadline, "the command runs on");
+            std::thread::yield_now();
+        }
+        let turn = json!({"aid": "a5", "deadline": epoch_s() + 3600.0, "status_file": dir.join("status"),
+                          "commands": [{"task_id": "s1", "description": "Run the full suite", "pid": shell.id(), "output_file": out}]});
+        (dir, shell, turn)
+    }
+
+    /// The command has exited and its reaping parent has not run since.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_its_parent_has_not_reaped_yet_keeps_its_exit_code() {
+        let (dir, mut shell, mut turn) = exited_command("afterwatch-unreaped");
+        let over = poll(&mut turn, epoch_s());
+        std::fs::write(dir.join("status"), format!("{} 7\n", shell.id())).unwrap();
+        shell.wait().unwrap();
+        assert!(!over, "ended before its exit code was there: {turn}");
+        assert!(poll(&mut turn, epoch_s()));
+        assert_eq!(turn["commands"][0]["exit"], 7);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The command is recorded and reaped after the status file was read and before its process is looked at.
+    #[test]
+    fn a_command_reaped_while_it_is_looked_at_keeps_its_exit_code() {
+        let (dir, mut shell, mut turn) = exited_command("afterwatch-between");
+        let status = dir.join("status");
+        AFTER_STATUSES.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&status, format!("{} 7\n", shell.id())).unwrap();
+                shell.wait().unwrap();
+            }))
+        });
+        assert!(poll(&mut turn, epoch_s()));
+        assert_eq!(turn["commands"][0]["exit"], 7, "{turn}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
