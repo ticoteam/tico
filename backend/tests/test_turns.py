@@ -8,6 +8,8 @@ import pytest
 from backend import turns
 from backend.store import H
 from backend.tests.helpers.api import as_member, assign, claim, get, post, ready, runner  # noqa: F401
+from clients import hubtools
+from scripts import hub_paths
 
 
 @pytest.mark.parametrize("reader", ["ana-test", "ben-test"])
@@ -105,7 +107,7 @@ def test_a_tool_call_reads_as_its_work_in_plain_words():
     assert turns.tool_label({"tool": "Bash", "summary": "tico task worktree add"}) == "Working on tasks"
     assert turns.tool_label({"tool": "mcp__tico__tico_inbox_show"}) == "Working on the inbox"
     assert turns.tool_label({"tool": "Bash", "summary": "npm"}) == "Ran npm"
-    assert turns.tool_label({"tool": "shell", "summary": "tico release now"}) == "Ran tico"
+    assert turns.tool_label({"tool": "shell", "summary": "tico release now"}) == "Working in Tico"
     assert turns.tool_label({"tool": "Bash"}) == "Ran Bash"
     assert turns.tool_label({"tool": "mcp__peec-ai__list_brands"}) == "Ran peec ai list brands"
 
@@ -121,7 +123,7 @@ def test_a_legacy_shell_summary_naming_a_file_or_arguments_is_never_shown():
     assert turns.tool_label({"tool": "Bash", "summary": "customer-private.json"}) == "Ran Bash"
     assert turns.tool_label({"tool": "Bash", "summary": "/tmp/customer-private.json"}) == "Ran Bash"
     assert turns.tool_label({"tool": "Bash", "summary": "npm publish --token x"}) == "Ran Bash"
-    assert turns.tool_label({"tool": "Bash", "summary": "hub customer-private.json"}) == "Ran hub"
+    assert turns.tool_label({"tool": "Bash", "summary": "hub customer-private.json"}) == "Working in Tico"
     assert turns.tool_label({"tool": "Bash", "summary": "cd"}) == "Ran cd"
 
 
@@ -207,6 +209,35 @@ def test_a_hub_phrase_is_the_longest_command_it_starts_with():
     assert turns.tool_label({"tool": "Bash", "summary": "tico calendar list"}) == "Reading the calendar"
     assert turns.tool_label({"tool": "mcp__tico__tico_calendar_list"}) == "Reading the calendar"
     assert turns.tool_label({"tool": "Bash", "summary": "tico calendar add"}) == "Working on the calendar"
+
+
+def test_no_tico_command_reads_as_the_program_it_ran():
+    """Every command the CLI parses, its old spellings and every Tico tool read as plain words, and a command added
+    later reads as the fallback."""
+    paths = hub_paths.paths()
+    names = [tool["name"] for tool in hubtools.listing()]
+    assert len(paths) > 500 and len(names) > 500
+    calls = [{"tool": "Bash", "summary": f"{cli} {path}"} for path in paths for cli in turns.CLI_NAMES]
+    calls += [{"tool": f"mcp__tico__{name}"} for name in names]
+    assert [call for call in calls if turns.tool_label(call).startswith("Ran ")] == []
+    for call in ({"tool": "Bash", "summary": "tico"}, {"tool": "mcp__tico__tico_brand_new"}):
+        assert turns.tool_label(call) == "Working in Tico"
+
+
+@pytest.mark.parametrize(
+    "summary, label",
+    [
+        ("tico contacts get", "Reading a contact"),
+        ("tico contacts find", "Searching contacts"),
+        ("tico thread post", "Posting in a thread"),
+        ("tico tool guide write", "Writing a tool guide"),
+        ("tico tasks close", "Closing a task"),
+        ("tico goals", "Working on goals"),
+        ("tico automations list", "Reading automations"),
+    ],
+)
+def test_a_group_and_its_other_spellings_name_the_work(summary, label):
+    assert turns.tool_label({"tool": "Bash", "summary": summary}) == label
 
 
 def test_what_a_run_did_is_read_within_each_runs_own_time_by_index(api, monkeypatch):

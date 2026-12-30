@@ -247,7 +247,132 @@ HUB_PHRASES = {
     "thread search": "Searching",
     "settings find": "Searching",
     "tool query search": "Searching",
+    "bot list": "Reading bots",
+    "bot recent": "Reading runs",
+    "bot": "Working on bots",
+    "thread post": "Posting in a thread",
+    "thread reply": "Posting in a thread",
+    "thread dm": "Sending a message",
+    "thread task": "Filing a task",
+    "thread list": "Reading threads",
+    "thread read": "Reading a thread",
+    "thread catch up": "Reading a thread",
+    "thread": "Working on threads",
+    "say": "Sending a message",
+    "message": "Working on messages",
+    "conversation": "Reading the chat",
+    "note list": "Reading notes",
+    "note": "Working on notes",
+    "contacts get": "Reading a contact",
+    "contacts history": "Reading a contact",
+    "contacts activity": "Reading a contact",
+    "contacts find": "Searching contacts",
+    "contacts": "Working on contacts",
+    "social post": "Posting on social media",
+    "social reply comment": "Sending a social reply",
+    "social reply dm": "Sending a social reply",
+    "social reply review": "Sending a social reply",
+    "social posts": "Reading social media",
+    "social comments": "Reading social media",
+    "social mentions": "Reading social media",
+    "social conversations": "Reading social media",
+    "social analytics": "Reading social media",
+    "social": "Working on social media",
+    "automation runs": "Reading automations",
+    "automation recent runs": "Reading automations",
+    "automation": "Working on automations",
+    "tool find": "Searching for a tool",
+    "tool list": "Reading tools",
+    "tool index": "Reading tools",
+    "tool mine": "Reading tools",
+    "tool show": "Reading a tool",
+    "tool guide": "Reading a tool guide",
+    "tool guide write": "Writing a tool guide",
+    "tool guide archive": "Working on tools",
+    "tool mine add": "Working on tools",
+    "tool mine remove": "Working on tools",
+    "tool call": "Using a tool",
+    "tool google": "Using Google",
+    "tool": "Working on tools",
+    "gateway fetch": "Reading a web page",
+    "gateway people": "Looking up people",
+    "gateway companies": "Looking up companies",
+    "gateway places": "Looking up places",
+    "gateway image": "Making an image",
+    "gateway": "Looking something up",
+    "browser read": "Reading a web page",
+    "browser screenshot": "Reading a web page",
+    "browser": "Using a browser",
+    "file show": "Reading a file",
+    "file": "Working on files",
+    "doc ask": "Asking the Librarian",
+    "doc fetch": "Reading a web page",
+    "doc": "Working on docs",
+    "page list": "Reading pages",
+    "page show": "Reading a page",
+    "page": "Working on pages",
+    "proposal": "Working on proposals",
+    "assistant propose": "Preparing a proposal",
+    "assistant proposals": "Reading proposals",
+    "assistant read": "Reading the chat",
+    "assistant send": "Sending a message",
+    "assistant learned": "Reading notes",
+    "assistant learn": "Taking a note",
+    "pipeline": "Working on pipelines",
+    "human": "Working on the team",
+    "team": "Working on the team",
+    "run": "Working on runs",
+    "brief": "Reading the brief",
+    "update list": "Reading updates",
+    "update show": "Reading an update",
+    "update": "Working on updates",
+    "risk list": "Reading risks",
+    "risk show": "Reading a risk",
+    "risk": "Working on risks",
+    "availability": "Working on the calendar",
+    "call notes": "Reading call notes",
+    "call show": "Reading a call",
+    "call": "Working on a call",
+    "letter send": "Sending a letter",
+    "letter": "Working on a letter",
+    "mail": "Reading the mail",
+    "inbound": "Working on the inbox",
+    "outbound send": "Sending a message",
+    "credential": "Working on sign-ins",
+    "login": "Signing in",
+    "access": "Working on access",
+    "permissions": "Checking access",
+    "repo": "Working on repositories",
+    "compute": "Working on computers",
+    "computer": "Working on computers",
+    "settings": "Working on settings",
+    "usage": "Checking usage",
+    "feedback": "Working on feedback",
+    "decision": "Weighing a decision",
+    "listening": "Listening for news",
+    "skill": "Working on skills",
+    "support": "Working on support",
+    "tag": "Working on tags",
+    "changelog": "Reading what changed",
+    "whoami": "Checking who it is",
 }
+# A group's other spellings, plural or old (RENAMED in clients/hubcli.py), read as the group.
+HUB_GROUPS = {
+    "automations": "automation",
+    "bots": "bot",
+    "computers": "computer",
+    "docs": "doc",
+    "files": "file",
+    "goals": "goal",
+    "listen": "listening",
+    "notes": "note",
+    "risks": "risk",
+    "tasks": "task",
+    "tools": "tool",
+    "updates": "update",
+}
+# Any other command, so a new one still reads as plain words. It names no command: a stored summary can hold arguments.
+HUB_FALLBACK = "Working in Tico"
 
 
 CLI_NAMES = ("tico", "hub")  # the teamwork CLI, and its old name
@@ -271,12 +396,13 @@ def hub_words(text):
 
 
 def hub_phrase(words):
-    """The phrase for a hub command's words: the longest of its first three words that is a key, else None."""
+    """The phrase for a hub command's words: the longest of its first three words that is a key, else HUB_FALLBACK."""
+    words = [HUB_GROUPS.get(word, word) for word in words[:1]] + words[1:]
     for n in (3, 2, 1):
         phrase = HUB_PHRASES.get(" ".join(words[:n]))
         if phrase:
             return phrase
-    return None
+    return HUB_FALLBACK
 
 
 def tool_words(name):
@@ -310,13 +436,10 @@ def shell_label(summary):
     """A shell call's label from its summary, or None when the summary is neither a hub command nor one program from
     SHELL_PROGRAMS. A setup prefix (`cd web &&`) is skipped first, so `cd web && tico task list` reads as the hub command.
     A hub command's summary is `hub` and its command path (the runner checks the path against the CLI's command list):
-    its phrase when it has one, else just `Ran hub`, since an old stored summary can hold argument words."""
+    its phrase (hub_phrase)."""
     words = strip_setup(summary.split())
     if words[:1] and words[0] in CLI_NAMES:
-        phrase = hub_phrase(hub_words(" ".join(words)) or [])
-        if phrase:
-            return phrase
-        return "Ran " + words[0]
+        return hub_phrase(hub_words(" ".join(words)) or [])
     if len(words) == 1 and words[0] in SHELL_PROGRAMS:
         return "Ran " + words[0]
     return None
@@ -330,7 +453,8 @@ def tool_label(payload):
     if re.sub(r"[^A-Za-z0-9]+", " ", name).strip().lower() in SHELL_TOOLS:
         summary = " ".join(str(payload.get("summary") or "").split())
         return shell_label(summary) or "Ran " + tool_words(name)
-    return hub_phrase(hub_words(name) or []) or "Ran " + tool_words(name)
+    words = hub_words(name)
+    return "Ran " + tool_words(name) if words is None else hub_phrase(words)
 
 
 def reply_parts(rows):
