@@ -488,7 +488,7 @@ def own_strict_engine(store, c, timeout=STRICT_SECONDS, vault=None):
     settings = store.settings
     if settings.rehearsal or settings.demo or settings.demo_build or over_spend_cap(c, settings):
         return None
-    steps = decide_own.live(decide_own.steps(settings, store, vault, timeout), c)
+    steps = decide_own.live(decide_own.steps(settings, store, vault, timeout), c, settings)
     if not steps:
         return None
     return _strict(store, steps[0], steps[0].model, steps[0].provider, free=free_steps(steps))
@@ -548,7 +548,7 @@ def live(primary, c, settings):
     saved = gateway_connection.source(c, settings) == "settings"
     own = [step for step in steps if getattr(step, "own", "")]
     jevs = [step for step in steps if step not in own and (saved or not getattr(step, "saved", False))]
-    return jevs or decide_own.live(own, c)
+    return jevs or decide_own.live(own, c, settings)
 
 
 def jev(settings):

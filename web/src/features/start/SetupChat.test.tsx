@@ -27,11 +27,12 @@ const sent = (method: string, path: string) => calls.filter((c) => c.method === 
 
 const NAMES = { company_name: 'Acme', app_name: 'Tico', assistant_name: 'Tico', owner_name: '', team_domain: '', website: '' };
 const FRESH: SetupRecord = { names: NAMES, answers: {}, selected: {}, completed: null, needed: true };
-const READY = { kinds: [], subscriptions: [{ id: 's1', name: 'Claude plan', runtime: 'claude', status: 'working', available: true }] };
+const READY = { kinds: [], subscriptions: [{ id: 's1', kind: 'claude_token', name: 'Claude plan', runtime: 'claude', status: 'working', available: true }] };
 const NONE = { kinds: [], subscriptions: [] };
 const NO_GOOGLE = { configured: true, mailbox: '', status: 'none', message: null };
 const GOOGLE = { can_admin: true, workspace: null, pending: null, me: null, permissions: {}, oauth: { configured: true, source: 'env', redirect_uri: '', client_id: null } };
 
+const SKIPS = 'tico.setup.skipped.here';
 const COMPUTER = { id: 'r1', label: 'Server computer', online: true, revoked_at: null };
 
 /** The record as the server holds it: an answer to the tools question is kept on it, so a read after it says so. */
@@ -39,6 +40,8 @@ let held: SetupRecord;
 
 function serve(record: SetupRecord, subs: unknown = READY) {
   held = record;
+  // With an AI connected, the test is about what comes after Continue.
+  if (subs === READY) localStorage.setItem(SKIPS, JSON.stringify(['plan']));
   answers = {
     'GET /api/v2/setup': () => ({ body: held }),
     'PUT /api/v2/setup/tools': (body) => {
@@ -107,6 +110,12 @@ afterEach(() => {
 
 /** A step's line whose words match, with the cards under it. */
 const cardUnder = (re: RegExp) => log().getByText(re).closest('.msg') as HTMLElement;
+const press1 = (card: HTMLElement, name: string) => fireEvent.click(within(card).getByRole('button', { name }));
+const pasteKey = async (card: HTMLElement, name: string, secret: string) => {
+  if (!within(card).queryByLabelText(name)) press1(card, `Connect ${name}`);
+  fireEvent.change(within(card).getByLabelText(name), { target: { value: secret } });
+  press1(card, 'Save');
+};
 const skipIn = (card: HTMLElement) => fireEvent.click(within(card).getByRole('button', { name: 'Skip' }));
 
 describe('Setup in Tico’s chat, for a company started here', () => {
@@ -122,21 +131,17 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
     expect(await log().findByText(/^Hi, I'm Tico\./)).toBeTruthy();
-    const card = () => log().getByText('Claude').closest('.setup-card') as HTMLElement;
-    await waitFor(() => expect(within(card()).getAllByRole('button', { name: 'Connect' })).toHaveLength(3));
+    const card = await waitFor(() => cardUnder(/^Connect your AI/));
     // Claude's sign-in cannot start: said in the card, and nothing goes on
-    fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' })[0]!);
-    expect(await within(card()).findByText('No computer can sign in')).toBeTruthy();
+    fireEvent.click(await within(card).findByRole('button', { name: 'Connect Claude subscription' }));
+    expect(await within(card).findByText('No computer can sign in')).toBeTruthy();
     expect(log().queryByText(/Connect Gmail/)).toBeNull();
-    // a wrong key is refused in the server's words; the right one connects
-    fireEvent.click(within(card()).getByRole('button', { name: 'API key' }));
-    const key = within(card()).getByLabelText('Key') as HTMLInputElement;
-    expect(key.type).toBe('password');
-    fireEvent.change(key, { target: { value: 'not-a-key' } });
-    fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' }).at(-1)!);
-    expect((await within(card()).findByRole('alert')).textContent).toBe('An Anthropic API key starts with sk-ant-');
-    fireEvent.change(within(card()).getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
-    fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    // a wrong key is refused in the server's words; the right one connects, and the card waits for Continue
+    await pasteKey(card, 'Anthropic key', 'not-a-key');
+    expect((within(card).getByLabelText('Anthropic key') as HTMLInputElement).type).toBe('password');
+    expect((await within(card).findByRole('alert')).textContent).toBe('An Anthropic API key starts with sk-ant-');
+    await pasteKey(card, 'Anthropic key', 'sk-ant-made-up');
+    fireEvent.click(await within(card).findByRole('button', { name: 'Continue' }));
     await log().findByText(/Connect Gmail/);
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('sk-ant-made-up');
 
@@ -156,7 +161,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     serve(FRESH, NONE);
     answers['POST /api/v2/setup/complete'] = refusal(409, 'busy', 'Setup is busy');
     show();
-    skipIn(await waitFor(() => cardUnder(/^Connect your own Claude/)));
+    skipIn(await waitFor(() => cardUnder(/^Connect your AI/)));
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
     expect(sent('POST', '/api/v2/setup/complete')[0]!.body).toEqual({ hand_off: true });
     // a finish that fails is not a dead end either
@@ -177,39 +182,39 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     serve(FRESH, NONE);
     answers['POST /api/v2/model-subscriptions'] = { body: { id: 's1', name: 'Anthropic key' } };
     show();
-    const card = within((await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement);
-    expect(card.getByText(/Skip opens Tico now/)).toBeTruthy();
-    fireEvent.click(await card.findByRole('button', { name: 'API key' }));
-    // no word of Skip while there is none to press
-    expect(card.queryByText(/Skip opens Tico now/)).toBeNull();
-    const box = card.getByRole('checkbox', { name: 'Company key (shared with team and Decide)' });
+    const card = await waitFor(() => cardUnder(/^Connect your AI/));
+    press1(card, 'Connect Anthropic key');
+    const box = within(card).getByRole('checkbox', { name: 'Company key (shared with team and Decide)' });
     expect(box.getAttribute('aria-checked')).toBe('true');
     if (!company) fireEvent.click(box);
-    fireEvent.change(card.getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
-    fireEvent.click(card.getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    await pasteKey(card, 'Anthropic key', 'sk-ant-made-up');
     await waitFor(() => expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(1));
     expect(sent('POST', '/api/v2/model-subscriptions')[0]!.body).toEqual({ kind: 'anthropic_key', secret: 'sk-ant-made-up', ...owner });
   });
 
-  it('takes an OpenRouter key as Tico’s own, and goes on once the server says it is connected', async () => {
+  it('connects more than one: a plan shows connected, an OpenRouter key is refused then saved as Tico’s own, and Continue goes on', async () => {
     let connected = false;
-    serve(FRESH, NONE);
+    serve(FRESH);
+    localStorage.clear();
     answers['GET /api/v2/providers'] = () => ({ body: { enabled: [], default: {}, revision: 1, openrouter_connected: connected } });
-    answers['POST /api/v2/providers/openrouter'] = () => {
-      connected = true;
-      return { body: { openrouter_connected: true } };
+    answers['POST /api/v2/providers/openrouter'] = (body) => {
+      connected = (body as { secret: string }).secret.startsWith('sk-or-');
+      return connected ? { body: { openrouter_connected: true } } : refusal(422, 'secret', 'It starts with sk-or-');
     };
     show();
-    const card = within(await waitFor(() => cardUnder(/^Connect your own Claude/)));
-    fireEvent.click(card.getByRole('button', { name: 'API key' }));
-    fireEvent.click(card.getByRole('combobox', { name: 'Provider' }));
-    fireEvent.click(await screen.findByRole('option', { name: 'OpenRouter' }));
-    await waitFor(() => expect(card.queryByRole('checkbox', { name: /Company key/ })).toBeNull());
-    fireEvent.change(card.getByLabelText('Key'), { target: { value: 'sk-or-made-up' } });
-    fireEvent.click(card.getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    const card = await waitFor(() => cardUnder(/^Connect your AI/));
+    expect(await within(card).findByRole('img', { name: 'Claude subscription connected' })).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Skip' })).toBeNull();
+    await pasteKey(card, 'OpenRouter key', 'sk-made-up');
+    expect(within(card).queryByRole('checkbox', { name: /Company key/ })).toBeNull();
+    expect((await within(card).findByRole('alert')).textContent).toBe('It starts with sk-or-');
+    await pasteKey(card, 'OpenRouter key', 'sk-or-made-up');
+    expect(await within(card).findByRole('img', { name: 'OpenRouter key connected' })).toBeTruthy();
+    expect(log().queryByText(/Connect Gmail/)).toBeNull();
+    press1(card, 'Continue');
     expect(await log().findByText(/Connect Gmail/)).toBeTruthy();
-    expect(card.getByText('OpenRouter')).toBeTruthy();
-    expect(sent('POST', '/api/v2/providers/openrouter').map((c) => c.body)).toEqual([{ secret: 'sk-or-made-up' }]);
+    expect(within(cardUnder(/^Connect your AI/)).getByText('Claude, OpenRouter')).toBeTruthy();
+    expect(sent('POST', '/api/v2/providers/openrouter').at(-1)!.body).toEqual({ secret: 'sk-or-made-up' });
     expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(0);
   });
 
@@ -217,8 +222,8 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     serve(FRESH, NONE);
     answers['POST /api/v2/model-subscriptions/connect'] = refusal(409, 'runner_version', 'Update the computer');
     show();
-    const row = (await screen.findByText('Gemini')).closest('.setup-row') as HTMLElement;
-    fireEvent.click(within(row).getByRole('button', { name: 'Connect' }));
+    const row = (await screen.findByText('Gemini subscription')).closest('.setup-row') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: /^Connect/ }));
     await waitFor(() => expect(sent('POST', '/api/v2/model-subscriptions/connect')[0]?.body).toMatchObject({ kind: 'antigravity_login' }));
   });
 
@@ -233,10 +238,10 @@ describe('Setup in Tico’s chat, for a company started here', () => {
       return { body: { id: 's1', name: 'Anthropic key' } };
     };
     show();
-    const card = (await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement;
+    const card = (await screen.findByText('Gemini subscription')).closest('.setup-card') as HTMLElement;
     const link = await within(card).findByRole('link', { name: 'Add a computer' });
     expect(link.getAttribute('href')).toBe('/settings/computers');
-    const connects = () => within(card).getAllByRole<HTMLButtonElement>('button', { name: 'Connect' });
+    const connects = () => within(card).getAllByRole<HTMLButtonElement>('button', { name: /^Connect (Claude|ChatGPT|Gemini) subscription$/ });
     expect(connects().every((b) => b.disabled)).toBe(true);
     // it came online: the next look opens the sign-ins
     online = true;
@@ -247,9 +252,8 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     online = false;
     await queryClient.refetchQueries({ queryKey: ['team', 'computers'] });
     await within(card).findByRole('link', { name: 'Add a computer' });
-    fireEvent.click(within(card).getByRole('button', { name: 'API key' }));
-    fireEvent.change(within(card).getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
-    fireEvent.click(connects().at(-1)!);
+    await pasteKey(card, 'Anthropic key', 'sk-ant-made-up');
+    fireEvent.click(await within(card).findByRole('button', { name: 'Continue' }));
     await log().findByText(/Connect Gmail/);
     expect(sent('POST', '/api/v2/model-subscriptions/connect')).toHaveLength(0);
   });
@@ -260,9 +264,9 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     answers['GET /api/v2/cloud-machines'] = { body: { offered: true, shared: null, cluster: null } };
     answers['POST /api/v2/model-subscriptions/connect'] = { body: { id: '', runner_id: '', state: 'requested', waking: true, message: 'Starting your computer' } };
     show();
-    const row = (await screen.findByText('Claude')).closest('.setup-row') as HTMLElement;
+    const row = (await screen.findByText('Claude subscription')).closest('.setup-row') as HTMLElement;
     await waitFor(() => expect(sent('GET', '/api/v2/cloud-machines')).toHaveLength(1));
-    fireEvent.click(within(row).getByRole('button', { name: 'Connect' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Connect/ }));
     expect(await screen.findByText('Starting your computer')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Add a computer' })).toBeNull();
   });
@@ -279,12 +283,12 @@ describe('Setup in Tico’s chat, for a company started here', () => {
       answers['GET /api/v2/cloud-machines'] = cloud;
       answers['GET /api/v2/operations'] = computers;
       show();
-      const card = (await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement;
+      const card = (await screen.findByText('Gemini subscription')).closest('.setup-card') as HTMLElement;
       await waitFor(() => expect(sent('GET', '/api/v2/operations')).toHaveLength(1));
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(sent('GET', '/api/v2/cloud-machines')).toHaveLength(1);
       expect(sent('GET', '/api/v2/operations').length > 1).toBe(waits);
-      expect(within(card).getAllByRole<HTMLButtonElement>('button', { name: 'Connect' }).map((b) => b.disabled)).toEqual([waits, waits, waits]);
+      expect(within(card).getAllByRole<HTMLButtonElement>('button', { name: /^Connect (Claude|ChatGPT|Gemini) subscription$/ }).map((b) => b.disabled)).toEqual([waits, waits, waits]);
       expect(!!within(card).queryByRole('link', { name: 'Add a computer' })).toBe(waits);
     } finally {
       vi.useRealTimers();
@@ -346,13 +350,10 @@ describe('Setup for a company given a brief', () => {
     await screen.findByRole('log', { name: 'Setup with Tico' });
     expect(await log().findByText('Your team is ready. Connect your AI so it can start.')).toBeTruthy();
     expect(log().queryByText(/^Hi, I'm Tico\./)).toBeNull();
-    const card = () => log().getByText('Gemini').closest('.setup-card') as HTMLElement;
-    await waitFor(() => expect(within(card()).getAllByRole('button', { name: 'Connect' })).toHaveLength(3));
-    expect(within(card()).getByText('Claude')).toBeTruthy();
-    expect(within(card()).getByText('ChatGPT')).toBeTruthy();
-    fireEvent.click(within(card()).getByRole('button', { name: 'API key' }));
-    fireEvent.change(within(card()).getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
-    fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    const card = await waitFor(() => cardUnder(/^Your team is ready/));
+    for (const name of ['Claude subscription', 'ChatGPT subscription', 'Gemini subscription', 'OpenRouter key', 'OpenAI key', 'Anthropic key']) expect(within(card).getByRole('button', { name: `Connect ${name}` })).toBeTruthy();
+    await pasteKey(card, 'Anthropic key', 'sk-ant-made-up');
+    fireEvent.click(await within(card).findByRole('button', { name: 'Continue' }));
     skipIn(await waitFor(() => cardUnder(/Connect Gmail/)));
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
     expect(log().queryByText(/What tools do you use/)).toBeNull();
@@ -363,7 +364,7 @@ describe('Setup for a company given a brief', () => {
 describe('What tools do you use?', () => {
   // A plan connected and Gmail skipped: the tools question is the step before going live.
   async function atTools() {
-    localStorage.setItem('tico.setup.skipped.here', JSON.stringify(['email']));
+    localStorage.setItem(SKIPS, JSON.stringify(['plan', 'email']));
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
     return waitFor(() => cardUnder(/^What tools do you use\?$/));

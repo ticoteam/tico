@@ -5,15 +5,16 @@ computer, Tico's card on a phone (`web/src/features/start/SetupChat.tsx`). Nothi
 in the chat:
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini starts a sign-in to that subscription, or **API
-   key** takes an Anthropic, OpenAI or OpenRouter key. Setup goes on once the server says a plan or key is ready.
-   **Skip** opens Tico right away, without the email and tools steps, and says how to
-   [connect a model later](#connecting-a-model-after-skip).
+2. **Connect your AI.** One card lists every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
+   Anthropic key. **Connect** beside a subscription starts its sign-in; beside a key it takes the key. Connect as many as
+   you like, then **Continue**. A subscription is what we recommend: it runs your agents' model calls, which leaves your
+   credit for cloud compute and optional Tico services. An OpenRouter key runs the models no subscription covers and
+   answers Decide's questions when no Tico Gateway, TypeSafe key, `TICO_DECIDE_*` setting or company Anthropic or OpenAI
+   key does ([configuration](configuration.md)). With nothing connected the button is **Skip**: it opens Tico right
+   away, without the email and tools steps, and says how to [connect a model later](#connecting-a-model-after-skip).
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
    still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
-   A sign-in that fails offers Try again or its token pasted instead, and the other provider and the key stay offered.
-   Your own subscription runs your agents' model calls, which leaves your credit for cloud compute and optional Tico
-   services.
+   A sign-in that fails offers Try again or its token pasted instead, and every other way stays offered.
 3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip. An install with no Google OAuth app
    leads with Skip, and an admin may set one up there.
 4. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
