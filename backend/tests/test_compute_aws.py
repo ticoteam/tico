@@ -444,3 +444,45 @@ def test_production_spot_client_tries_another_pool_on_a_server_shortage(monkeypa
         runs(launches, "m7a.large")
         assert provider.start("job-1", aws.SPOT, ASKED, "") == Started(machine_id="i-1")
         launches.assert_no_pending_responses()
+
+
+def test_a_machine_we_ended_after_its_reclaim_still_marks_its_zone(cloud):
+    """Dec 30, 2026: r8g.large was taken back in one zone five times, and jobs kept starting there. The job failed on
+    the two-minute notice, so we ended the machine first and EC2 said "user initiated"."""
+    provider, calls, _ = cloud
+    provider.setup = replace(SETUP, subnets=("a", "b", "c"))
+    ended = instance(
+        "i-old",
+        "other",
+        "terminated",
+        SubnetId="b",
+        InstanceLifecycle="spot",
+        StateReason={"Code": "Client.UserInitiatedShutdown"},
+    )
+    reclaims = {"Filters": [{"Name": "status-code", "Values": aws.RECLAIMED}]}
+    lost = {
+        "InstanceId": "i-old",
+        "LaunchSpecification": {"InstanceType": "m6a.large", "NetworkInterfaces": [{"SubnetId": "b"}]},
+        "Status": {"Code": "instance-terminated-no-capacity", "UpdateTime": LAUNCHED},
+    }
+    calls.add_response("describe_instances", shown(ended))
+    calls.add_response("describe_spot_instance_requests", {"SpotInstanceRequests": [lost]}, reclaims)
+    provider.machines()
+    # job-1 starts in "b" by itself (see the spreading test).
+    assert next(iter(provider._choices("job-1", aws.SPOT, ["m6a.large"]))) == ("m6a.large", "c")
+    # Another list within the minute does not ask again.
+    calls.add_response("describe_instances", shown(ended))
+    provider.machines()
+    # Seeing the same old event again does not make the hour longer.
+    provider.now = lambda: LAUNCHED.timestamp() + 3601
+    calls.add_response("describe_instances", shown())
+    calls.add_response("describe_spot_instance_requests", {"SpotInstanceRequests": [lost]}, reclaims)
+    provider.machines()
+    assert next(iter(provider._choices("job-1", aws.SPOT, ["m6a.large"]))) == ("m6a.large", "b")
+
+
+def test_machines_are_still_listed_without_the_permission_to_see_reclaims(cloud):
+    provider, calls, _ = cloud
+    calls.add_response("describe_instances", shown(instance()))
+    calls.add_client_error("describe_spot_instance_requests", "UnauthorizedOperation", http_status_code=403)
+    assert [one.machine_id for one in provider.machines()] == ["i-1"]
