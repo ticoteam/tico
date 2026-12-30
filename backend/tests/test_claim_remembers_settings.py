@@ -129,6 +129,41 @@ def test_a_limit_and_a_login_hold_count_on_the_very_next_pick(api, monkeypatch):
     assert desk.bot() == BOTS[0]
 
 
+def test_a_login_hold_stops_only_the_agents_on_that_tool(api):
+    """One pass keeps each login it works out by tool too: on a computer with one login per tool, `claude` shares the
+    computer's own and `fake` has a home of its own, and a hold on either stops its agents alone."""
+    desk = Desk(api)
+    other = BOTS[2]
+    desk.write(lambda c: BS.write(c, other, {"name": other, "runtime": "claude", "model": "opus"}))
+    signed_in = {"installed": True, "authenticated": "ready"}
+    tools = {bot: "claude" if bot == other else "fake" for bot in BOTS}
+    report = {
+        "version": "test",
+        "platform": "test",
+        "capabilities": [*CAPABILITIES, "computer_logins_v1"],
+        "readiness": {
+            "schema_version": 1,
+            "computer_profile": "work",
+            "runtimes": {"fake": signed_in, "claude": {**signed_in, "shared_login": True}},
+            "bots": {bot: {"ready": True, "runtime": tool, "sign_in": "ready"} for bot, tool in tools.items()},
+        },
+    }
+    post(api, "runners/heartbeat", report, token=desk.machine["token"])
+    computer = desk.machine["runner_id"]
+    with desk.store.read() as c:
+        owners = {row["id"]: row["bot_id"] for row in c.execute("SELECT id,bot_id FROM jobs")}
+
+    def agents():
+        return [owners[job] for job in desk.order()]
+
+    assert agents() == list(BOTS)
+    for login, free in ((("work", "fake"), [other]), (("", "claude"), [BOTS[0], BOTS[1]])):
+        desk.write(lambda c, at=login: login_holds.record(c, computer, *at, H.now(), error="usage limit reached"))
+        assert agents() == free
+        desk.write(lambda c, at=login: login_holds.clear(c, computer, *at))
+    assert agents() == list(BOTS)
+
+
 def test_a_branch_follows_its_originals_change_on_the_very_next_pick(api):
     """An agent that shares another's settings (`shared_from`) is remembered with them: the original's own change moves
     the branch's task from the main lane, which is taken, to a lane of its own."""
