@@ -257,7 +257,7 @@ def test_gateway_address_change_with_saved_key_waits_for_the_owners_tap(api, age
         card_in_chat(api, card, "ana")
         # The owner sees the address the key would go to before tapping: scheme, host and port, and that it keeps it.
         assert {"field": "destination", "old": old, "new": new} in card["action"]["diff"], card["action"]
-        assert {"field": "credentials", "new": "keep: Gateway key"} in card["action"]["diff"]
+        assert {"field": "credentials", "new": "keep: Agent Tools key"} in card["action"]["diff"]
         assert "/v1/gateway" not in json.dumps(card["action"]["diff"]) + card["action"]["description"]
         assert proposed.calls == []  # the saved key has not reached the new address
         assert get(api, "providers/gateway")["url"] == original.url

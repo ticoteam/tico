@@ -228,7 +228,7 @@ def _put_media(url, source, size, content_type):
     from clients.keepalive import NoRedirect
 
     if urlsplit(url).scheme != "https":
-        raise APIError("upload_failed", "Tico Gateway did not return an HTTPS upload URL", 502)
+        raise APIError("upload_failed", "Tico Agent Tools did not return an HTTPS upload URL", 502)
     headers = {"Content-Type": content_type, "Content-Length": str(size)}
     request = urllib.request.Request(url, data=source, headers=headers, method="PUT")
     try:

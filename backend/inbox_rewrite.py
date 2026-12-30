@@ -467,7 +467,7 @@ def pools_for(
     if live is not None and pool_prompt.has_plan(c, live):
         out.append({"id": PLAN_POOL, "name": pool_prompt.pool_name(c, live)})
     if settings is None or gateway_connection.connected(c, settings):
-        out.append({"id": DEFAULT_POOL, "name": "Tico AI Gateway"})
+        out.append({"id": DEFAULT_POOL, "name": "Tico models"})
     owners_seen: set[str] = set()
     for sub in _vault_api_keys(c, auth, who):
         owners_seen.add(str(sub.get("owner_id") or ""))
@@ -608,14 +608,14 @@ def validate_choice(
         if pool == PLAN_POOL:
             raise Problem("rewrite_pool", "No personal subscription is connected for Inbox rewrites", 422)
         if pool == DEFAULT_POOL:
-            raise Problem("rewrite_pool", "Tico AI Gateway is not connected", 422)
+            raise Problem("rewrite_pool", "Tico models are not connected", 422)
         if pool == ENV_POOL:
             raise Problem("rewrite_pool", "No server API keys are configured for Inbox rewrites", 422)
         raise Problem("rewrite_pool", f"Rewrite pool '{pool}' has no active portable API key", 422)
     valid_models = {m["id"] for m in models_for_pool(c, auth, who, settings, pool, env=env)}
     if not model or model not in valid_models:
         if pool != DEFAULT_POOL and gateway_connection.is_tico(model):
-            raise Problem("rewrite_model", f"Model '{model}' requires the Tico AI Gateway pool", 422)
+            raise Problem("rewrite_model", f"Model '{model}' requires the Tico models pool", 422)
         raise Problem("rewrite_model", f"Model '{model or '(empty)'}' is not available on pool '{pool}'", 422)
     return pool, model
 

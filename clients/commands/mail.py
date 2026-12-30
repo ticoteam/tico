@@ -93,7 +93,7 @@ LETTER_ADDRESS = {
 
 @tool(
     "tico_letter_quote",
-    "Quote a physical US letter through Tico's Gateway (print and postage at cost + 25%). "
+    "Quote a physical US letter through Tico Agent Tools (print and postage at cost + 25%). "
     "Provide a PDF already uploaded with tico_file_publish (file_id), or text/markdown printed as clean US Letter text. "
     "Returns id, page_count, total_micros (USD millionths) and a PDF proof link. Requires Letters out send access "
     "and a return address. Quotes last 15 minutes. Next use tico_letter_send; quoting never prints a letter. "
@@ -150,7 +150,7 @@ def letter_list(api, args):
 
 @tool(
     "tico_letter_show",
-    "One letter out: saved proof, addresses, approval, spend and the Gateway's honest status.",
+    "One letter out: saved proof, addresses, approval, spend and Agent Tools' honest status.",
     {"letter_id": _s("Letter id")},
     required=("letter_id",),
 )
@@ -161,7 +161,7 @@ def letter_show(api, args):
 @tool(
     "tico_letter_cancel",
     "Request cancellation of a letter. The provider may refuse, including User Credit jobs. "
-    "Cancellation and refunds are confirmed only by the Gateway's response; no undo window is promised.",
+    "Cancellation and refunds are confirmed only by Agent Tools' response; no undo window is promised.",
     {"letter_id": _s("Letter id")},
     required=("letter_id",),
     writes=True,
@@ -1164,7 +1164,7 @@ def mail_read(api, args):
 
 # `tico letter ...` and `tico mail ...` (clients/cli_spec.py)
 LETTER = (
-    Group('letter', 'quote and send physical letters through the Gateway'),
+    Group('letter', 'quote and send physical letters through Agent Tools'),
     Command(
         'letter quote',
         'quote a PDF or text; never prints until send and approval',

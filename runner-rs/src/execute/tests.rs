@@ -2503,7 +2503,7 @@ async fn expired_gateway_harness_is_not_started(fallback: bool) {
         assert!(
             events
                 .iter()
-                .any(|(_, p)| p.contains("Tico Gateway run time limit reached")),
+                .any(|(_, p)| p.contains("Tico models run time limit reached")),
             "missing primary expiry refusal: {events:?}"
         );
     }

@@ -33,7 +33,7 @@ from typing import Any
 
 DEFAULT_BASE = "https://updates.tico.team/v1/gateway"
 DECISIONS = "/decisions"
-LABEL = "Tico AI Gateway"
+LABEL = "Tico Agent Tools"
 TIMEOUT = 8
 # The share of a key's monthly cap from which its holders are warned (Dev 183).
 WARN_AT = 0.8
@@ -50,28 +50,28 @@ REVOKED_KEY, UNKNOWN_KEY = "revoked_key", "unknown_key"
 TRANSIENT = ("unreachable", "busy")
 # States where the connection is not working: the Gateway refuses the key, or the key may not go to its URL.
 REFUSED = ("revoked", "unknown", "bad_url")
-CAP_MESSAGE = "Gateway cap reached"
+CAP_MESSAGE = "Agent Tools cap reached"
 IMAGE_MODEL = "tico-images-1.0"
 # What each state says to the people who own the connection.
 MESSAGES = {
     "connected": "Connected.",
-    "warning": "This key has used {percent}% of its monthly Gateway cap. Bots stop at 100% until next month.",
-    "cap_reached": "Gateway cap reached: this key has used its monthly cap. Bots on Tico models stop until next "
+    "warning": "This key has used {percent}% of its monthly Agent Tools cap. Agents on Tico models stop at 100% until next month.",
+    "cap_reached": "Agent Tools cap reached: this key has used its monthly cap. Agents on Tico models stop until next "
     "month, or until Tico raises the cap.",
     # One message for a revoked and an unknown key: the Gateway's answer doesn't say which keys ever existed.
     "revoked": "Not working: key not recognised. Check you pasted the whole key, or ask Tico for a new one and save it "
     "here.",
     "unknown": "Not working: key not recognised. Check you pasted the whole key, or ask Tico for a new one and save it "
     "here.",
-    "unreachable": "Not checked: the Gateway did not answer. Bots keep trying; check again later.",
-    "busy": "Not checked: the Gateway asked to slow down. Checking again in a minute.",
-    "bad_url": "Not working: the Gateway URL must start with https:// (plain http:// only for localhost). Fix it where "
+    "unreachable": "Not checked: Agent Tools did not answer. Agents keep trying; check again later.",
+    "busy": "Not checked: Agent Tools asked to slow down. Checking again in a minute.",
+    "bad_url": "Not working: the Agent Tools URL must start with https:// (plain http:// only for localhost). Fix it where "
     "it is set; the key is not sent until then.",
-    "not_ready": "Not ready: the Gateway at this URL doesn't serve Tico models yet. Check the Gateway URL, or wait "
+    "not_ready": "Not ready: Agent Tools at this URL doesn't serve Tico models yet. Check the Agent Tools URL, or wait "
     "until Tico turns them on.",
 }
 # What a bot says when the Gateway answered its model call with 404: no chat endpoint there (yet), or a wrong URL.
-NOT_SERVED = "The Tico AI Gateway doesn't serve Tico models at its URL yet"
+NOT_SERVED = "Tico models aren't served at this Agent Tools URL yet"
 NOT_FOUND = "not_found"
 # Conservative wait when a runner cannot report Retry-After; refused keys can extend an address block.
 RETRY_AFTER = 3600
@@ -121,16 +121,16 @@ def safe_base(url=""):
     is a remote host over plain HTTP."""
     base = base_url(url)
     if any(ch in base for ch in " \t\r\n\0\\?#@"):
-        raise ValueError("The Gateway URL has spaces, a query or a password")
+        raise ValueError("The Agent Tools URL has spaces, a query or a password")
     try:
         parts = urllib.parse.urlsplit(base)
         host = parts.hostname or ""
         _ = parts.port  # raises on a bad port
     except ValueError:
-        raise ValueError("The Gateway URL is not a URL") from None
+        raise ValueError("The Agent Tools URL is not a URL") from None
     if parts.scheme == "https" and host or parts.scheme == "http" and host in LOOPBACK:
         return base
-    raise ValueError("The Gateway URL starts with https://")
+    raise ValueError("The Agent Tools URL starts with https://")
 
 
 def decisions_url(url=""):
@@ -376,7 +376,7 @@ def check(key, url="", timeout=TIMEOUT, opener=None):
     URL the key may not go to (`safe_base`, checked before anything is sent); an unreachable Gateway is not called
     broken. `opener(request, timeout)` is the tests' seam."""
     if not key:
-        return {"state": "none", "working": False, "message": "No gateway key saved.", "used": None}
+        return {"state": "none", "working": False, "message": "No Agent Tools key saved.", "used": None}
     try:
         base = safe_base(url)
     except ValueError:
@@ -487,13 +487,13 @@ def run_code(text):
 def run_status(code, text=""):
     """What a bot's status says about a run the Gateway refused with `code`, before what happens to the run."""
     if code == "unknown_model":
-        return "The Tico AI Gateway doesn't offer this model. Choose another in the agent's Model controls"
+        return "Tico doesn't offer this model. Choose another in the agent's Model controls"
     if code == "no_route":
         return "No Tico route for this request"
     if code == NOT_FOUND:
-        return NOT_SERVED + ". Check the Gateway address in Settings > Providers"
+        return NOT_SERVED + ". Check the Agent Tools address in Settings > Providers"
     if code == UNAVAILABLE:
-        return "Tico AI Gateway is unavailable, try again"
+        return "Tico models are unavailable, try again"
     if code == NOT_ISOLATED:
         return (
             "Tico models need a runner that runs bots as their own user (Tico's Docker runner). This computer "
@@ -501,12 +501,14 @@ def run_status(code, text=""):
         )
     # unsupported_field, bad_request, upstream_refused: the Gateway's own (fixed) words on what it refused.
     said = re.search(r"refused the request as sent: (.+?) \(" + re.escape(code) + r"\)", str(text or ""))
-    return "The Tico AI Gateway refused the request as sent" + (f": {said[1][:200]}" if said else "")
+    return "Tico models refused the request as sent" + (f": {said[1][:200]}" if said else "")
 
 
 def rate_limited(text):
     """Whether a model error is the Gateway's key or address rate limit."""
-    return f"({RATE_LIMITED})" in str(text or "") and LABEL in str(text or "")
+    # A runner from before the rename still names it "Tico AI Gateway".
+    text = str(text or "")
+    return f"({RATE_LIMITED})" in text and ("Tico models" in text or "Tico AI Gateway" in text)
 
 
 def not_served(text):

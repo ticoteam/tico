@@ -1849,7 +1849,9 @@ impl Runner {
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
         {
-            log(&format!("Tico runner: Gateway turn users unavailable: {e}"));
+            log(&format!(
+                "Tico runner: Tico models turn users unavailable: {e}"
+            ));
         }
         // Before their results are recovered: a killed runner's turns no longer change what they worked on.
         crate::turn_sweep::start(&self.state.directory).await;

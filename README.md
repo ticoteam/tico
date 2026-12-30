@@ -62,7 +62,7 @@ The script comes from the latest GitHub release and verifies checksums ([pin a v
 
 ### Tico Cloud
 
-Optional: we host the same open-source release for you. Start at [tico.dev](https://tico.dev) with **$5 free credit** and **no subscription**, then pay as you go ($20 top-ups or optional auto-recharge). Bring your own Claude or ChatGPT subscription, or use the Tico AI Gateway.
+Optional: we host the same open-source release for you. Start at [tico.dev](https://tico.dev) with **$5 free credit** and **no subscription**, then pay as you go ($20 top-ups or optional auto-recharge). Bring your own Claude or ChatGPT subscription.
 
 ### Desktop app
 
@@ -86,9 +86,9 @@ Everything in this repository is Apache-2.0, with no paid edition. The right-han
 |---|---|
 | The whole app: tasks, threads, docs, automations, approvals, web and desktop | **Tico Cloud:** managed hosting of the same release |
 | Your own runners on Mac, Linux or any cloud VM | **[Hybrid](docs/cloud-machines.md#your-own-server-with-cloud-burst):** your server and computers, with overflow on Tico Cloud machines |
-| Your own Claude, ChatGPT or Gemini subscription, or OpenAI, Anthropic or OpenRouter key; local models through [OpenClaw](docs/openclaw-agents.md) or [Hermes](docs/hermes-agents.md) | **[Tico AI Gateway](docs/ai-gateway.md):** one key for Tico's model picks. It also [screens new skills](docs/skills.md#screening) with Decide High; without the Gateway your own model screens them, and with no model connected an owner or admin can approve a skill after acknowledging that nothing screened it |
-| Server-side decisions (Decide) on your company's own API key, [another provider or your own model server](docs/configuration.md#environment-variables), or off | Decide through the Gateway |
-| [Your own Gmail](docs/mail.md) and [direct webhooks](docs/webhooks.md) | **Tico Inbox:** email addresses and phone numbers for agents. **[Webhook relay](docs/webhooks.md#through-tico-gateway):** for servers behind NAT or asleep |
+| Your own Claude, ChatGPT or Gemini subscription, or OpenAI, Anthropic or OpenRouter key; local models through [OpenClaw](docs/openclaw-agents.md) or [Hermes](docs/hermes-agents.md) | **[Tico Agent Tools](docs/ai-gateway.md):** one key for pay-as-you-go tools: search, email, mail, social, phone numbers and more. It also [screens new skills](docs/skills.md#screening) with Decide High; without Agent Tools your own model screens them, and with no model connected an owner or admin can approve a skill after acknowledging that nothing screened it |
+| Server-side decisions (Decide) on your company's own API key, [another provider or your own model server](docs/configuration.md#environment-variables), or off | Decide through Agent Tools |
+| [Your own Gmail](docs/mail.md) and [direct webhooks](docs/webhooks.md) | **Tico Inbox:** email addresses and phone numbers for agents. **[Webhook relay](docs/webhooks.md#through-tico-agent-tools):** for servers behind NAT or asleep |
 | Setup and configuration help in the **?** chat | **Unlimited Human Support:** $20/person/month. **AI Advisory / Fractional AI CIO:** $5,000/month |
 
 Current prices: [tico.dev/pricing](https://tico.dev/pricing).
@@ -108,7 +108,7 @@ The full threat model, including what is *not* isolated, is in [SECURITY.md](SEC
 
 ## How it works
 
-- **Server (`backend/`):** A single Docker install stores tasks, threads, docs, automations, files, and permissions ([architecture](docs/architecture.md), [how it works](docs/how-it-works.md)). Optional server-side decisions route to your configured decision model (Tico AI Gateway, TypeSafe, your own OpenAI, Anthropic, Gemini, xAI, or OpenRouter key, or your own OpenAI-compatible model server such as Ollama or vLLM).
+- **Server (`backend/`):** A single Docker install stores tasks, threads, docs, automations, files, and permissions ([architecture](docs/architecture.md), [how it works](docs/how-it-works.md)). Optional server-side decisions route to your configured decision model (Tico Agent Tools, TypeSafe, your own OpenAI, Anthropic, Gemini, xAI, or OpenRouter key, or your own OpenAI-compatible model server such as Ollama or vLLM).
 - **Runners (`runner-rs/`):** A native Rust runner on macOS or Linux joins with a one-time code, leases one run at a time over HTTPS, and executes inside each agent's own git repository.
 - **Harnesses & auth:** Claude Code, Codex, Antigravity, or a multi-provider harness—each agent picks one ([harnesses](docs/harnesses.md)). Humans sign in with built-in Google/Microsoft OIDC, Cloudflare Access, or AWS ALB ([sign-in options](docs/environments.md#sign-in-options)). GitHub access uses a per-team GitHub App scoped per repository ([github-app](docs/github-app.md)).
 

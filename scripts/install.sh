@@ -21,7 +21,7 @@
 # which setup to use and offers this one first.
 #
 # --recommended is an older name for the quick start that also saves the "subscriptions" models preset (Claude and
-# ChatGPT plans) and, when whoever runs the install set TICO_GATEWAY_INVITE in the environment, that Tico Gateway invite,
+# ChatGPT plans) and, when whoever runs the install set TICO_GATEWAY_INVITE in the environment, that Tico Agent Tools invite,
 # which is never printed.
 #
 # --runner sets up a computer that runs bots for a Tico server instead: Docker, that release's runner.compose.yaml (the
@@ -117,7 +117,7 @@ Usage: install.sh [options] [-- tico-setup flags]
                      http://127.0.0.1:8765. Bring your own Claude, ChatGPT or Gemini subscription or an API key.
                      No Tico account, no domain and no sign-in setup (add them later in .env)
   --recommended      the same as --local, starting on your Claude and ChatGPT subscriptions; it also uses the
-                     Tico Gateway invite in TICO_GATEWAY_INVITE when the environment has one (never a flag)
+                     Tico Agent Tools invite in TICO_GATEWAY_INVITE when the environment has one (never a flag)
   --no-runner        with --local or --recommended: the server alone, without the computer that runs the bots
   --support on|off   with --local or --recommended: Tico Support, where the ? chat sends tickets to Tico, tied to
                      this install (default on). off writes TICO_SUPPORT=off, which removes it (PRIVACY.md, Support tickets)
@@ -242,7 +242,7 @@ esac
 if [ -n "$OFFLINE" ]; then
   [ -z "$RUNNER$DOCKER_ONLY" ] || die 2 "--offline goes with a server install."
   [ "$SUPPORT" != on ] || die 2 "--offline turns Tico Support off, so it cannot be combined with --support on."
-  [ -z "${TICO_GATEWAY_INVITE:-}" ] || die 2 "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico."
+  [ -z "${TICO_GATEWAY_INVITE:-}" ] || die 2 "--offline cannot be combined with a TICO_GATEWAY_INVITE: Agent Tools connects to Tico."
   SUPPORT=off
   # Compose reads the environment before .env, so a value already exported here must not win over the one saved.
   TICO_TELEMETRY=off; TICO_UPDATE_CHECK=off; export TICO_TELEMETRY TICO_UPDATE_CHECK
@@ -270,7 +270,7 @@ fi
 if [ "$SUPPORT" = off ] || [ -n "$SUPPORT_GIVEN" ] || { [ -n "$SUPPORT" ] && [ ! -f "$DIR/.env" ]; }; then
   TICO_SUPPORT=$SUPPORT; export TICO_SUPPORT
 fi
-# The Gateway invite is the operator's, so it is read from the environment and never shown: not here, not in an error.
+# The Agent Tools invite is the operator's, so it is read from the environment and never shown: not here, not in an error.
 GATEWAY_INVITE=
 if [ -n "$RECOMMENDED" ]; then
   GATEWAY_INVITE=${TICO_GATEWAY_INVITE:-}
@@ -663,7 +663,7 @@ run_local() {
       printf 'TICO_SUPPORT=%s\n' "$SUPPORT"
       privacy_lines
       if [ -n "$RECOMMENDED" ]; then
-        # The recommended choices, read by the server on its first start (models preset, Gateway enrollment).
+        # The recommended choices, read by the server on its first start (models preset, Agent Tools enrollment).
         printf 'TICO_INSTALL_PRESET=recommended\n'
         printf 'TICO_MODELS_PRESET=subscriptions\n'
         [ -z "$GATEWAY_INVITE" ] || printf 'TICO_GATEWAY_INVITE=%s\n' "$GATEWAY_INVITE"
@@ -681,7 +681,7 @@ run_local() {
   else say "Sign in as $OWNER_EMAIL with the token from: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"; fi
   say "Recover the sign-in token: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"
   say "Tico Support is $SUPPORT.${OFFLINE:+ The anonymous install count and the update check are off.}"
-  [ -z "$GATEWAY_INVITE" ] || say "Tico Gateway: it connects on the first start, from the invite this install was given."
+  [ -z "$GATEWAY_INVITE" ] || say "Tico Agent Tools: it connects on the first start, from the invite this install was given."
   # The preset runs bots on Claude and ChatGPT plans only.
   if [ -n "$RECOMMENDED" ]; then plans="Claude or ChatGPT"; else plans="Claude, ChatGPT or Gemini, or paste an API key"; fi
   if [ -n "$COMPUTER" ]; then

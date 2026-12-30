@@ -189,7 +189,7 @@ export function AddressOne({ id }: { id: string }) {
       }
       connects={
         <Facts>
-          <LabelValue label="Through">Tico Gateway</LabelValue>
+          <LabelValue label="Through">Agent Tools</LabelValue>
           {STEPS.map(([k, label], n) => (
             <LabelValue key={k} label={label}>
               <span aria-current={n === step ? 'step' : undefined}>{n < step || step === STEPS.length - 1 ? 'Done' : n === step ? 'Now' : 'Not yet'}</span>

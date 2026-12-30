@@ -22,7 +22,7 @@ from .store import tico
 # Gateway; Other expenses is where an unknown expense lands.
 CHART = (
     ("1000", "Bank", "asset", "bank", ""),
-    ("1100", "Gateway credit", "asset", "prepaid", ""),
+    ("1100", "Agent Tools credit", "asset", "prepaid", ""),
     ("1200", "Accounts receivable", "asset", "receivable", ""),
     ("2000", "Accounts payable", "liability", "payable", ""),
     ("2100", "Accrued expenses", "liability", "accrued", ""),

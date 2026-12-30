@@ -217,20 +217,20 @@ def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     if settings.rehearsal:
-        raise Problem("rehearsal", "Search is off in rehearsal mode; nothing is sent to the Gateway", 503)
+        raise Problem("rehearsal", "Search is off in rehearsal mode; nothing is sent to Agent Tools", 503)
     with store.read() as c:
         key, base, _ = gateway_connection.target(c, vault, settings)
         header = gateway_connection.bot_header(c, vault, H.actor_id(who.actor)) if H.is_bot(who.actor) else {}
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
+            "Tico Agent Tools is not connected; the owner saves an Agent Tools key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.search(base, key, body.query, body.max_results, header)
     if status != 200:
         if status == 404:
-            raise Problem("gateway_search_unavailable", "The Tico AI Gateway does not offer search yet", 503)
+            raise Problem("gateway_search_unavailable", "Tico Agent Tools does not offer search yet", 503)
         raise Problem(
             "gateway_search_failed",
             f"Search failed: {code or status}",
@@ -251,20 +251,20 @@ def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     if settings.rehearsal:
-        raise Problem("rehearsal", "Fetch is off in rehearsal mode; nothing is sent to the Gateway", 503)
+        raise Problem("rehearsal", "Fetch is off in rehearsal mode; nothing is sent to Agent Tools", 503)
     with store.read() as c:
         key, base, _ = gateway_connection.target(c, vault, settings)
         header = gateway_connection.bot_header(c, vault, H.actor_id(who.actor)) if H.is_bot(who.actor) else {}
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
+            "Tico Agent Tools is not connected; the owner saves an Agent Tools key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.fetch(base, key, body.url, body.max_tokens, header)
     if status != 200:
         if status == 404:
-            raise Problem("gateway_fetch_unavailable", "The Tico AI Gateway does not offer fetch yet", 503)
+            raise Problem("gateway_fetch_unavailable", "Tico Agent Tools does not offer fetch yet", 503)
         raise Problem(
             "gateway_fetch_failed",
             f"Fetch failed: {code or status}",
@@ -285,20 +285,20 @@ def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     if settings.rehearsal:
-        raise Problem("rehearsal", "Digest is off in rehearsal mode; nothing is sent to the Gateway", 503)
+        raise Problem("rehearsal", "Digest is off in rehearsal mode; nothing is sent to Agent Tools", 503)
     with store.read() as c:
         key, base, _ = gateway_connection.target(c, vault, settings)
         header = gateway_connection.bot_header(c, vault, H.actor_id(who.actor)) if H.is_bot(who.actor) else {}
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
+            "Tico Agent Tools is not connected; the owner saves an Agent Tools key in Settings > Providers",
             409,
         )
     status, answer, code = gateway_client.digest(base, key, body.items, body.focus, body.style, header)
     if status != 200:
         if status == 404:
-            raise Problem("gateway_digest_unavailable", "The Tico AI Gateway does not offer digest yet", 503)
+            raise Problem("gateway_digest_unavailable", "Tico Agent Tools does not offer digest yet", 503)
         raise Problem(
             "gateway_digest_failed",
             f"Digest failed: {code or status}",
@@ -321,14 +321,14 @@ def gateway_images(request: Request, body: M.GatewayImage, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     if settings.rehearsal:
-        raise Problem("rehearsal", "Images are off in rehearsal mode; nothing is sent to the Gateway", 503)
+        raise Problem("rehearsal", "Images are off in rehearsal mode; nothing is sent to Agent Tools", 503)
     with store.read() as c:
         key, base, _ = gateway_connection.target(c, vault, settings)
         header = gateway_connection.bot_header(c, vault, H.actor_id(who.actor)) if H.is_bot(who.actor) else {}
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
+            "Tico Agent Tools is not connected; the owner saves an Agent Tools key in Settings > Providers",
             409,
         )
     _video_budget_refusal(store, telemetry, who, "images")
@@ -361,7 +361,7 @@ def gateway_images(request: Request, body: M.GatewayImage, deps: Injected):
         image_slots.release()
     if status != 200:
         if status == 404:
-            raise Problem("gateway_image_unavailable", "The Tico AI Gateway does not make images yet", 503)
+            raise Problem("gateway_image_unavailable", "Tico Agent Tools does not make images yet", 503)
         raise Problem(
             "gateway_image_failed",
             f"Image failed: {code or status}",
@@ -378,7 +378,7 @@ def _gateway_for(store, vault, settings, who):
     if not key:
         raise Problem(
             "gateway_not_connected",
-            "The Tico AI Gateway is not connected; the owner saves a gateway key in Settings > Providers",
+            "Tico Agent Tools is not connected; the owner saves an Agent Tools key in Settings > Providers",
             409,
         )
     return key, base, header
@@ -409,7 +409,7 @@ def gateway_video(request: Request, body: M.GatewayVideo, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     if settings.rehearsal:
-        raise Problem("rehearsal", "Video is off in rehearsal mode; nothing is sent to the Gateway", 503)
+        raise Problem("rehearsal", "Video is off in rehearsal mode; nothing is sent to Agent Tools", 503)
     job = {"model": gateway_client.VIDEO_MODEL, **body.model_dump(exclude_none=True, exclude={"shot"})}
     # One charge per paid shot: a shot that started, is in flight or is unknown is answered before any check; a new
     # one is written down before it is sent and never sent again when its outcome is unknown (backend/paid_renders.py).
@@ -430,7 +430,7 @@ def gateway_video(request: Request, body: M.GatewayVideo, deps: Injected):
     )
     if status != 202:
         if status == 404:
-            raise Problem("gateway_video_unavailable", "The Tico AI Gateway does not make videos yet", 503)
+            raise Problem("gateway_video_unavailable", "Tico Agent Tools does not make videos yet", 503)
         message = f"Video failed: {code or status}"
         if answer.get("detail"):  # the Gateway's reason for refusing this request, so the caller can fix it
             message += f": {answer['detail']}"
@@ -529,7 +529,7 @@ def gateway_video_content(job_id: str, request: Request, deps: Injected):
     if status == 409:
         raise Problem("gateway_video_not_ready", "The video is not ready yet", 409)
     if status == 410:
-        raise Problem("gateway_video_expired", "The video has expired at the Gateway", 410)
+        raise Problem("gateway_video_expired", "The video has expired at Agent Tools", 410)
     raise Problem("gateway_video_failed", f"Video fetch failed: {code or status}", 503)
 
 
@@ -545,7 +545,7 @@ def _reserve_data(store, who, operation, fingerprint):
             if not hmac.compare_digest(prior["request_hash"], fingerprint):
                 raise Problem(
                     "idempotency_conflict",
-                    "This Idempotency-Key belongs to different lookup details or a previous Gateway connection",
+                    "This Idempotency-Key belongs to different lookup details or a previous Agent Tools connection",
                     409,
                 )
             return json.loads(prior["response"])
@@ -559,11 +559,11 @@ def _reserve_data(store, who, operation, fingerprint):
 
 def _data_problem(status, answer, code, service):
     if status == 404 or code == "unconfigured":
-        return Problem("gateway_data_unavailable", f"The Tico AI Gateway does not offer {service} yet", 503)
+        return Problem("gateway_data_unavailable", f"Tico Agent Tools does not offer {service} yet", 503)
     if status == 422:
         # Email validation describes the field without relaying vendor text that could contain the address.
         detail = answer.get("detail") if service != "email-check" else None
-        return Problem("gateway_data_invalid", detail or "The Gateway refused the lookup's fields", 422)
+        return Problem("gateway_data_invalid", detail or "Agent Tools refused the lookup's fields", 422)
     limited = code == "rate_limited"
     return Problem("gateway_data_failed", f"{service} failed: {code or status}", 429 if limited else 422, limited)
 
@@ -571,7 +571,7 @@ def _data_problem(status, answer, code, service):
 def _data_unconfirmed():
     return Problem(
         "gateway_data_unconfirmed",
-        "The Gateway did not confirm this lookup. Check Gateway usage before trying another operation ID",
+        "Agent Tools did not confirm this lookup. Check Agent Tools usage before trying another operation ID",
         409,
     )
 
@@ -586,7 +586,7 @@ def _read_data_job(base, key, job_id, headers, *, replay=False):
     if status == 404:
         raise Problem("gateway_data_job_not_found", "No such data job", 404)
     if status == 410:
-        raise Problem("gateway_data_job_expired", "The job's results expired at the Gateway", 410)
+        raise Problem("gateway_data_job_expired", "The job's results expired at Agent Tools", 410)
     if status != 200:
         raise Problem("gateway_data_failed", f"Job status failed: {code or status}", 503)
     return _data_response(answer, 202 if replay and answer.get("status") == "running" else 200)
@@ -604,7 +604,7 @@ def gateway_data(service: str, request: Request, body: M.GatewayData, deps: Inje
     who = request.state.identity
     auth.domain(who)
     if service not in gateway_client.DATA_SERVICES:
-        raise Problem("not_found", "No such Gateway data service", 404)
+        raise Problem("not_found", "No such Agent Tools data service", 404)
     if settings.rehearsal:
         raise Problem("rehearsal", "Data lookups are off in rehearsal mode", 503)
     key, base, headers = _gateway_for(store, vault, settings, who)

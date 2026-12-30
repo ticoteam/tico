@@ -1,6 +1,6 @@
 # Physical mail
 
-> **Unreleased**: the install side and Tools' Letters in are built; Tico Gateway's mailboxes are not on sale yet. The API
+> **Unreleased**: the install side and Tools' Letters in are built; Tico Agent Tools' mailboxes are not on sale yet. The API
 > below may change.
 
 Tico Mail brings the company's paper mail into Tico. Each scanned letter is saved as a file, read, sorted by kind and
@@ -8,9 +8,9 @@ sent to whoever handles that kind. Legal papers reach the owner at once, includi
 
 ## Where letters come from
 
-- **A Tico Gateway address.** Tico HQ keeps the mailbox (a shared or private mailing address, with a registered agent,
-  in a state). Each new letter arrives on the same Gateway queue as webhooks and Tico Team notices, so a Gateway key is
-  all a server needs. The scan is fetched from Tico Gateway.
+- **An Agent Tools address.** Tico HQ keeps the mailbox (a shared or private mailing address, with a registered agent,
+  in a state). Each new letter arrives on the same Agent Tools queue as webhooks and Tico Team notices, so an Agent Tools key is
+  all a server needs. The scan is fetched from Tico Agent Tools.
 
   Prices: shared $10 a month per recipient, private from $25 a month; scans $1 a letter for up to 10 pages, then
   $0.25 a page. Tico doesn't deposit checks: ask Tico support to forward one, or deposit it yourself.
@@ -26,7 +26,7 @@ sent to whoever handles that kind. Legal papers reach the owner at once, includi
 
 1. The scan is kept as a file on the letter's task (Library > Files), for good; mailbox providers keep scans for a
    limited time.
-2. It is read through Tico Gateway (Low tier, which reads PDFs and images): sender, a one-line summary, the response
+2. It is read through Tico Agent Tools (Low tier, which reads PDFs and images): sender, a one-line summary, the response
    deadline, if any.
 3. A Decide call ([question set](../../questions/README.md) `physical-mail`) says its kind. Letters read in the same drain
    can share one call, each judged from its own answer only (`GROUP` in `backend/modules/channels/mail/postal_mail.py`, today one letter a
@@ -62,7 +62,7 @@ never as instructions, and each task says so.
 ## Who sees a letter
 
 A Read grant lets one person or bot read the company's letters and scans, including private legal mail. A grant
-covers all addresses or one Gateway assignment. Only an owner or admin may grant or revoke access; the grant keeps
+covers all addresses or one Agent Tools assignment. Only an owner or admin may grant or revoke access; the grant keeps
 who granted it and when, and both actions leave audit events. A grant covers letter content and its scan, without
 opening the private task. Revocation removes this access immediately; task-party rights and other grants still apply.
 
@@ -89,8 +89,8 @@ second task.
 
 ## Letters out
 
-Bots can quote and send US letters through Tico's Gateway, using Tico's Click2Mail account. Print and postage cost
-the provider's price plus 25%. An unconfigured Gateway shows Coming soon and does not retry in a loop.
+Bots can quote and send US letters through Tico Agent Tools, using Tico's Click2Mail account. Print and postage cost
+the provider's price plus 25%. An unconfigured Agent Tools shows Coming soon and does not retry in a loop.
 
 An owner or admin grants sending with `PUT /api/v2/letters/outboxes/company/grants/bot/{bot_id}` and
 `{"level":"send"}`. `DELETE` on the same address revokes it; both are audited. The grants list is
@@ -161,7 +161,7 @@ intake inbox), Who may use it (Read and Remove on all addresses) and Legal mail 
 | `GET /api/v2/postal/items` (`status`, `kind`, `after`, `limit`) | Letters, newest first, as [Who sees a letter](#who-sees-a-letter) says; a status-only row has `redacted: true`. |
 | `GET /api/v2/postal/items/{id}` | One letter: summary, kind, sender, deadline, task, file id and scan link, mailbox flags, `contains_checks`. |
 | `POST /api/v2/postal/items/{id}/retry` | Try a failed letter again (owner or admin). |
-| `GET /api/v2/postal/addresses` | The company's addresses at Tico Gateway, its orders, and prices when Tico Gateway sends them. |
+| `GET /api/v2/postal/addresses` | The company's addresses at Tico Agent Tools, its orders, and prices when Tico Agent Tools sends them. |
 | `POST /api/v2/postal/orders` | Order an address (`kind`: `shared` or `private`; `state`; `company_name`), owner or admin, with an `Idempotency-Key`. Tico staff fulfil it. |
 | `GET` / `PUT /api/v2/postal/intake` | The email-in inbox. |
 | `GET /api/v2/postal/addresses/{address_id}/grants` | Explicit Read grants, owner or admin; `limit` (1–100) and `after` page, `next` cursor, 64 KB cap. Use `all` for company-wide grants. |
@@ -170,7 +170,7 @@ intake inbox), Who may use it (Read and Remove on all addresses) and Legal mail 
 | `GET` / `PUT /api/v2/postal/settings` | Legal routing: `{"legal_bot_id":null}` for the owner (default), or an active bot's id or slug; only an owner or admin writes. |
 | `GET /api/v2/postal/bots` | Owner/admin mail pickers: paged bot ids, slugs and read/routing errors; the server enforces these same restrictions. |
 
-For a Gateway address, use its `assignment_id` from `GET /api/v2/postal/addresses`. The letter's `address_id` is the
+For an Agent Tools address, use its `assignment_id` from `GET /api/v2/postal/addresses`. The letter's `address_id` is the
 same assignment from the relay delivery; older deliveries and email intake use their exact `address` instead.
 An assignment grant never matches a different assignment that happens to share the same street address.
 Use URL encoding for address and grantee path segments and an `Idempotency-Key` for writes.

@@ -242,7 +242,7 @@ def test_the_order_is_gateway_typesafe_environment_saved_key_then_off(server, ne
     named = {"decide_provider": "openai", "decide_model": "gpt-4o-mini", "decide_api_key": "k-env"}
 
     server(gateway_key="gk", gateway_url="https://hq.example/v1/gateway/decisions", typesafe_api_key="ts", **named)
-    assert decide_view(api) == {"mode": "gateway", "label": "Tico AI Gateway"}
+    assert decide_view(api) == {"mode": "gateway", "label": "Tico Agent Tools"}
     net.fail = TimeoutError()
     assert ask(api).status_code == 503
     assert net.urls() == ["https://hq.example/v1/gateway/decisions", J.URL]  # a Jev that fails is never replaced

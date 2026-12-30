@@ -24,7 +24,7 @@ const NONE = [
   blocker('approvals', 'Finance actions waiting on an OK', 0, { resolve: '/needs-you' }),
   blocker('payments', 'Payments not final', 0),
   blocker('cards', 'Active cards', 0, { resolve: '/company/finance?tab=cards', items: [] }),
-  blocker('gateway_key', 'Gateway key cutoff', 0, { items: [{ id: 'gateway_key', state: 'clear', kept: false }] }),
+  blocker('gateway_key', 'Agent Tools key cutoff', 0, { items: [{ id: 'gateway_key', state: 'clear', kept: false }] }),
 ];
 
 const finance = (more: Partial<ModuleView> = {}): ModuleView => ({
@@ -117,7 +117,7 @@ describe('Settings > Modules: Finance', () => {
         { id: 'card-2', label: 'Travel ••1111', kept: false },
       ],
     });
-    const key = blocker('gateway_key', 'Gateway key cutoff', 1, { items: [{ id: 'gateway_key', state: 'cut', kept: false }] });
+    const key = blocker('gateway_key', 'Agent Tools key cutoff', 1, { items: [{ id: 'gateway_key', state: 'cut', kept: false }] });
     mod = finance({ state: 'turning_off', phase: 'turning_off', readiness: open([cards, key]) });
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'See blockers' }));

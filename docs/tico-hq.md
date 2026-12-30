@@ -19,8 +19,8 @@ live in the private ticoteam/tico-services repository.
 | `POST /v1/portal/server-connection` | Links a self-run server to a Tico company, when its owner or an admin pastes a one-time code: `{code, proof, public_url, version, install_id, preview}`. `preview: true` answers which company the code is for and spends nothing | The link: which company the server belongs to. The `install_id` it is sent is the usage count's, so the count is not anonymous while linked ([PRIVACY.md](../PRIVACY.md#linking-to-a-tico-company-optional)) |
 | `GET /v1/portal/server` | A linked server reads its company's credit, billing page, payment method (yes or no) and whether it may borrow cloud machines | Nothing |
 | `POST /v1/portal/server/heartbeat` | A linked server's version, once a day and soon after an update | The server's version |
-| `POST /v1/portal/server/gateway` | A linked server with no Gateway key gets one billed to its company: `{install, secret}`, the Gateway ID and secret it made | The key it gave |
-| `DELETE /v1/portal/server` | Disconnect: ends the link and cancels the Gateway key it gave | Removes the link |
+| `POST /v1/portal/server/gateway` | A linked server with no Agent Tools key gets one billed to its company: `{install, secret}`, the Agent Tools ID and secret it made | The key it gave |
+| `DELETE /v1/portal/server` | Disconnect: ends the link and cancels the Agent Tools key it gave | Removes the link |
 | `GET /healthz` | Liveness | Nothing |
 
 Across every endpoint, HQ also counts the requests it answered per route group (support, support access, recruit, other)
@@ -108,7 +108,7 @@ A release before v0.3.52 keeps only the release fields. When one of those names 
 message's `url` in place of the release link, which is what the sidebar's update pop-up opens as **View changelog**. A v0.2 install with
 counting off asks GitHub and cannot be reached this way.
 
-A server with a Gateway key also gets targeted notices (`kind` info, security or billing) through its Tico Gateway relay, without
+A server with an Agent Tools key also gets targeted notices (`kind` info, security or billing) through its Agent Tools relay, without
 waiting for the 6-hour check: a built-in webhook `_tico` ("Tico Team", no address of its own, never deleted; only its `keep_days` changes)
 receives them, the server pulls every minute for them (every 15 seconds when it has relay addresses of its own), and each shows once in the
 same banner as the message from `/v1/latest`. Rules see one as the event `tico.notice` with `type` set to its kind. Built-in team rules

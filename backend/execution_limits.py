@@ -168,7 +168,7 @@ def lift_after_model_change(c: Any, settings: Any, actor: Any, bot: Any, was: An
     ) == tuple(was):
         return
     why = E.model_change_hold(c, settings, bot)
-    shared = "the same Tico AI Gateway key" if why == "gateway" else "the same login"
+    shared = "the same Agent Tools key" if why == "gateway" else "the same login"
     E.relieve(
         c,
         settings,
@@ -189,7 +189,7 @@ def lift_after_connection_change(c: Any, settings: Any, actor: Any, bot: Any):
     hold = E.own_login_hold(c, settings, bot)
     until = hold.get("until") or ""
     held = (
-        "Connection changed; the Tico AI Gateway key is still at its usage limit"
+        "Connection changed; the Agent Tools key is still at its usage limit"
         if hold.get("profile") == E.login_holds.GATEWAY
         else "Connection changed; the new login is at its usage limit"
         + (f" until {until[11:16]} UTC" if until > E.H.now() else "")

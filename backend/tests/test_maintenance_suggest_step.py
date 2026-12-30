@@ -174,10 +174,10 @@ def test_open_source_cannot_enable_or_call_even_with_a_stored_opt_in(install, ht
     monkeypatch.delenv("TICO_GATEWAY_KEY", raising=False)
     with install.transaction() as c:
         assert suggestions.privacy(c, install.settings) == {**suggestions.DEFAULTS, "available": False}
-        with pytest.raises(Problem, match="Needs Tico Gateway"):
+        with pytest.raises(Problem, match="Needs Tico Agent Tools"):
             suggestions.save_privacy(c, install.settings, "human:ana", {"share_stats_for_suggestions": True})
     result = run_step(install)
-    assert result["status"] == "skipped" and result["reason"] == "Needs Tico Gateway"
+    assert result["status"] == "skipped" and result["reason"] == "Needs Tico Agent Tools"
     assert http[0] == []
 
 

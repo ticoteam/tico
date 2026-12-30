@@ -71,7 +71,7 @@ Help, and the company and you (Settings is there).
 | Register or remove a computer | **Settings** → **Computers** → **Add computer**; open a computer to remove it |
 | Stop a hosted server when idle | **Settings** → **Computers** → **Sleep when idle** ([Account](account.md#sleep-when-idle)) |
 | Add plans and API keys, and choose one for an agent | **Settings** → **Providers**, then **Paid by** on the agent or `tico subscription set` ([Subscriptions](computers.md#subscriptions)) |
-| Connect the Tico AI Gateway | **Settings** → **Providers** → **Tico Gateway** ([Tico AI Gateway](ai-gateway.md)) |
+| Connect Tico Agent Tools | **Settings** → **Providers** → **Agent Tools** ([Tico Agent Tools](ai-gateway.md)) |
 | Sign a computer in to an AI tool | The agent's **Computer** tab, or **Settings** → **Computers** → the computer → **Sign in** ([Computers](computers.md)) |
 | Add or manage people | **Settings** → **People** |
 | Make a token for an external agent | **Settings** → **Account** → **API tokens** ([Connect an external agent](connect-an-agent.md)) |

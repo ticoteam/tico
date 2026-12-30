@@ -54,7 +54,7 @@ days, since night load is much lighter, and use at least three days for per-PR n
 |---|---|
 | Runs | 1,537 |
 | Input-equivalent tokens per hour | 22.2M |
-| Estimated cost (Gateway prices) | about $50 per hour |
+| Estimated cost (Tico model prices) | about $50 per hour |
 | Engineering-bot tokens per merged PR (114 merged) | 3.1M |
 | Cost split | cache reads 58%, cache writes 25%, output 13%, fresh input 4% |
 | Context per call | median 100k for all bots; Builders median 244k, p90 406k, max 584k |
@@ -84,7 +84,7 @@ No single cause; about a dozen small ones:
 9. **A new skills folder every turn** (`--add-dir …/skill-sessions/<attempt>`).
 10. **The full Tico tool list** (455 tools, about 95k tokens) went to every turn.
     - Claude Code on a subscription and Codex load tools on demand.
-    - Gateway (pi) turns appear to send them all.
+    - Tico model (pi) turns appear to send them all.
 
 ## What changed
 
@@ -120,7 +120,7 @@ Tracked as Tico tasks:
   questions, and about 2.5% of 1,579 pings were followed by real work within the hour. Before that, **b62349cb**
   (Tasks Product Owner) asked to skip stages whose turn is a person's; the Owner answered no on Nov 16 (task
   a7881084). With keep warm gone, the 1–8 h resume cache write is the number to watch (weekly review, step 3).
-- Done since Nov 14: **37d4ed7b** (Models Owner, Gateway turns load Tico tools on demand), **729e445c** (Performance
+- Done since Nov 14: **37d4ed7b** (Models Owner, Tico model turns load Tico tools on demand), **729e445c** (Performance
   Owner, the usage-limit fallback resumes its side session). Closed: **c99a4b8c** (UI Owner, read-once rule and
   subagents line in custom bots' AGENTS.md).
 - The Performance Owner keeps this page; its routine "Weekly token-efficiency review" runs the review below every
@@ -175,7 +175,7 @@ window, Nov 14 02:13Z to Nov 16 00:00Z (45.8 h), against the baseline above.
 | Fallback runs | 272 | 1 |
 | Runs over compact limit +10% | 15 | 0 (max 265k) |
 | Keep-warm pings | none | 472, 2.9% of spend |
-| Model mix | Opus 82%, Codex and Gateway 18% | Opus 100% |
+| Model mix | Opus 82%, Codex and Tico models 18% | Opus 100% |
 
 - **Not fair yet:** Builder and Builder 2 have had no turns since Nov 14 (paused 08:09Z) and it was a weekend.
   Merged PRs per day fell from about 150 (Nov 11–13) to 40 and 14 (Nov 14–15), and 13 on
@@ -207,7 +207,7 @@ compared; the same-source baseline (Nov 13 09:30Z–Nov 14 02:13Z) is.
 | Did nothing | 12.0% of runs, 7.1% of spend | 5.3%, 3.1% | 6.0%, 7.1% |
 | Fallback runs | 272 | 286 | 0 |
 | Runs over compact limit +10% | 15 | 33 (all before Nov 14) | 0 (max 266k) |
-| Model mix | Opus 82% | Opus 94% | Opus 88%, Gateway and ChatGPT 11%, Haiku 1% |
+| Model mix | Opus 82% | Opus 94% | Opus 88%, Tico models and ChatGPT 11%, Haiku 1% |
 
 - **Holding:** compaction, warm resumes within the hour (median write 10.5k vs 18.8k, n=804), fallback, reviews
   from the diff (Reviewer context median 102k, 269k per run vs 97k and 294k).

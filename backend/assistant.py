@@ -3183,7 +3183,7 @@ def _check_target_revision(c, settings, method, path, body, owner=None):
         from . import gateway_connection
 
         if int(gateway_connection.revision(c)) != expected_int:
-            return 409, "Gateway settings changed since this card was proposed; ask again"
+            return 409, "Agent Tools settings changed since this card was proposed; ask again"
     elif method == "POST" and (m := re.fullmatch(r"/api/v2/webhooks/([^/]+)/update", path)):
         row = c.execute("SELECT revision FROM webhooks WHERE id=? AND deleted_at IS NULL", (m.group(1),)).fetchone()
         if row and int(row["revision"]) != expected_int:

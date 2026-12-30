@@ -937,7 +937,7 @@ def _remove(service: Any, who: Any, auth: Any, key: Any, request: Any, mutate: A
             send_delete = CM.present(current) and not current["deleting"]
             hq = service.hq(c) if send_delete else None
             if send_delete and hq is None:
-                raise CM.Problem("gateway", "Connect Tico Gateway first", 409)
+                raise CM.Problem("gateway", "Connect Tico Agent Tools first", 409)
             hold = CM.now() + CM.STOP_HOLD
             CM.save(
                 c,

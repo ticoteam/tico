@@ -1010,10 +1010,7 @@ def test_a_bot_the_gateway_runs_while_claude_code_is_signed_out_is_not_an_alarm(
         )
     _claude_signed_out_on_an_isolated_computer(api, runner, isolated=True)
     models, logins, signin = alarms()
-    assert (
-        models["status"] == "ok"
-        and models["summary"] == "Agents run on Tico AI Gateway until Claude Code is signed in."
-    )
+    assert models["status"] == "ok" and models["summary"] == "Agents run on Tico models until Claude Code is signed in."
     assert logins is None and signin is None
 
     # The same computer, the same bot: the choice or the computer (or the Gateway) decides, not the bot.

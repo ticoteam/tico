@@ -466,7 +466,7 @@ def test_credits_out_existing_files_open_and_uploads_follow_the_rule(api, tico):
     )
     assert refused.status_code == 503, refused.text
     assert refused.json()['error']['code'] == 'storage_paused'
-    assert 'Gateway credits have run out' in refused.text and 'AccessDenied' in refused.text
+    assert 'Agent Tools credits have run out' in refused.text and 'AccessDenied' in refused.text
     assert SECRET not in refused.text
     assert download(api, in_tico).content == b'stored in tico'
 

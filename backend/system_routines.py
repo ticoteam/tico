@@ -60,7 +60,7 @@ DEPARTMENT = "Engineering"  # a built-in's tag until departments are edited (a l
 FINANCE = "Finance"  # the Finance Owner's checks
 
 # Which route answered a Decide call, from the answering provider (judge.py's order: Gateway, own key, company AI).
-ROUTE_WORDS = {"gateway": "Gateway", "own_key": "Company key", "team_llm": "Company AI"}
+ROUTE_WORDS = {"gateway": "Agent Tools", "own_key": "Company key", "team_llm": "Company AI"}
 FELL_BACK_TO = {"own_key": "Ran on your own key", "team_llm": "Ran on company AI"}
 # Why the first route did not answer, from clients/judge.py's error codes.
 FALLBACK_WORDS = {
@@ -73,7 +73,7 @@ FALLBACK_WORDS = {
     "spend_cap": "at its spend cap",
     "invalid": "refused the request",
 }
-PROVIDER_WORDS = {"gateway": "Gateway", "own_key": "Your own key", "team_llm": "Company AI"}
+PROVIDER_WORDS = {"gateway": "Agent Tools", "own_key": "Your own key", "team_llm": "Company AI"}
 
 
 @dataclass(frozen=True)
@@ -175,7 +175,7 @@ ACTIONS = {
     "start_deferred": ("start deferred runs that are due", ("deferred", "runs")),
     "end_go_live": ("end a go-live waiting for a computer that never reports", ("go-live", "computer", "expire")),
     "goal_colours": ("work out every goal's colour again", ("goal", "colour", "color")),
-    "check_gateway": ("check this server's Gateway key and the month's cap", ("gateway", "key", "cap")),
+    "check_gateway": ("check this server's Agent Tools key and the month's cap", ("gateway", "key", "cap")),
     "check_tools": ("call each proxied API tool's check with its keys", ("tools", "keys", "check")),
     "renew_keys": ("open a Renew task for each tool whose key ends soon", ("tools", "keys", "expiry", "renew")),
     "close_access_requests": (
@@ -239,7 +239,7 @@ ACTIONS = {
     "sweep_calls": ("route missed live-meeting windows and end call access that ended", ("calls", "meetings", "live")),
     "fetch_mail": ("bring in mail and bills from HQ", ("mail", "inbound", "bills")),
     "purge_mail": ("delete inbound mail older than 90 days", ("mail", "retention", "delete")),
-    "pull_webhooks": ("bring in webhooks waiting at Tico Gateway", ("webhooks", "gateway", "relay", "notices")),
+    "pull_webhooks": ("bring in webhooks waiting at Tico Agent Tools", ("webhooks", "gateway", "relay", "notices")),
     "route_letters": ("read and route physical mail", ("mail", "letters", "physical")),
     "send_letters": ("send approved letters and follow them until delivered", ("letters", "mail", "send")),
     "ask_sleep": ("ask HQ to put this server to sleep while nobody uses it", ("sleep", "idle", "hosting")),
@@ -463,8 +463,8 @@ JOBS = [
     ),
     Job(
         "gateway_check",
-        "Gateway key check",
-        "Asks the Tico AI Gateway whether this server's key still works and how much of the month's cap is used.",
+        "Agent Tools key check",
+        "Asks Tico Agent Tools whether this server's key still works and how much of the month's cap is used.",
         HOUSEKEEPING,
         "Hourly",
         3600,
@@ -605,7 +605,7 @@ JOBS = [
         "skill_screening",
         "Skill screening",
         "Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it. "
-        "With no Gateway, the team's own model screens. Mandatory: no switch, and no other model answers when it fails.",
+        "Without Agent Tools, the team's own model screens. Mandatory: no switch, and no other model answers when it fails.",
         CHECKS,
         "As skills are proposed",
         ai=True,
@@ -616,7 +616,7 @@ JOBS = [
     Job(
         "finance_upkeep",
         "Finance upkeep",
-        "Posts Finance's waiting events, Gateway usage and prepaid costs, ends expired holds and actions whose OK was "
+        "Posts Finance's waiting events, Agent Tools usage and prepaid costs, ends expired holds and actions whose OK was "
         "given, "
         "watches documents, and opens next month's period.",
         HOUSEKEEPING,
@@ -666,8 +666,8 @@ JOBS = [
     ),
     Job(
         "gateway_webhooks",
-        "Gateway webhooks",
-        "Brings in webhooks and Tico notices waiting at Tico Gateway.",
+        "Agent Tools webhooks",
+        "Brings in webhooks and Tico notices waiting at Tico Agent Tools.",
         HOUSEKEEPING,
         "Every 15 seconds with a relay, else every minute",
         then=("pull_webhooks",),
@@ -1024,7 +1024,7 @@ def fallback_words(fallback, route):
     else:
         code, first = str(fallback or ""), "gateway"
     lead = FELL_BACK_TO.get(route or "", "Fell back")
-    return f"{lead}: {PROVIDER_WORDS.get(first, 'Gateway')} {FALLBACK_WORDS.get(code, 'unavailable')}"
+    return f"{lead}: {PROVIDER_WORDS.get(first, 'Agent Tools')} {FALLBACK_WORDS.get(code, 'unavailable')}"
 
 
 # A failure's plain reason, from its kind; an exception's own text can carry a person's data and never shows.

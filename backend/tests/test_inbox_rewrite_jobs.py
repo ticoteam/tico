@@ -261,7 +261,7 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
     ben_all = get(api, "inbox/rules", token="ben-test")
     assert ben_all["rewrite_pools"] == [
         {"id": IP.PLAN_POOL, "name": "Ben's pool"},
-        {"id": RW.DEFAULT_POOL, "name": "Tico AI Gateway"},
+        {"id": RW.DEFAULT_POOL, "name": "Tico models"},
         {"id": BEN, "name": "Your API keys"},
         {"id": RW.COMPANY_POOL, "name": "Company API keys"},
         {"id": RW.ENV_POOL, "name": "Server API keys"},
@@ -276,7 +276,7 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
 
     ana_all = get(api, "inbox/rules", token="ana-test")
     assert ana_all["rewrite_pools"] == [
-        {"id": RW.DEFAULT_POOL, "name": "Tico AI Gateway"},
+        {"id": RW.DEFAULT_POOL, "name": "Tico models"},
         {"id": RW.COMPANY_POOL, "name": "Company API keys"},
         {"id": RW.ENV_POOL, "name": "Server API keys"},
     ]
@@ -284,7 +284,7 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
     # Non-admin Cara sees Gateway and Server API keys only (no Ben plan, no Ben personal keys, no company keys).
     cara_all = get(api, "inbox/rules", token="cara-test")
     assert cara_all["rewrite_pools"] == [
-        {"id": RW.DEFAULT_POOL, "name": "Tico AI Gateway"},
+        {"id": RW.DEFAULT_POOL, "name": "Tico models"},
         {"id": RW.ENV_POOL, "name": "Server API keys"},
     ]
     assert all("runtime" not in m for m in cara_all["rewrite_models"])

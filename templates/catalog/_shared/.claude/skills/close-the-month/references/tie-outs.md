@@ -48,7 +48,7 @@ Business days after month end. Tune the days in `knowledge/close-practice.md`; k
 |---|---|---|---|
 | 0 Prepare | -3 to 0 | Feeds healthy, bills and receipts in, invoices out, payroll posted, missing documents asked for | Inbox shows no failed sync and no draft bill dated in the month |
 | 1 Cash | 1 | Suspense emptied, every money account reconciled, transfers matched | `uncategorized_count` 0, `unreconciled_days` 0 |
-| 2 Subledgers | 1 to 2 | AR, AP, billing, payroll, Gateway credit, sales tax tied | Each has a row with a residual and items |
+| 2 Subledgers | 1 to 2 | AR, AP, billing, payroll, Agent Tools credit, sales tax tied | Each has a row with a residual and items |
 | 3 Adjustments | 2 | Accruals and reversals, prepaids, deferred revenue, fixed entries | Recurring list fully ticked |
 | 4 Tie-outs | 2 to 3 | Roll-forwards foot, checks 1 to 14 run | Checks 1 to 6 pass |
 | 5 Review | 3 | Unusual entries tested, surprises explained, note written, close asked for | `close_period` waits on the owner |

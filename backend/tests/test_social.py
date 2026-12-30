@@ -431,7 +431,7 @@ def test_unconnected_gateway_leaves_posts_queued_and_reports_disconnected(api, s
     policy(api, "on_their_own")
     row = queue(api, bot_token)["action"]
     assert attempt(store) == "requeued"
-    assert "Connect the Tico Gateway" in get(api, f"outbound-actions/{row['id']}")["action"]["last_error"]
+    assert "Connect Tico Agent Tools" in get(api, f"outbound-actions/{row['id']}")["action"]["last_error"]
 
 
 def test_only_an_owner_or_admin_in_person_manages_social_accounts_and_posts(api, store, network, bot_token):

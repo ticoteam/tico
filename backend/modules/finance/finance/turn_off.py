@@ -61,7 +61,7 @@ BANK_WAIT = "Waiting on the bank, usually 1-3 business days"
 KEEP_CARD = "Keep active, managed in the bank"
 KEEP_CARD_NOTE = "No Tico limits apply"
 KEEP_KEY = "Keep the key stopped"
-KEEP_KEY_NOTE = "Charged AI calls on this key stay refused until someone changes it at the Gateway"
+KEEP_KEY_NOTE = "Charged AI calls on this key stay refused until someone changes it at Agent Tools"
 ITEMS = 50  # rows listed with a blocker resolved row by row
 
 LIVE_PAYMENT = ("queued", "sending", "awaiting_bank_approval", "submitted", "unknown")
@@ -314,7 +314,7 @@ def readiness(c: sqlite3.Connection, settings: object) -> dict[str, Any]:
         ),
         _blocker(
             "gateway_key",
-            "AI services cutoff on the Gateway key",
+            "AI services cutoff on the Agent Tools key",
             1 if key_open else 0,
             owner,
             f"Recorded {key}: lift the AI services cutoff with a budget edit, or {KEEP_KEY} ({KEEP_KEY_NOTE})"

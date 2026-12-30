@@ -155,7 +155,7 @@ _PROPOSAL_SQL = (
 SCREEN_REASONS = {
     "oversize": "The skill is too big to screen (its screening state is over 120,000 characters). Make it smaller and propose it again.",
     "cap": "The monthly spend cap for model calls is reached. Raise the cap or wait for it to reset, then re-run screening.",
-    "unavailable": "No screening model is available: none is connected, or it refused its key. Connect the Gateway or add a company API key in Settings > Providers (or check its key), then re-run screening. With none connected, an owner or admin who has read every file can approve it unscreened.",
+    "unavailable": "No screening model is available: none is connected, or it refused its key. Connect Agent Tools or add a company API key in Settings > Providers (or check its key), then re-run screening. With none connected, an owner or admin who has read every file can approve it unscreened.",
     "timeout": "The screening model did not answer in time. Re-run screening.",
     "error": "Screening failed. Re-run it; if it fails again, send support the judge call id, if there is one.",
 }

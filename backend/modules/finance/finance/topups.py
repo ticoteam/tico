@@ -38,7 +38,7 @@ def topup_plan(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     from .tab import sees_money_account
 
     if ctx.book.mode == "mirror":
-        raise FinanceError(NOT_AVAILABLE, "a Gateway top-up is not available while the books are a provider's")
+        raise FinanceError(NOT_AVAILABLE, "an Agent Tools top-up is not available while the books are a provider's")
     V.only(p, ("money_account_id", "amount", "date", "memo", "feed_id"))
     money = SK.get(ctx.c, "fin_money_accounts", V.text(p, "money_account_id", 80))
     if money is None or str(money["book_id"]) != ctx.book.id:
@@ -46,14 +46,14 @@ def topup_plan(ctx: Ctx, who: str, p: V.Payload) -> Plan:
     if not sees_money_account(ctx, ctx.view(who), money):
         raise FinanceError(NOT_FOUND, "no such money account in your view")
     if str(money["kind"]) != "bank" or not money["account_id"]:
-        raise invalid("a Gateway top-up comes from a bank account")
+        raise invalid("an Agent Tools top-up comes from a bank account")
     bank = ctx.accounts.get(str(money["account_id"]))
     if bank is None or not bank.active:
         raise invalid("that bank account has no active line in the books")
     gateway = next((a for a in ctx.accounts.values() if a.code == usage.CREDIT), None)
     if gateway is None or not gateway.active:
         raise FinanceError(
-            NOT_FOUND, f"the Gateway credit account ({usage.CREDIT}) is not in the books or is not active"
+            NOT_FOUND, f"the Agent Tools credit account ({usage.CREDIT}) is not in the books or is not active"
         )
     amount = V.amount(p)
     if amount <= 0:
@@ -69,7 +69,7 @@ def topup_plan(ctx: Ctx, who: str, p: V.Payload) -> Plan:
             CONFLICT, "a bank row of this amount is already in the feed and may be this payment; name it with feed_id"
         )
     day = open_day(ctx, when) if row is None else str(row["txn_date"])
-    memo = (V.opt_text(p, "memo", MEMO_MOST) or f"Gateway credit top-up from {money['name']}") + (
+    memo = (V.opt_text(p, "memo", MEMO_MOST) or f"Agent Tools credit top-up from {money['name']}") + (
         "" if day == when or row is not None else f" (dated {when})"
     )
     for account_id in (bank.id, gateway.id):
@@ -125,7 +125,7 @@ def topup_plan(ctx: Ctx, who: str, p: V.Payload) -> Plan:
 
     return Plan(
         K.default_gate(ctx.org, who, KIND),
-        f"Top up Gateway credit with {amount / 100:.2f} {base} from {money['name']} on {day}"[:200],
+        f"Top up Agent Tools credit with {amount / 100:.2f} {base} from {money['name']} on {day}"[:200],
         apply,
         resolved={"date": when},
         facts={"amount": amount, "accounts": sorted({gateway.code, credit_code})},

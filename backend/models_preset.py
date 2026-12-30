@@ -199,7 +199,7 @@ def gateway_line(c, bot, ready, settings=None, config=None):
     if not waiting(record, ready, config):
         return ""
     return (
-        "Using Tico AI Gateway; sign in to "
+        "Using Tico models; sign in to "
         + LOGIN_NAMES.get(config["runtime"], config["runtime"])
         + " to use your subscription"
     )
@@ -247,7 +247,7 @@ SIGN_IN_LINE = (
     "Sign in with your own Claude and ChatGPT accounts in Settings > Providers. Don't share one login across your team."
 )
 NOT_ISOLATED_LINE = (
-    "This computer can't run Gateway work without the Docker runner; sign in to Claude and ChatGPT "
+    "This computer can't run Tico models without the Docker runner; sign in to Claude and ChatGPT "
     "or add API keys. Until then its bots wait."
 )
 

@@ -6,7 +6,7 @@ Two numbers sit side by side, and the summary reports both.
   provider's list price. It is an estimate, not an invoice. Runs on a ChatGPT or Claude sign-in are shown as "API-equivalent"
   and stay out of the estimate. Usage limits are set there by the owner.
 - Finance budgets are set in Finance. A Finance budget for AI services pauses the bots it covers at its limit, and only spend
-  through the Tico AI Gateway counts against it.
+  through Tico Agent Tools counts against it.
 
 You report these numbers for the owner. You never set a limit or a budget.
 

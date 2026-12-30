@@ -1,4 +1,4 @@
-"""What the Tico Gateway card on Settings > Providers shows and what an agent reads about the Tico AI Gateway's lineup.
+"""What Agent Tools on Settings > Providers shows and what an agent reads about its lineup.
 
 The catalog is backend/gateway_tiers.py's (HQ's, refreshed while the Gateway is connected, else this release's). The
 picks in use are counted from the bots' own settings: a bot counts once for each pick it uses, as its model, its
@@ -6,7 +6,7 @@ fallback or its task model."""
 
 import json
 
-from . import gateway_connection, gateway_tiers, providers
+from . import gateway_connection, gateway_tiers, models_preset, providers
 from . import bot_settings as BS
 
 
@@ -16,6 +16,32 @@ def catalog(c, settings=None):
     quiet = getattr(settings, "rehearsal", False) or getattr(settings, "demo", False)
     base = gateway_connection.url(c, settings) if gateway_connection.connected(c, settings) and not quiet else None
     return gateway_tiers.refresh_soon(base)
+
+
+def in_use(c, settings=None, record=None):
+    """Whether this company chose a Tico model somewhere: its models choice, its default or check models, a computer that
+    falls back to them, or an active agent's model, fallback or task model. Tico models are no longer offered, so only a
+    company already on them finds them in the model lists (`served` in GET /api/v2/models). The meeting model is Tico's
+    own default and does not count, nor does an agent that names no model."""
+    record = providers.load(c, settings) if record is None else record
+    # A check model is an id, or `runtime:model`.
+    checks = [str(entry).rpartition(":")[2] for entry in record.get("check_models") or ()]
+    if models_preset.spends_gateway(record) or any(map(gateway_connection.is_tico, (record["model"], *checks))):
+        return True
+    if c.execute("SELECT 1 FROM runners WHERE revoked_at IS NULL AND gateway_fallback=1 LIMIT 1").fetchone():
+        return True
+    for row in c.execute(
+        f"SELECT {BS.CONFIG} AS config FROM bots b JOIN bot_config bc ON bc.bot=b.id {BS.JOIN} WHERE b.state<>'archived'"
+    ):
+        try:
+            config = json.loads(row["config"] or "{}")
+        except ValueError:
+            continue
+        named = [config.get("model")]
+        named += [config[key].get("model") for key in ("fallback", "task_model") if isinstance(config.get(key), dict)]
+        if any(map(gateway_connection.is_tico, named)):
+            return True
+    return False
 
 
 def pick_row(found, bots):

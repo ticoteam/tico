@@ -169,7 +169,7 @@ def _proxy(
     if not key:
         if path == "status":
             return {"configured": False, "gateway_connected": False, "profile": None, "accounts_count": 0}
-        raise Problem("gateway_unconfigured", "Connect the Tico Gateway to use Social", 503)
+        raise Problem("gateway_unconfigured", "Connect Tico Agent Tools to use Social", 503)
     try:
         answer = gateway.social(
             key,
@@ -182,13 +182,13 @@ def _proxy(
         )
     except _gateway.GatewayError as exc:
         if exc.status == 401:
-            raise Problem(exc.code, "The Tico Gateway rejected the install's credential", 502) from None
+            raise Problem(exc.code, "Tico Agent Tools rejected the install's credential", 502) from None
         status = exc.status if 400 <= exc.status <= 599 else 502
-        raise Problem(exc.code, f"Tico Gateway could not complete the Social request ({status})", status) from None
+        raise Problem(exc.code, f"Tico Agent Tools could not complete the Social request ({status})", status) from None
     except ValueError:
-        raise Problem("gateway_url", "The Tico Gateway URL is invalid", 503) from None
+        raise Problem("gateway_url", "The Agent Tools URL is invalid", 503) from None
     if not isinstance(answer, dict):
-        raise Problem("gateway_error", "Tico Gateway did not return a Social record", 502)
+        raise Problem("gateway_error", "Tico Agent Tools did not return a Social record", 502)
     result = cast("dict[str, Any]", answer)
     return {**result, "gateway_connected": True} if path == "status" else result
 

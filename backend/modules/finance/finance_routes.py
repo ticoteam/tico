@@ -1412,7 +1412,7 @@ def books_link_of(request):
     with store.read() as c:
         found = hook_relay.link_of(c, request.app.state.vault, store.settings)
     if found is None:
-        raise Problem("gateway_key", "Tico's AI Gateway key is not set, so QuickBooks and Xero cannot be reached", 409)
+        raise Problem("gateway_key", "Agent Tools key is not set, so QuickBooks and Xero cannot be reached", 409)
     return found
 
 

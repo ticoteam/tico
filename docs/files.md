@@ -504,9 +504,9 @@ Keys are passed directly to S3 clients, never exported into the server's environ
 
 ### Tico file hosting
 
-A self-hosted company with Gateway credits can keep its files in storage Tico runs, served from its own
+A self-hosted company with Agent Tools credits can keep its files in storage Tico runs, served from its own
 `ticofiles.com` address. It covers task files, thread attachments, visuals, reports and recordings.
-The owner turns it on in **Settings → Providers → Tico Gateway**. Tico HQ supplies the storage access and files
+The owner turns it on in **Settings → Providers → Agent Tools**. Tico HQ supplies the storage access and files
 address; you do not enter AWS keys. For example, Acme at `acme.example` can use `acme-files.ticofiles.com` for its files.
 
 New files go to Tico storage from then on, without a restart. Existing files stay readable where they are
@@ -528,14 +528,14 @@ to a four-minute link to it. A page stored before file hosting was turned on sta
 existing files** copies it. While credits are out or hosting is stopped, a page that already has its copy still
 shows inline; a new one is an **Open** card.
 
-When the owner stops file hosting in **Settings → Providers → Tico Gateway**, new files go back to the company's own storage: its bucket,
+When the owner stops file hosting in **Settings → Providers → Agent Tools**, new files go back to the company's own storage: its bucket,
 or the server's storage if it has no bucket. **Download all files** offers a ZIP export of every file and version
 the owner may open. Files private to someone else are left out, with a count in the export's manifest.
 Tico HQ keeps the hosted files for 30 days, emails the owner before deleting them, then deletes them.
 The app shows the keep-until date HQ supplies. **Move files back** copies every file and version to the company's
 own storage while HQ still keeps them. Download or move the files before that date.
 
-If Gateway credits run out, existing files stay readable. New uploads go to the company's own storage until
+If Agent Tools credits run out, existing files stay readable. New uploads go to the company's own storage until
 credits are added. If that storage is unavailable, Tico refuses the upload with a plain reason.
 File hosting does not change the visual upload caps: 25 MB for bots and 10 MB for people
 ([Visuals in replies](visuals.md#types-and-limits)).
@@ -552,7 +552,7 @@ replace the team icon (docs/desktop.md).
 
 Unless Tico file hosting is taking new files, saving this setting sends new files to that bucket without a restart.
 It takes priority over `TICO_BLOB_BUCKET` and the server's disk. While file hosting is on, this bucket remains the company's own
-storage for when file hosting stops or Gateway credits run out.
+storage for when file hosting stops or Agent Tools credits run out.
 
 Files already stored keep opening: Tico tries the bucket taking new files, earlier buckets (newest first), then
 the server's storage. When the company's own bucket takes new files, Tico also copies files from the server's disk

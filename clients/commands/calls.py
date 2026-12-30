@@ -538,7 +538,7 @@ def call_end(api, args):
 
 @tool(
     "tico_call_retry",
-    "Ask again for a call's action items when the Gateway could not make them. Only the person who "
+    "Ask again for a call's action items when Agent Tools could not make them. Only the person who "
     "started the call may ask, and only after it ended. The sweep makes them again shortly.",
     {"call_id": _s("The call's id")},
     required=("call_id",),
@@ -640,7 +640,7 @@ CALL = (
     Command("call end", "end a call you started; its transcript is posted to the thread", example="tico call end c1"),
     Command(
         "call retry",
-        "ask again for action items the Gateway could not make",
+        "ask again for action items Agent Tools could not make",
         example="tico call retry c1",
     ),
     Command(

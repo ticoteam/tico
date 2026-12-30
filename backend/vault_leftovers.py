@@ -25,10 +25,10 @@ SUBSCRIPTION = "model-subscription-"
 # registry_metadata key -> {record field: (service row, its name, the context it was sealed under, source)}
 RECORDS = {
     "gateway-connection": {
-        "key": ("gateway-key", "Tico AI Gateway key", "gateway-connection:key", "gateway"),
+        "key": ("gateway-key", "Agent Tools key", "gateway-connection:key", "gateway"),
         "install_secret": (
             "gateway-install-secret",
-            "Tico AI Gateway install secret",
+            "Agent Tools install secret",
             "gateway-connection:install",
             "gateway",
         ),

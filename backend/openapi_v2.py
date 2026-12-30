@@ -92,14 +92,14 @@ TAGS = {
     'Inbound': 'Shared company inbound email and SMS for people and agents; reads never consume messages.',
     'Triggers': 'Webhook triggers: an address any sender can post to, how its calls are verified, kept and run again.',
     'Tools': 'Every way the company reaches the outside world in one list, and API tools: their keys per level, who can use each, its checks and calls.',
-    'Webhook relay': 'Addresses for triggers through Tico Gateway: they keep deliveries while this server is off (backend/hook_relay.py).',
+    'Webhook relay': 'Addresses for triggers through Tico Agent Tools: they keep deliveries while this server is off (backend/hook_relay.py).',
     'Sleep when idle': 'A server Tico hosts stops after quiet hours and starts again on a webhook, a routine or a sign-in (backend/sleep_idle.py).',
     'Screening': 'Prompt-injection screening of outside text at the doors it comes in by (backend/screening.py).',
-    'Notices': 'Notices from Tico Team: the ones that came through the Gateway relay and the current one from the release check.',
+    'Notices': 'Notices from Tico Team: the ones that came through the Agent Tools relay and the current one from the release check.',
     'Outbound actions': "The outbound gate (docs/outbound-actions.md): one queue for sends and outside writes, each "
     "decided by the company's policy per channel and audience, approved once where it asks first, and settled from the "
     "provider's answer.",
-    'Social': 'Connected accounts, posts, media uploads, comments, reviews, direct messages, mentions, analytics and weekly scheduling through the Tico Gateway (docs/outbound-actions.md).',
+    'Social': 'Connected accounts, posts, media uploads, comments, reviews, direct messages, mentions, analytics and weekly scheduling through Tico Agent Tools (docs/outbound-actions.md).',
     'Webhooks': "Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log (docs/webhooks.md).",
     'Pins': "Library pages pinned to a bot's sidebar (docs/overview.md). A pin widens nobody's read.",
     # Settings > Providers: saved plans, keys and agent payment choices (backend/model_subscriptions.py).
@@ -119,7 +119,7 @@ TAGS = {
     # Tools (backend/modules/channels/mail/mailboxes.py): which inboxes Tico uses and who may use each.
     'Mailboxes': "Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows).",
     'Email': "Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids.",
-    'Letters out': "Physical letters sent through the Gateway; approvals bind the saved proof and price.",
+    'Letters out': "Physical letters sent through Agent Tools; approvals bind the saved proof and price.",
     'Physical mail': "Company letters, explicit Read grants and legal mail routing (docs/dev/physical-mail.md).",
     'Email sending': "One sending policy and durable undo queue for bots, automations and people acting through Tico.",
     'Alerts': "Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert.",

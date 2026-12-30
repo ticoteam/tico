@@ -115,7 +115,7 @@ set the posting policy, delete or reschedule posts, and edit weekly queue slots.
 new posts with `tico_social_post`. Members can reply to comments, reviews and direct messages in Inbox & Reviews.
 Posts & Queue shows delivery and approval states, links to approval tasks, and lets the sender or an admin cancel
 an unsent action.
-Social uses the install's existing Tico Gateway connection.
+Social uses the install's existing Agent Tools connection.
 
 Owners and admins can also run `tico social connect twitter` and open the returned sign-in link. Members and bots
 can read `tico social status`, `accounts`, `posts`, `post-get`, `comments`, `reviews`, `conversations`, `mentions`,
@@ -166,8 +166,8 @@ posts a page, the latest scheduled time first: `status=scheduled&sort=scheduled-
 and `to_date` bound the time, and `next_cursor`, sent back as `cursor`, reads the next page.
 `PUT /api/v2/social/posts/{post_id}` changes the fields it is given. `GET /api/v2/social/queue/slots` shows the recurring schedule, and `PUT` replaces its weekly slots.
 
-The occurrence key identifies the action in Tico. The worker sends the action ID to the Gateway as the idempotency
-key for every attempt. Rate limits and Gateway 503 responses requeue the action. A failed post ends as `failed`.
+The occurrence key identifies the action in Tico. The worker sends the action ID to Agent Tools as the idempotency
+key for every attempt. Rate limits and Agent Tools 503 responses requeue the action. A failed post ends as `failed`.
 A partial publication ends as `done` with a `partial` receipt and the outcome for each platform. A timeout or an
 uncertain provider failure leaves the action `unknown` for a person to check.
 

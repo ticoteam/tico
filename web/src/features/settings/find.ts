@@ -57,7 +57,7 @@ export const SETTINGS: readonly Place[] = [
   line('agents', 'retired', 'Retired agents', 'deleted archived restore'),
   line('computers', 'cloud-pool', 'Tico machines', 'cloud pool burst overflow scaling always on', 'admin'),
   line('computers', 'sleep', 'Sleep when idle', 'awake', 'admin'),
-  line('providers', 'fallback', 'Tico Gateway', 'key fallback', 'admin'),
+  line('providers', 'fallback', 'Agent Tools', 'key gateway pay as you go search', 'admin'),
   line('account', 'notify_browser', 'Notifications', 'alerts push browser'),
   line('account', 'email_digest', 'Daily email summary', 'digest notifications'),
   line('account', 'assistant_ask_first', 'Ask before acting', 'assistant approve'),

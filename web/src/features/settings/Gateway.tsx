@@ -25,7 +25,7 @@ export function GatewayLines() {
   if (!owner || !v?.editable) return null;
   return (
     <>
-      <Line label="Gateway key" target="setting:gateway">
+      <Line label="Agent Tools key" target="setting:gateway">
         {v.connected && v.working === false ? <Word>{v.message || 'Not working'}</Word> : v.preview || (v.connected ? 'Saved' : 'None')}
         <Verb onClick={() => setEditing(true)}>Change</Verb>
         {/* a key that came with the install or the company link goes with that, not from here */}
@@ -36,8 +36,8 @@ export function GatewayLines() {
         open={clearing}
         onOpenChange={(open) => !busy && setClearing(open)}
         alert
-        title="Clear the Gateway key?"
-        description="Agents on Tico models stop until a key is saved again. Your own plans and keys keep working."
+        title="Clear the Agent Tools key?"
+        description="Agent Tools and agents on Tico models stop until a key is saved again. Your own plans and keys keep working."
         actions={
           <>
             <Button disabled={busy} onClick={() => setClearing(false)}>
@@ -84,7 +84,7 @@ function GatewayDialog({ v, onClose }: { v: GatewayView; onClose: () => void }) 
       <Dialog
         open
         onOpenChange={(o) => !o && onClose()}
-        title="Tico Gateway"
+        title="Agent Tools"
         actions={
           <>
             <Button onClick={onClose}>

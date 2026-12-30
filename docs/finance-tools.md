@@ -162,7 +162,7 @@ jurisdiction is added with `tax_jurisdiction_add` (`code`, `name`, a vendor cont
   reversal counts with the row it reverses. Cash paid counts bills settled from a bank or the bank's cash line and
   expenses a bank row posted to the vendor. Card money is left out and reported as `card_paid_excluded`, and a card
   refund lowers it: a card program's charge, a credit card account, a card-source entry, any feed row with a card id, a
-  debit or credit card charge, refund or fee, and a card expense later matched to a bill. Gateway credit is neither.
+  debit or credit card charge, refund or fee, and a card expense later matched to a bill. Agent Tools credit is neither.
   Vendor lines are matched through the contact and its name aliases, so a payment posted under a name before the contact
   existed counts. The threshold is $2,000 for 2026 and later, $600 before. Only whether a TIN is on file shows; the TIN
   stays in the vault.

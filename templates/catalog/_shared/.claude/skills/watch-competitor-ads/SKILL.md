@@ -17,9 +17,9 @@ If the owner changes, get the previous owner's recorded Meta ad IDs before the f
 
        HUB_OPERATION_ID="$LOOKUP_ID" tico gateway ads meta --page-url "$APPROVED_PAGE_URL" --country "$COUNTRY" --limit 50
 
-   When the Gateway returns a job ID, record it alongside the page, country and operation ID on the task. Read
+   When Agent Tools returns a job ID, record it alongside the page, country and operation ID on the task. Read
    that job every 5–15 seconds within the routine's budget. If you have to stop while it is running, keep the task
-   open and snooze it for a read within an hour. On resume, read the recorded job first. If the Gateway is unavailable,
+   open and snooze it for a read within an hour. On resume, read the recorded job first. If Agent Tools is unavailable,
    record that in the task and continue with the other idea sources.
 3. Use the Meta ad ID to deduplicate across pages and weeks. Look for the stable name `meta-<ad_id>.md` with
    `tico file search` before saving anything. Only decimal Meta IDs go in filenames. Refresh days running on the

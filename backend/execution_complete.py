@@ -1669,11 +1669,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         if any(E.gateway.cap_reached(error) for error in limit_errors()):  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.cap_reached
             # The Tico AI Gateway's monthly cap for the company's key (clients/gateway.py): said as it is.
             focus = (
-                f"{E.gateway.CAP_MESSAGE} at {hit[11:16]}: the gateway key has used this month's cap; "
+                f"{E.gateway.CAP_MESSAGE} at {hit[11:16]}: the Agent Tools key has used this month's cap; "
                 f"retrying after {retry[:10]} {retry[11:16]} UTC"
             )
         elif tico_code == E.gateway.RATE_LIMITED:
-            focus = f"Tico AI Gateway rate limited at {hit[11:16]}; retrying after {retry[:10]} {retry[11:16]} UTC"
+            focus = f"Tico models rate limited at {hit[11:16]}; retrying after {retry[:10]} {retry[11:16]} UTC"
         elif (
             E.gateway.out_of_credit(login_hold.get("error"))  # pyright: ignore[reportUnknownMemberType] - untyped clients.gateway.out_of_credit
             if login_hold
@@ -1777,7 +1777,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             c,
             row["bot_id"],
             "idle" if requeue else "crashed",
-            "The Tico AI Gateway key is not working. Save a new one in Settings > Providers",
+            "The Agent Tools key is not working. Save a new one in Settings > Providers",
             claimed=row["created_at"],
             stop=aid if not requeue else None,
         )

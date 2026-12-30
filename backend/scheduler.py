@@ -999,7 +999,7 @@ class Scheduler:
                     from . import tico_storage
 
                     tico_storage.sync_later(self.store, report=True)
-                run.did("Checked" if due else "No Gateway key set")
+                run.did("Checked" if due else "No Agent Tools key set")
         from . import cloud_access
 
         if cloud_access.due(self.store, at, self.cloud_checked):

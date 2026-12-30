@@ -94,11 +94,11 @@ def draft(base, key, model, rows):
         CHAT_TIMEOUT,
     )
     if status != 200:
-        raise ItemsUnavailable(f"The Gateway answered {status}")
+        raise ItemsUnavailable(f"Agent Tools answered {status}")
     try:
         text = json.loads(answer)["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError):
-        raise ItemsUnavailable("The Gateway's answer had no text") from None
+        raise ItemsUnavailable("Agent Tools' answer had no text") from None
     found = _object(text or "")
     if found is None or not isinstance(found.get("items"), list):
         raise ItemsUnavailable("The draft was not the items JSON")

@@ -75,11 +75,11 @@ answers when the one asked fails.
   looks for `curl` or `wget` piped to a shell, reads of secrets, env or the keychain, and writes to `.claude/settings*`,
   hooks, other skills' folders or `AGENTS.md`/`CLAUDE.md`. It flags network calls in scripts and the injection phrases
   that outside-text screening uses. A hit is a hint for the model and the admin, never a verdict on its own.
-- **The model.** While the Gateway is connected, Decide High screens, alone. On a server with no Gateway, the team's own
+- **The model.** While Agent Tools is connected, Decide High screens, alone. On a server with no Agent Tools, the team's own
   language model does: the one `TICO_DECIDE_*` names, else the company API key saved in Settings > Providers
   ([configuration](configuration.md)). It has up to 90 seconds, and a model server of your own needs room for the whole
   120,000 characters. A TypeSafe key cannot screen. A screen your own model made has the question set `skill-screen@1+own`,
-  and the Gateway never reuses it. The model answers the `skill-screen` question set (`questions/skill-screen.json`) with evidence. The
+  and Agent Tools never reuses it. The model answers the `skill-screen` question set (`questions/skill-screen.json`) with evidence. The
   state is the skill's name, its description and every file, fenced. For an update it also holds the diff against its
   base, plus the pattern hits. The model reads the skill as data and judges intent and hiding, not whether it contains
   commands. It answers a verdict (`safe`, `review` or `unsafe`), a risk (`low`, `medium` or `high`) and five concerns.
@@ -95,10 +95,10 @@ answers when the one asked fails.
   Every proposal in the API carries the reason as `screen_reason`, what to do about it as `screen_action`, how many
   screens in a row were not screened as `screen_failures`, and the last screen's `judge_call_id` (also on `screening`).
   The Skills page shows them on the proposal: `oversize` means make the skill smaller and propose it again; `cap` means
-  raise the spend cap or wait for it to reset, then Re-run; `unavailable` means connect the Gateway or add a company API key (or check its key), then Re-run;
+  raise the spend cap or wait for it to reset, then Re-run; `unavailable` means connect Agent Tools or add a company API key (or check its key), then Re-run;
   `timeout` means Re-run; `error` means Re-run, and if it fails again, send support the judge call id when there is one. After **Re-run**
   the page watches for about a minute and says "Still not screened" with the reason when it fails again.
-- **No model.** With no Gateway and no model of the team's own, an owner or admin can approve an `unavailable` proposal
+- **No model.** With no Agent Tools and no model of the team's own, an owner or admin can approve an `unavailable` proposal
   unscreened: the first **Approve** warns that nothing screened it, and the second sends `acknowledged`. The page lists the
   hidden characters, secret reads and piped downloads the plain checks found. The `skill.approved` event then has
   `screened: false` and the number of pattern hits. It isn't open while a model is connected but failed or at the spend cap

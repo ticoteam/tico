@@ -247,6 +247,10 @@ function Defaults() {
   const meeting = v.meeting_model ?? '';
   const known = (id: string) =>
     id && !names.some((n) => n.value === id) ? [{ value: id, label: modelName(catalog.data?.models.find((m) => m.id === id)?.label) || (catalog.isPending ? '\u00a0' : id) }] : [];
+  // Tico's own meeting model stays a choice even where the lists leave out Tico models (`served`).
+  const meetings = (catalog.data?.models ?? [])
+    .filter((m) => m.meeting && !m.deprecated && m.id !== meeting && !!m.provider && catalog.data?.enabled_providers.includes(m.provider) && !names.some((n) => n.value === m.id))
+    .map((m) => ({ value: m.id, label: modelName(m.label) }));
   return (
     <Section name="Defaults" target="setting:defaults">
       <Facts label="Defaults">
@@ -269,7 +273,7 @@ function Defaults() {
             look="quiet"
             disabled={!owner}
             value={meeting}
-            options={[{ value: '', label: "Agent's own model" }, ...known(meeting), ...names]}
+            options={[{ value: '', label: "Agent's own model" }, ...known(meeting), ...meetings, ...names]}
             onValueChange={(m) => void act('settings.meetingModel', { model: m })}
           />
         </Line>

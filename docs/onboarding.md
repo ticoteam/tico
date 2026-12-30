@@ -24,7 +24,7 @@ in the chat:
    Tico to the home screen for [push](push.md). What email sends depends on the install ([the thread digest](thread-helper.md)).
 6. **Live.** As soon as every step is done or skipped, the app says "Going live" and finishes by itself. The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
    my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and has
-   a model of the company's own (never Tico Gateway alone): a plan or API key, an OpenRouter key given to it with a model
+   a model of the company's own (never Tico models alone): a plan or API key, an OpenRouter key given to it with a model
    that runs on it, or its own OpenClaw or Hermes agent paired. That is checked at the end of the finish, at every start, when
    a computer enrolls, on a move onto cloud machines, and when a plan or key is saved, a key is given to the Assistant,
    its model or the company's providers change, or its agent is paired. A reload or a lost answer never
@@ -38,7 +38,7 @@ Tico starts setting the company up as soon as one of these is done:
 
 - **A Claude, ChatGPT or Gemini plan, or an Anthropic or OpenAI API key:** connect it in **Settings > Providers**.
 - **OpenRouter:** in **Settings > Providers**, an owner or admin presses **Add**, chooses **OpenRouter key** and pastes
-  it. That turns OpenRouter on and gives the key to Tico, the Assistant; one with no model yet, or on Tico Gateway by
+  it. That turns OpenRouter on and gives the key to Tico, the Assistant; one with no model yet, or on Tico models by
   default, then runs on its recommended model. In a company that already chose another provider, pick a `pi` model for
   the Assistant (**Settings > Agents**). **Change** and **Remove** are in the same place.
   Every other agent that should run on OpenRouter needs the key too: open the OpenRouter app in **Library > Apps** and add

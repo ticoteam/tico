@@ -155,7 +155,7 @@ def test_a_new_gateway_service_is_held_and_names_both_destinations_never_the_key
                 "port": port,
             }
             assert error["new"]["address"] == addresses[change], change
-            assert error["credentials"] == ["Gateway key"] and error["revision"] == before["revision"]
+            assert error["credentials"] == ["Agent Tools key"] and error["revision"] == before["revision"]
             assert KEY not in reply.text and before["preview"] not in reply.text and "/v1/gateway" not in reply.text
             assert gateway(api) == before and events(api) == [] and elsewhere.calls == [], change
 
@@ -179,7 +179,7 @@ def test_keep_sends_the_key_only_to_the_new_gateway_and_leaves_one_event(api, mo
         [event] = events(api)
         assert event["actor"] == "human:ana" and event["target"] == "tico" and event["created_at"]
         assert event["detail"]["integration"] == "gateway" and event["detail"]["option"] == "keep"
-        assert event["detail"]["kept"] == ["Gateway key"] and event["detail"]["cleared"] == []
+        assert event["detail"]["kept"] == ["Agent Tools key"] and event["detail"]["cleared"] == []
         assert event["detail"]["old"]["address"] == f"http://127.0.0.1:{fake.server.server_port}"
         assert event["detail"]["new"]["address"] == f"http://127.0.0.1:{elsewhere.server.server_port}"
         # The Gateway's own saved event names the destination by scheme, host and port too, never its path.
@@ -208,7 +208,7 @@ def test_clear_moves_the_gateway_and_drops_its_key_in_one_write_with_no_check(ap
         assert after["auto"]["off"] is True and "tico" not in get(api, "providers")["enabled"]
         assert elsewhere.calls == []
         [event] = events(api)
-        assert event["detail"]["option"] == "clear" and event["detail"]["cleared"] == ["Gateway key"]
+        assert event["detail"]["option"] == "clear" and event["detail"]["cleared"] == ["Agent Tools key"]
 
 
 def test_a_new_key_typed_with_the_new_address_replaces_the_saved_one_and_is_recorded(api, monkeypatch):

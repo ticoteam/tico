@@ -92,11 +92,11 @@ PROVIDERS = (
     # (backend/gateway_connection.py turns it on and off with the key); the pi agent reaches it with the gateway key.
     {
         "id": "tico",
-        "label": "Tico AI Gateway",
+        "label": "Tico models",
         "runtime": "pi",
         "harness": "pi",
         "gateway": True,
-        "detail": "Tico's own models through the Tico AI Gateway, with a gateway key from Tico",
+        "detail": "Tico's own models, with an Agent Tools key",
     },
 )
 PROVIDERS = tuple(

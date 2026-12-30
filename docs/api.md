@@ -88,12 +88,12 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Inbound | Shared company inbound email and SMS for people and agents; reads never consume messages. |
 | Triggers | Webhook triggers: an address any sender can post to, how its calls are verified, kept and run again. |
 | Tools | Every way the company reaches the outside world in one list, and API tools: their keys per level, who can use each, its checks and calls. |
-| Webhook relay | Addresses for triggers through Tico Gateway: they keep deliveries while this server is off (backend/hook_relay.py). |
+| Webhook relay | Addresses for triggers through Tico Agent Tools: they keep deliveries while this server is off (backend/hook_relay.py). |
 | Sleep when idle | A server Tico hosts stops after quiet hours and starts again on a webhook, a routine or a sign-in (backend/sleep_idle.py). |
 | Screening | Prompt-injection screening of outside text at the doors it comes in by (backend/screening.py). |
-| Notices | Notices from Tico Team: the ones that came through the Gateway relay and the current one from the release check. |
+| Notices | Notices from Tico Team: the ones that came through the Agent Tools relay and the current one from the release check. |
 | Outbound actions | The outbound gate ([guide](outbound-actions.md)): one queue for sends and outside writes, each decided by the company's policy per channel and audience, approved once where it asks first, and settled from the provider's answer. |
-| Social | Connected accounts, posts, media uploads, comments, reviews, direct messages, mentions, analytics and weekly scheduling through the Tico Gateway ([guide](outbound-actions.md)). |
+| Social | Connected accounts, posts, media uploads, comments, reviews, direct messages, mentions, analytics and weekly scheduling through Tico Agent Tools ([guide](outbound-actions.md)). |
 | Webhooks | Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log ([guide](webhooks.md)). |
 | Pins | Library pages pinned to a bot's sidebar ([guide](overview.md)). A pin widens nobody's read. |
 | Model subscriptions | Saved plans and keys in people's pools, and each agent's Paid by per runtime. People can add their own plans and API keys. Owners and admins can add for a teammate. The provider's owner or an admin can manage it. A value is sent only to add or reconnect a subscription. No answer carries it. |
@@ -102,7 +102,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Feedback | A person's 👍 or 👎 on a message, task or approval a bot or another person made, with an optional reason: a 👎 on a bot's work can tell the bot (a note for its next run in that conversation) or become an org rule. Every answer leaves out feedback on what the caller cannot read. |
 | Mailboxes | Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows). |
 | Email | Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids. |
-| Letters out | Physical letters sent through the Gateway; approvals bind the saved proof and price. |
+| Letters out | Physical letters sent through Agent Tools; approvals bind the saved proof and price. |
 | Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](dev/physical-mail.md)). |
 | Email sending | One sending policy and durable undo queue for bots, automations and people acting through Tico. |
 | Alerts | Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert. |
@@ -366,8 +366,8 @@ Anything that can send an HTTP POST can start routines and rules. `POST /api/v2/
 answers with its address once; `POST /api/v2/hooks/{id}/{secret}` is the address a sender calls. `GET /api/v2/triggers`,
 `/triggers/{id}` and `POST /triggers/{id}` (`name`, `preset`, `type_from`, `hourly`, `keep_days`, `unheard`) read and change them;
 `/rotate`, `/signing`, `/recover`, `/relay`, `/relay/rotate`, `/relay/wake`, `/relay/delete`, `/delete`, `GET /deliveries`, `GET /deliveries/{delivery}`
-(`?part=n` for a bot) and `POST /deliveries/{delivery}/replay` sit under `/triggers/{id}`. `GET /api/v2/relay` shows the Tico
-Gateway state, `GET /api/v2/event-types` the event catalog and `GET /api/v2/notices` the notices from Tico Team. The whole
+(`?part=n` for a bot) and `POST /deliveries/{delivery}/replay` sit under `/triggers/{id}`. `GET /api/v2/relay` shows the Tico Agent
+Tools state, `GET /api/v2/event-types` the event catalog and `GET /api/v2/notices` the notices from Tico Team. The whole
 story, with the CLI, is on [Webhooks](webhooks.md).
 
 ## Outgoing webhooks

@@ -803,27 +803,27 @@ describe('Settings › Providers', () => {
     show(<SettingsPage section="providers" />, '/settings/providers');
     const line = (await screen.findByText('Local endpoint (llama3.3)')).closest('.fact')!;
     expect(line.textContent).toBe('Runs onLocal endpoint (llama3.3)');
-    // its own section: it may run with no Gateway at all
-    expect(line.closest('section')!.textContent).not.toContain('Gateway');
+    // its own section: it may run with no Agent Tools key at all
+    expect(line.closest('section')!.textContent).not.toContain('Agent Tools');
     decide = undefined;
     await act(() => queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }));
     await waitFor(() => expect(screen.queryByText('Decide')).toBeNull());
   });
 
-  it('shows the Gateway limit only while the Gateway is connected', async () => {
+  it('shows the Agent Tools limit only while Agent Tools is connected', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', email: 'ana@example.test', role: 'owner', slug: null });
     let connected = false;
     serve((url) => url === '/api/v2/model-subscriptions' ? ok(plansList({ subscriptions: [], kinds: [] }))
       : url === '/api/v2/providers/gateway' ? ok({ connected, source: connected ? 'settings' : '', editable: true, automatic: false, url: '', default_url: 'https://gateway.acme.example' })
       : undefined);
     show(<SettingsPage section="providers" />, '/settings/providers');
-    expect(await screen.findByText('Gateway key')).toBeTruthy();
+    expect(await screen.findByText('Agent Tools key')).toBeTruthy();
     // the value has a box of its own, so Change stands clear of it
     expect(screen.getByText('None').nextElementSibling?.textContent).toBe('Change');
-    expect(screen.queryByText('Gateway limit')).toBeNull();
+    expect(screen.queryByText('Agent Tools limit')).toBeNull();
     connected = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['settings', 'gateway'] }));
-    expect(await screen.findByText('Gateway limit')).toBeTruthy();
+    expect(await screen.findByText('Agent Tools limit')).toBeTruthy();
   });
 
   it.each(['owner', 'human'])('offers a company key to owners and admins only, and names the new Decide provider at once (%s)', async (role) => {
@@ -1006,7 +1006,7 @@ describe('Settings › Agents › a computer', () => {
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/computers/r1/revoke', method: 'POST' }));
   });
 
-  it('Settings › Computers opens the same panel with its Gateway setting on the first read @s1075', async () => {
+  it('Settings › Computers opens the same panel with its Tico models setting on the first read @s1075', async () => {
     let reads = 0;
     serve((url) => {
       if (url === '/api/v2/operations') {
@@ -1018,10 +1018,20 @@ describe('Settings › Agents › a computer', () => {
     show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
     const panel = await screen.findByRole('complementary', { name: 'Shared One' });
     expect(within(panel).getByText('Tico machine')).toBeTruthy();
-    const gateway = within(panel).getByRole('switch', { name: 'Fall back to Tico Gateway', checked: true });
+    const gateway = within(panel).getByRole('switch', { name: 'Fall back to Tico models', checked: true });
     expect(reads).toBe(1);
     fireEvent.click(gateway);
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/computers/r1/gateway-fallback', body: { on: false } }));
+  });
+
+  it.each([true, false])('with the fallback off, offers it only to a company already on Tico models (%s)', async (served) => {
+    const row = { id: 'tico-medium-1.0', label: 'Medium', provider: 'tico', runtime: 'pi', served };
+    const catalog = { ...MODELS, models: [...MODELS.models, row] };
+    queryClient.setQueryData(modelsQuery.queryKey, catalog as never);
+    serve((url) => (url === '/api/v2/operations' ? ok({ computers: [MACHINES[0]] }) : url === '/api/v2/models' ? ok(catalog) : undefined));
+    show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
+    const panel = await screen.findByRole('complementary', { name: 'Shared One' });
+    expect(!!within(panel).queryByRole('switch', { name: 'Fall back to Tico models' })).toBe(served);
   });
 });
 
@@ -1217,16 +1227,16 @@ describe('Settings › Computers', () => {
     expect(within(panel).getByRole('link', { name: /Alpha Agent/ })).toBeTruthy();
   });
 
-  it('an operator can restart or remove their empty computer but cannot rename it or change Gateway fallback', async () => {
+  it('an operator can restart or remove their empty computer but cannot rename it or change its fallback to Tico models', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'person' });
-    queryClient.setQueryData(computersQuery.queryKey, [{ ...MACHINES[1]!, owner_id: 'p1', may_manage: true, bots: [] }]);
+    queryClient.setQueryData(computersQuery.queryKey, [{ ...MACHINES[1]!, owner_id: 'p1', may_manage: true, bots: [], gateway_fallback: true }]);
     serve((url) => url === '/api/v2/access' ? { status: 403, body: { detail: 'Admins only' } } : undefined);
     show(<SettingsPage section="computers" open="r2" />, '/settings/computers?open=r2');
     const panel = within(await screen.findByRole('complementary', { name: 'Spare Two' }));
     expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Restart' }).disabled).toBe(false);
     expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Remove' }).disabled).toBe(false);
     expect(panel.queryByRole('button', { name: 'Rename' })).toBeNull();
-    expect(panel.getByRole('switch', { name: 'Fall back to Tico Gateway' }).getAttribute('aria-disabled')).toBe('true');
+    expect(panel.getByRole('switch', { name: 'Fall back to Tico models' }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('hides the last computer and its panel while removal is pending, and restores both if refused', async () => {

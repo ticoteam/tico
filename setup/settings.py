@@ -545,7 +545,7 @@ def refuse_offline_invite(args) -> None:
     """Checked before anything is asked: the invite would connect a server that is meant to stay off Tico's services."""
     if getattr(args, "offline", False) and os.environ.get("TICO_GATEWAY_INVITE"):
         raise MissingInput(
-            "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico. It is not shown here."
+            "--offline cannot be combined with a TICO_GATEWAY_INVITE: Agent Tools connects to Tico. It is not shown here."
         )
 
 

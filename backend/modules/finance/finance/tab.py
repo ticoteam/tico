@@ -1007,7 +1007,7 @@ def sources(
     used = entries.get("usage", 0)
     if gateway or used:
         rows["tico"].append(
-            {"id": "tico-usage", "kind": "usage", "name": "Tico Gateway", "entries": used, "connected": gateway}
+            {"id": "tico-usage", "kind": "usage", "name": "Tico Agent Tools", "entries": used, "connected": gateway}
         )
     address = SL.setting(c, BILLS_EMAIL_KEY)
     if isinstance(address, str) and address:

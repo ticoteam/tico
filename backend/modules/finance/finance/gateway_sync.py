@@ -162,7 +162,7 @@ def cap_step(
         current = jobs.cap_state(c)
         if current.get("claim") != claim:
             # This claim went stale and a newer one took over: its result stands, whatever this late reply says.
-            log.info("Set aside a late Gateway self cap reply (claim %s, %s)", claim, status or "unreachable")
+            log.info("Set aside a late Agent Tools self cap reply (claim %s, %s)", claim, status or "unreachable")
             return "stale"
         state = {k: v for k, v in current.items() if k not in ("claimed_at", "claim")}
         if status is not None and 200 <= status < 300:
@@ -201,7 +201,7 @@ def cap_step(
             return "not_deployed"
         tries = _tries(state, target) + 1
         if tries == 1:
-            log.warning("Could not set the Gateway self cap (%s)", status or "unreachable")
+            log.warning("Could not set the Agent Tools self cap (%s)", status or "unreachable")
         jobs.cap_record(
             c,
             {
@@ -337,7 +337,7 @@ def usage_step(
                 return "not_deployed"
             tries = _tries(state, target) + 1
             if tries == 1:
-                log.warning("Could not read the Gateway usage meter (%s)", status or "unreachable")
+                log.warning("Could not read the Agent Tools usage meter (%s)", status or "unreachable")
             SL.set_setting(
                 c,
                 FETCH_KEY,
@@ -390,7 +390,7 @@ def step(store: Any, vault: Any, settings: Any, *, rehearsal: bool = False, open
         try:
             piece(store, vault, settings, rehearsal=rehearsal, opener=opener)
         except Exception:
-            log.exception("Finance Gateway step failed")
+            log.exception("Finance Agent Tools step failed")
 
 
 def _loop(store: Any, vault: Any, settings: Any, rehearsal: bool, opener: Opener | None, halt: threading.Event) -> None:

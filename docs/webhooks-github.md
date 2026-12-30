@@ -4,7 +4,7 @@ You will make Tico wake a bot whenever someone opens an issue in your GitHub org
 The background is on [Webhooks](webhooks.md).
 
 You need: owner or admin rights in the GitHub organization, a bot to wake (this page uses one called `ops`), and a server GitHub
-can reach. If yours is a laptop or sits behind a firewall, use an [address through Tico Gateway](webhooks.md#through-tico-gateway)
+can reach. If yours is a laptop or sits behind a firewall, use an [address through Tico Agent Tools](webhooks.md#through-tico-agent-tools)
 in step 1 instead of the server's own address.
 
 ## 1. Make the incoming webhook in Tico
@@ -15,7 +15,7 @@ In Automations → Routines → Webhooks, add a webhook named *GitHub issues* wi
 tico trigger create "GitHub issues" --id github
 ```
 
-Copy the address it shows, `https://tico.example.com/api/v2/hooks/github/<secret>`. It is shown once. (For the Gateway address:
+Copy the address it shows, `https://tico.example.com/api/v2/hooks/github/<secret>`. It is shown once. (For the Agent Tools address:
 `tico trigger relay create github`.)
 
 ## 2. Turn on signature checking

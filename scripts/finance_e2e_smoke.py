@@ -1559,11 +1559,11 @@ def item4(page: Page, run: Run, base: str, fake: str, shots: str, width: str) ->
     run.note("4 journal: rows in the dialog", str(rows.count()))
     p2_select(rows.nth(0), "select[name=acct]", "Bank")
     rows.nth(0).locator("input[name=dr]").fill("300")
-    p2_select(rows.nth(1), "select[name=acct]", "Gateway")
+    p2_select(rows.nth(1), "select[name=acct]", "Agent Tools")
     rows.nth(1).locator("input[name=cr]").fill("300")
     dlg.screenshot(path=os.path.join(shots, "item4-journal-dialog.png"))
     problem = submit(page, dlg)
-    run.check("4 journal entry saves (Dr Bank, Cr Gateway credit)", not problem, problem or "saved")
+    run.check("4 journal entry saves (Dr Bank, Cr Agent Tools credit)", not problem, problem or "saved")
     _, bs1 = get_json(page, base, "/api/v2/finance/balance-sheet")
     run.check(
         "4 journal: the balance sheet's Bank moves by 300 (cents 30000)",

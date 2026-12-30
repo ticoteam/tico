@@ -6,8 +6,8 @@ import json
 import pytest
 
 from backend import models_preset, providers
-from backend.tests.helpers.api import assign, claim, post, runner  # noqa: F401
-from backend.tests.helpers.gateway_connection import KEY, fake_gateway, handed_to, save, setup  # noqa: F401
+from backend.tests.helpers.api import assign, claim, get, post, runner  # noqa: F401
+from backend.tests.helpers.gateway_connection import KEY, fake_gateway, handed_to, put_bot_on, save, setup  # noqa: F401
 from backend import bot_settings as BS
 
 CLAUDE = {"runtime": "claude", "harness": "claude-code", "model": "claude-opus-5-5"}
@@ -112,7 +112,6 @@ def test_before_sign_in_a_bot_runs_on_the_gateway_only_where_bots_run_as_their_o
 
 
 def test_a_new_computer_prepares_the_gateway_before_its_first_subscription_turn(api, monkeypatch):
-    from backend.tests.helpers.api import get  # noqa: F401
     from backend.tests.helpers.gateway_connection import delete  # noqa: F401
 
     connected(api, monkeypatch)
@@ -324,7 +323,6 @@ def test_subscriptions_only_shows_the_sign_in_card_without_the_docker_runner_lin
 @pytest.mark.parametrize("isolated", [True, False, None, "cloud"])
 def test_a_computer_that_cannot_run_gateway_work_says_so_and_the_picker_marks_tico_models(api, monkeypatch, isolated):
     from backend import readiness
-    from backend.tests.helpers.api import get  # noqa: F401
 
     connected(api, monkeypatch)
     choose(api, models_preset.RECOMMENDED, enabled=("anthropic", "openai", "tico"))
@@ -340,10 +338,10 @@ def test_a_computer_that_cannot_run_gateway_work_says_so_and_the_picker_marks_ti
         return
     assert verdict["can_run"] is False
     if isolated is False:
-        assert "can't run Tico Gateway work" in verdict["problem"] and "Docker runner" in verdict["fix"]
+        assert "can't run Tico models" in verdict["problem"] and "Docker runner" in verdict["fix"]
     else:
         # A runner from before it said: only an explicit yes runs Gateway work, and the fix is to update it.
-        assert "hasn't said it can run Tico Gateway work" in verdict["problem"] and "Update" in verdict["fix"]
+        assert "hasn't said it can run Tico models" in verdict["problem"] and "Update" in verdict["fix"]
     assert marked["tico-medium-1.0"]["short"] == "not on this computer"
     # The harness itself stays offered: pi on the bot's own key still runs here.
     assert "pi" not in marked or marked["pi"]["short"] != "not on this computer"
@@ -406,7 +404,6 @@ def test_a_bot_on_a_tico_model_waits_where_the_computer_does_not_say_it_runs_bot
         assert attempt["config"]["model"] == "tico-medium-1.0" and attempt["gateway"] is True
         if isolated == "cloud":
             # The runner says `trust` only to a server whose config answer takes it (runner-rs/src/readiness.rs).
-            from backend.tests.helpers.api import get  # noqa: F401
 
             assert get(api, "config", machine["token"])["readiness_trust"] is True
         return
@@ -417,7 +414,7 @@ def test_a_bot_on_a_tico_model_waits_where_the_computer_does_not_say_it_runs_bot
         assert {r[0] for r in c.execute("SELECT state FROM jobs WHERE bot_id='ops'")} == {"queued"}
         assert c.execute("SELECT count(*) FROM attempts WHERE bot_id='ops'").fetchone()[0] == 0
         [row] = health._stuck(c, rows, set(), health_admin(api), True)
-    assert "Tico Gateway work" in row["why"], row
+    assert "Tico models" in row["why"], row
     # Once the computer says it can, the same work starts.
     on_tico(api, machine, True)
     assert claim(api, machine, "ops")["config"]["model"] == "tico-medium-1.0"
@@ -580,7 +577,7 @@ def test_a_gateway_segment_records_the_key_its_runner_was_handed_and_the_install
 
 
 def test_the_owner_saves_the_choice_through_the_api_and_reads_it_back(api):
-    from backend.tests.helpers.api import get, put  # noqa: F401
+    from backend.tests.helpers.api import put  # noqa: F401
 
     view = get(api, "providers")
     assert view["presets"] == list(models_preset.PRESETS) and view["preset"] == ""
@@ -668,7 +665,7 @@ def test_a_bot_the_gateway_runs_before_sign_in_is_not_reported_as_needing_a_logi
     said = json.dumps([location, can, label])
     if gateway == "connected":
         assert location["ready"] is True and location["readiness"]["problems"] == [], location
-        assert location["readiness"]["gateway"] == "Using Tico AI Gateway; sign in to Claude to use your subscription"
+        assert location["readiness"]["gateway"] == "Using Tico models; sign in to Claude to use your subscription"
         assert can["can_run"] is True and can["bot_ready"] is True and not can.get("sign_in"), can
         assert "login required" not in said, said
     elif gateway in ("connected, no repository", "connected, invalid settings"):
@@ -726,7 +723,6 @@ def test_a_turn_the_gateway_ran_before_sign_in_is_recorded_and_health_says_what_
     """Acme rc.4 B4: on a cloud machine with no Claude or Codex sign-in every bot ran on Tico Medium, its runs said no
     fallback and Health's `on_fallback` stayed empty, so two reviewers set to different models were the same model."""
     from backend import health, hubdb
-    from backend.tests.helpers.api import get
     from backend.usage_records import ran_on
 
     connected(api, monkeypatch)
@@ -901,3 +897,67 @@ def test_a_setup_drafts_work_is_never_handed_out_on_the_gateway(api, monkeypatch
     assert got and got["config"]["model"] == CLAUDE["model"] and not got.get("gateway")
     assert "gateway_fallback" not in got["config"]
     assert not is_tico((got["config"].get("fallback") or {}).get("model"))
+
+
+TICO_MODEL = "tico-medium-1.0"
+
+
+def tico_rows(api):
+    return [row for row in get(api, "models")["models"] if row.get("provider") == "tico"]
+
+
+def everyone_on_claude(api):
+    with api.app.state.store.read() as c:
+        bots = [row[0] for row in c.execute("SELECT id FROM bots")]
+    for bot in bots:
+        on_claude(api, bot)
+
+
+def test_a_company_on_its_own_models_is_not_offered_tico_models_even_with_agent_tools_connected(api, monkeypatch):
+    connected(api, monkeypatch)
+    choose(api, "subscriptions")
+    everyone_on_claude(api)
+    rows = tico_rows(api)
+    assert rows and not any(row["served"] for row in rows)
+    others = [row for row in get(api, "models")["models"] if row.get("provider") == "anthropic"]
+    assert others and any(row["served"] for row in others)
+
+
+@pytest.mark.parametrize("where", ["model", "fallback", "task_model", "check_models", "preset", "computer"])
+def test_a_company_already_on_a_tico_model_keeps_seeing_them_until_it_switches_away(api, monkeypatch, where):
+    connected(api, monkeypatch)
+    choose(api, "subscriptions")
+    everyone_on_claude(api)
+    machine = runner(api)
+
+    def put(on):
+        if where == "preset":
+            choose(api, models_preset.RECOMMENDED if on else "subscriptions")
+        elif where == "check_models":
+            with api.app.state.store.transaction() as c:
+                record = providers.load(c, api.app.state.store.settings)
+                change = {
+                    **{key: record[key] for key in ("enabled", "runtime", "model")},
+                    "check_models": [TICO_MODEL] if on else [],
+                    "expected_revision": record["revision"],
+                }
+                providers.save(c, "human:ana", change, "2026-10-19T00:00:00Z")
+        elif where == "computer":
+            with api.app.state.store.transaction() as c:
+                c.execute("UPDATE runners SET gateway_fallback=? WHERE id=?", (int(on), machine["runner_id"]))
+        elif not on:
+            on_claude(api, "ops")
+            with api.app.state.store.transaction() as c:
+                BS.write(c, "ops", {k: v for k, v in BS.read(c, "ops").items() if k != "task_model"})
+        elif where == "model":
+            put_bot_on(api, "ops", TICO_MODEL)
+        else:
+            with api.app.state.store.transaction() as c:
+                own = BS.read(c, "ops")
+                BS.write(c, "ops", {**own, where: {"runtime": "pi", "harness": "pi", "model": TICO_MODEL}})
+
+    assert not any(row["served"] for row in tico_rows(api))
+    put(True)
+    assert any(row["served"] for row in tico_rows(api))
+    put(False)
+    assert not any(row["served"] for row in tico_rows(api))

@@ -143,14 +143,14 @@ describe('Settings › the desktop app', () => {
   });
 });
 
-describe('Settings › Tico Gateway @s710', () => {
+describe('Settings › Agent Tools @s710', () => {
   it('a new address while a key is saved asks first, and Keep sends it again with the answer', async () => {
     const sent: unknown[] = [];
     vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { credentials?: string };
       sent.push(body);
       const held = {
-        error: { code: 'destination_change', detail: 'Held', name: 'Tico Gateway', old: { address: 'https://old.example.test' }, new: { address: 'https://new.example.test' }, credentials: ['Gateway key'] },
+        error: { code: 'destination_change', detail: 'Held', name: 'Tico Agent Tools', old: { address: 'https://old.example.test' }, new: { address: 'https://new.example.test' }, credentials: ['Agent Tools key'] },
       };
       const ok = { connected: true, url: 'https://new.example.test', default_url: 'https://default.example.test', editable: true, preview: 'abc…xyz', revision: 3 };
       return new Response(JSON.stringify(body.credentials ? ok : held), { status: body.credentials ? 200 : 409, headers: { 'Content-Type': 'application/json' } });
@@ -162,7 +162,7 @@ describe('Settings › Tico Gateway @s710', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true); // nothing typed yet
     fireEvent.change(screen.getByLabelText('Address'), { target: { value: 'https://new.example.test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(await screen.findByText('Change where Tico Gateway sends?')).toBeTruthy();
+    expect(await screen.findByText('Change where Tico Agent Tools sends?')).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Keep' })));
     expect(sent).toEqual([
       { url: 'https://new.example.test', expected_revision: 2 },

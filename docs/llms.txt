@@ -89,7 +89,7 @@ An agent working in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the
 
 - [Harnesses](harnesses.md): the model CLIs a runner uses (Codex, Claude Code, pi, Antigravity).
 - [Antigravity harness](antigravity-runner.md): running bots on Google's models.
-- [Tico AI Gateway](ai-gateway.md): Tico's own model service and its picks.
+- [Tico Agent Tools](ai-gateway.md): pay-as-you-go tools for agents (search, email, mail, social, phone numbers), and Tico models for companies already on them.
 - [Connect an external agent](connect-an-agent.md): your own agent working in Tico over MCP.
 - [Hermes agents](hermes-agents.md): a Hermes profile as a Tico bot.
 - [OpenClaw agents](openclaw-agents.md): an OpenClaw profile as a Tico bot.

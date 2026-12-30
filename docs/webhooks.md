@@ -5,9 +5,9 @@ A webhook is one program posting a small message to another over HTTP. Tico does
 - **Incoming**: something outside Tico (a payment service, a code host, a form, a script) posts to an address Tico gives you. Tico
   keeps the call, starts your routines and rules, and can wake a bot.
 - **Outgoing**: Tico posts to an address you choose when something happens in Tico, such as a task finishing.
-- **Through Tico Gateway**: a second address for an incoming webhook that keeps what is sent while your server is off or asleep.
+- **Through Tico Agent Tools**: a second address for an incoming webhook that keeps what is sent while your server is off or asleep.
 
-Incoming webhooks are in **Automations → Routines → Webhooks**, outgoing ones in **Library → Apps**, a row each, and Through Tico Gateway is optional: make it with `tico trigger relay`, and the webhook's panel shows it as
+Incoming webhooks are in **Automations → Routines → Webhooks**, outgoing ones in **Library → Apps**, a row each, and Through Tico Agent Tools is optional: make it with `tico trigger relay`, and the webhook's panel shows it as
 **Relay**. Everything there is also in `tico` and in the `tico_*` tools for bots and agents ([the table at the end](#the-commands)).
 
 Step by step:
@@ -80,7 +80,7 @@ tico trigger update github --type-from /action
 ### Limits and keeping
 
 - **Hourly cap**: 60 calls an hour by default, up to 600 (`--hourly`). Past it the sender gets 429. A call that arrives through
-  Tico Gateway does not count.
+  Tico Agent Tools does not count.
 - **Keep days**: Tico keeps each accepted call, body and headers, for 7 days by default, 1 to 30 (`--keep-days`).
 - **Duplicates**: if the sender names the delivery (`Webhook-Id`, `X-GitHub-Delivery`, `Idempotency-Key` or `X-Request-Id`),
   the same id again does nothing. Without one, a Stripe webhook uses the event id in the body (`evt_...`), and any other counts the same body in the same minute as the same delivery. Tico remembers ids
@@ -232,12 +232,12 @@ on the webhook still runs, and the failure is in History as `rule.event_error`.
 to it (they own it, or are an admin), or the save is refused with the reason. When the rule runs, the same test is made again, and a
 bot's rule reaches only an endpoint that listens for the type.
 
-## Through Tico Gateway
+## Through Tico Agent Tools
 
 A webhook's own address works only while your server is up and reachable. A server on a laptop, behind a firewall or asleep
 misses what is sent.
 
-An address through Tico Gateway is an optional fix for that; a server that senders can always reach needs none. It is a
+An address through Tico Agent Tools is an optional fix for that; a server that senders can always reach needs none. It is a
 second address at Tico HQ that holds what senders post, and your server collects it from there. Make one with:
 
 ```
@@ -246,14 +246,14 @@ tico trigger relay create github
 
 It looks like `https://hooks.tico.dev/hr_<16 characters>/<secret>`, and like the first address it is shown once.
 `tico trigger relay rotate github` replaces it and `tico trigger relay delete github` removes it. The webhook's own address keeps
-working beside it. It needs the Tico Gateway connected in Settings → Providers ([Tico AI Gateway](ai-gateway.md)).
+working beside it. It needs Tico Agent Tools connected in Settings → Providers ([Tico Agent Tools](ai-gateway.md)).
 
 - Your server collects the calls every 15 seconds and treats each as if the sender had posted it here. Signature checks,
   duplicates, routines and rules behave the same. The hourly cap does not apply to them.
 - Tico HQ checks only the secret in the address. It does not check signatures and does not run anything.
 - **While the server is off or asleep**, calls wait at HQ, up to a limit, and arrive in order within seconds of the server being
   back. A sender that waits for an answer gets HQ's, not your server's.
-- On a server Tico hosts, a call through the Gateway also wakes a server that is [asleep](#sleep-when-idle), if the address's
+- On a server Tico hosts, a call through Agent Tools also wakes a server that is [asleep](#sleep-when-idle), if the address's
   **wake** switch is on. HQ keeps the switch and Tico shows it on the address (`wake`). Change it with
   `tico relay set github --wake off`. The owner, an admin and whoever made the webhook can; Agent Ops can for them.
 - A server you run yourself can ask Tico to knock on an address of yours when a call has waited over a minute, so something you
@@ -481,7 +481,7 @@ appear in it. Settings > Status > History does not list it.
 
 ## Sleep when idle
 
-On a server Tico hosts, the owner or an admin can have Tico stop the server after 1 to 24 quiet hours. A call through Tico Gateway
+On a server Tico hosts, the owner or an admin can have Tico stop the server after 1 to 24 quiet hours. A call through Tico Agent Tools
 wakes it, so a sender that posts while it sleeps is not lost: the call waits at HQ, the server starts, and the call arrives within
 seconds of it being up. The routine time and a sign-in on your account page wake it too. The settings, and what counts as quiet,
 are in [Account](account.md#sleep-when-idle):
@@ -491,12 +491,12 @@ tico sleep status
 tico sleep set --hours 2
 ```
 
-A server stopped because the balance ran out never starts on its own. An address that is not through Tico Gateway cannot wake a
-sleeping server, because nothing is listening there. Use the Gateway address for any sender that must get through.
+A server stopped because the balance ran out never starts on its own. An address that is not through Tico Agent Tools cannot wake a
+sleeping server, because nothing is listening there. Use the Agent Tools address for any sender that must get through.
 
 ## Notices from Tico Team
 
-Tico Team sends notices to a server that has a Gateway key: a security warning, a billing note, news about your version. They
+Tico Team sends notices to a server that has an Agent Tools key: a security warning, a billing note, news about your version. They
 arrive on a built-in webhook named **Tico Team**. It has no address, cannot be deleted, and only its `keep_days` changes.
 
 Rules see each as the event `tico.notice`, with `type` set to `info`, `security` or `billing`. Three built-in team rules act on them:
@@ -518,7 +518,7 @@ They are built in. `tico notice list` shows the notices. See also
 | Incoming: delete | `tico trigger delete <id>` | `tico_trigger_delete` |
 | Incoming: log, one call, run again | `tico trigger deliveries`, `delivery [--part n]`, `replay` | `tico_trigger_deliveries`, `tico_trigger_delivery`, `tico_trigger_replay` |
 | Incoming: run refused calls again | `tico trigger recover [--since hours]` | `tico_trigger_recover` |
-| Through Tico Gateway | `tico trigger relay create`, `rotate`, `delete`; `tico relay status`; `tico relay set --wake on\|off` | `tico_trigger_relay_create`, `tico_trigger_relay_rotate`, `tico_trigger_relay_delete`, `tico_relay_status`, `tico_relay_set` |
+| Through Tico Agent Tools | `tico trigger relay create`, `rotate`, `delete`; `tico relay status`; `tico relay set --wake on\|off` | `tico_trigger_relay_create`, `tico_trigger_relay_rotate`, `tico_trigger_relay_delete`, `tico_relay_status`, `tico_relay_set` |
 | Automations on a webhook | `tico automation list`, `create`, `update`, `delete` | `tico_automation_list`, `tico_automation_create`, `tico_automation_update`, `tico_automation_delete` |
 | Outgoing: endpoints | `tico webhook list`, `create`, `show`, `update`, `rotate`, `pause`, `resume`, `delete` | `tico_webhook_list`, `tico_webhook_create`, `tico_webhook_show`, `tico_webhook_update`, `tico_webhook_rotate`, `tico_webhook_pause`, `tico_webhook_resume`, `tico_webhook_delete` |
 | Outgoing: send, log, retry, example | `tico webhook send`, `sends`, `retry`, `example` | `tico_webhook_send`, `tico_webhook_sends`, `tico_webhook_retry`, `tico_webhook_example` |

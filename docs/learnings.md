@@ -75,14 +75,14 @@ for three days (`dream.close_stale_auto`).
 
 Suggest is a free Maintenance step: no billing or model calls. The owner opts in with **Share stats for suggestions**
 under Settings > General > Privacy. It starts off and cannot be enabled on a plain open-source install; a hosted
-install or Tico Gateway connection is required, and fetching also needs the install's Gateway key. Demo and rehearsal
+install or Agent Tools connection is required, and fetching also needs the install's Agent Tools key. Demo and rehearsal
 installs send nothing. This consent is separate from the anonymous usage count.
 
 At most once every 24 hours, Suggest posts `snapshot_version: 1`, active bot counts (total and by Agent Ops, the retired Strategy Owner,
-Engineering Lead and Finance template), the open task count and enabled custom automation count to the Gateway's
+Engineering Lead and Finance template), the open task count and enabled custom automation count to Agent Tools'
 `/v1/suggestions`. Spend is never sent: when a company monthly usage pool cap is set, its spend and cap are read only by the
 local condition check at delivery.
-The saved model Gateway's `/v1/gateway` suffix is removed to reach this service route. Unknown facts are omitted.
+The `/v1/gateway` suffix of the saved Agent Tools address is removed to reach this service route. Unknown facts are omitted.
 Names, messages, task text and credentials are never in the JSON; the install key authenticates
 the request. A timeout or invalid response fails the step without storing suggestions.
 
@@ -100,8 +100,8 @@ message id. A bot posts acted-on ids as `suggestions_seen`, with
 cooldown becomes `expired`. Fingerprints cannot repeat during cooldown;
 unreported outcomes are retained before renewing a fingerprint while reporting is on.
 
-**Report suggestion outcomes** starts on. Both privacy switches must remain on for either Gateway call. The step reports
+**Report suggestion outcomes** starts on. Both privacy switches must remain on for either Agent Tools call. The step reports
 at most 100 receipts to `/v1/suggestions/outcomes`, containing only `suggestion_id` and `outcome` (`delivered`, `acted`, `dismissed`,
-`expired` or `condition_false`). Failed reporting keeps receipts unacknowledged for a later run. Both Gateway calls run
+`expired` or `condition_false`). Failed reporting keeps receipts unacknowledged for a later run. Both Agent Tools calls run
 outside write transactions. Privacy settings are owner-only at `GET/PUT /api/v2/system/suggestions` and discoverable
 through the existing `tico settings` and MCP settings catalogue.

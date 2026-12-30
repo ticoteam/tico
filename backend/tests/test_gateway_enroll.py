@@ -15,6 +15,9 @@ from backend.tests.helpers.gateway_connection import delete, everything, handed_
 from backend.tests.helpers.judge import QUESTIONS
 from backend.tests.helpers.gateway_enroll import CONTRACT, INVITE, fake_hq, setup, tick
 
+# The app's own words. The contract, shared with HQ byte for byte, still says the old product name there.
+STOPPED = "Tico Agent Tools was turned off for this install by Tico. Contact support."
+
 PASTED = "tgw-synthetic-fixture-key-0042"
 
 
@@ -106,9 +109,9 @@ def test_an_invited_install_meters_decide_and_bot_runs_under_its_own_key_until_t
         fake.revoke_install(kept["install"])
         assert check(api)["state"] == "revoked"
         assert tick(api) == "stopped"
-        assert owner_health(api) == {"status": "bad", "summary": CONTRACT["app"]["health_stopped"]}
+        assert owner_health(api) == {"status": "bad", "summary": STOPPED}
         health = get(api, "health")
-        assert CONTRACT["app"]["health_stopped"] in json.dumps(health)
+        assert STOPPED in json.dumps(health)
         assert plain_key(api) == "" and get(api, "providers/gateway")["connected"] is False
         assert handed_to(api, machine, attempt) == {}
         decided = api.post(
@@ -330,7 +333,7 @@ def test_an_enrolled_install_keeps_its_key_with_no_invite_until_tico_turns_it_of
         fake.revoke_install(install)
         assert check(api)["state"] == "revoked"
         assert tick(api) == "stopped"
-        assert owner_health(api) == {"status": "bad", "summary": CONTRACT["app"]["health_stopped"]}
+        assert owner_health(api) == {"status": "bad", "summary": STOPPED}
         enrolls = len(fake.posts("/enroll"))
         assert tick(api, now=later + datetime.timedelta(days=90)) is None and len(fake.posts("/enroll")) == enrolls
         assert get(api, "providers/gateway")["auto_off"] is True
@@ -366,7 +369,7 @@ def test_a_stop_under_an_invite_holds_once_the_invite_is_removed(api, monkeypatc
         monkeypatch.delenv("TICO_GATEWAY_INVITE")
         later = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)
         assert tick(api, now=later) is None and len(fake.posts("/enroll")) == 2
-        assert owner_health(api) == {"status": "bad", "summary": CONTRACT["app"]["health_stopped"]}
+        assert owner_health(api) == {"status": "bad", "summary": STOPPED}
 
 
 def test_a_member_cannot_turn_automatic_connecting_back_on(api, monkeypatch):

@@ -965,7 +965,7 @@ def test_a_tico_rate_limit_another_model_finished_holds_the_tico_login_a_minute_
         # One Gateway on every computer: a limit met in its window from another one leaves the window as it is.
         assert login_holds.get(c, "r2", GATEWAY, "pi")["until"].startswith("2026-10-19T01:49:00")
         assert login_holds.label(login_holds.source(c, aid, "pi", body)) == (
-            "Fallback codex API quota or billing limit; primary pi also limited (Tico AI Gateway rate limit)"
+            "Fallback codex API quota or billing limit; primary pi also limited (Tico models rate limit)"
         )
 
 

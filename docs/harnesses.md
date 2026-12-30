@@ -49,7 +49,7 @@ next request and they stay declared while the same pi process serves the convers
 that session (after 15 idle minutes, a turn that starts differently, a full pool of kept processes, or a runner restart), pi drops the loaded tools at resume and the
 model must search again: a direct call to one of them answers "not found". The hub server carries a one-line `description`, which
 lists it in pi's system prompt and ranks its tools in a search. Secrets stay `${VAR}`, and each
-stdio server's environment names the Gateway key empty so it never inherits it. Built-in MCP arrived in pi 0.99.0
+stdio server's environment names the Agent Tools key empty so it never inherits it. Built-in MCP arrived in pi 0.99.0
 (2026-09-29); the runner installs the latest pi, but an older pi would ignore `mcp.json` without an error.
 
 **Compact at** applies to Claude Code and Codex turns. Codex gets it as `model_auto_compact_token_limit`. Claude Code gets
@@ -145,8 +145,8 @@ these small things, and differs on purpose in one:
 
 **Compact at** applies to a pi turn: the turn's `settings.json` (in the same agent folder) sets pi's
 `compaction.reserveTokens` to the model's context window less the bot's Compact at (`reserve_tokens` in `hosts/pi.rs`,
-kept between pi's default 16,384 and a compaction point of 100,000). The Tico Gateway's models have a 200,000-token window,
-so a Compact at of 250,000 or more compacts at 183,616 tokens there (200,000 less 16,384). No model outside the Gateway has a
+kept between pi's default 16,384 and a compaction point of 100,000). Tico models have a 200,000-token window,
+so a Compact at of 250,000 or more compacts at 183,616 tokens there (200,000 less 16,384). No other model has a
 window Tico knows yet (OpenRouter's, DeepSeek's, Moonshot's and Mistral's included), so those turns keep pi's own compaction
 whatever the Compact at. pi's `compaction_end` with a
 result is a compaction: the session's next turn is given the whole prompt. pi can compact between one turn's tool calls,
@@ -166,7 +166,7 @@ diagnostics. A pi that exits fails its turn (`process_exit`); the next turn star
 message sent while a turn runs is pi's `steer` (`steer`): pi writes it in after the turn's current tool calls, before
 its next model call. One steered in after the turn's last model call is sent as a new prompt within the same turn. One
 pi had not yet read when the turn ended is taken back out of its queue and waits for the next turn. A pi run as a leased
-turn user (a Tico model's turn on a Docker runner) is kept with that user and its Gateway relay, for the same bot's next
+turn user (a Tico model's turn on a Docker runner) is kept with that user and its relay, for the same bot's next
 turn in the same conversation, which takes them back before it would lease a user of its own. The relay keeps its URL
 and token and gets each attempt's key; between turns it refuses every call, and calls still open when the turn ends are
 cut off. The token file and granted credential files are readable by that user only, and the files sit at the same paths
@@ -190,7 +190,7 @@ goes with it; a login Codex refreshes there during a later turn goes back to the
 call or subagent stays background work until it ends itself, and a subagent's calls are the turn's that spawned it. Its
 stderr is the process's: a line may land in a later turn's diagnostics, scrubbed of every secret lent to the process
 while it lives. Never kept: a fresh
-stateless chat, a relationship or one-off thread, a voice call, a Model exit or Gateway relay, a leased turn user, a
+stateless chat, a relationship or one-off thread, a voice call, a Model exit or Tico model relay, a leased turn user, a
 fallback's turn, a process on a plan's home its turns share (a legacy `codex_login` file), or one whose MCP server
 header names `HUB_TOKEN` (the token would sit in its config).
 
@@ -206,7 +206,7 @@ anything. Each computer installs only:
 - the harness of every bot assigned to it, and of each bot's fallback (`fallback.harness`);
 - with no bot yet, the harness of the company's default model (`default_runtime` in `GET /api/v2/config`), so the
   first computer can be signed in before its first bot arrives;
-- on a computer that isolates bot processes, the Gateway runtime selected by the company's models choice
+- on a computer that isolates bot processes, the Tico model runtime selected by the company's models choice
   (`gateway_runtime` in the runner's `GET /api/v2/config`), so recommended starter turns can run before
   subscription sign-in. This also applies when automatic quota fallback is off. The owner can turn this
   optional install off; an explicit bot primary or fallback still makes its harness required;
@@ -218,19 +218,19 @@ A model with no CLI of its own has a row in `MODEL_CATALOG` with `runtime: "pi"`
 `runner-rs/src/hosts/pi.rs` `MODELS` that gives its OpenRouter id (for example `kimi-k3` is `moonshotai/kimi-k3`). Enabling
 the `openrouter` provider offers every such model; enabling one vendor offers that vendor's models only.
 
-### The Tico AI Gateway
+### Tico models
 
-The Gateway's picks (`tico-<level>[-fast][-<version>]`, level `xlow`, `low`, `medium`, `high` or `xhigh`, for example
-`tico-medium` or `tico-high-fast-1.0`; `backend/gateway_tiers.py`) run on pi through Tico's own Gateway, not OpenRouter. The
+Tico models (`tico-<level>[-fast][-<version>]`, level `xlow`, `low`, `medium`, `high` or `xhigh`, for example
+`tico-medium` or `tico-high-fast-1.0`; `backend/gateway_tiers.py`) run on pi through Tico's own service, not OpenRouter. The
 catalog lists each tier at its current pinned version; any other id of the lineup (no version, an older version) resolves
 on lookup, and pi's `models.json` names the turn's model for the run. An id from before this lineup (one with a
 department, or the first lineup's) was rewritten once to its level's id and resolves as that id when it still arrives
-(`gateway_tiers.new_id`). In Settings the Gateway is a harness / provider of its own ("Tico AI Gateway") whose Model control is
+(`gateway_tiers.new_id`). In Settings they are a harness / provider of their own ("Tico models", shown to a company already on them) whose Model control is
 Level, Fast and Version, and the stored model is the id they make. Their provider, `tico`, is never ticked: it is on
-exactly while the **Tico AI Gateway** connection in Settings > Providers has a key (`backend/gateway_connection.py`),
+exactly while the **Agent Tools** connection in Settings > Providers has a key (`backend/gateway_connection.py`),
 and OpenRouter's catch-all does not offer them. The key is the one Decide uses; the server's `TICO_GATEWAY_KEY` and
 `TICO_GATEWAY_URL` win over a saved one and show as connected. A saved key is sealed and never read back, only a
-preview of its first and last three characters. What the owner sees and does is in [Tico AI Gateway](ai-gateway.md).
+preview of its first and last three characters. What the owner sees and does is in [Tico Agent Tools](ai-gateway.md).
 
 No bot gets the key. For a bot on a Tico model, or whose own fallback is one, the runner fetches it
 (`GET /api/v2/runner-gateway-credentials`, runner only) and starts a relay on 127.0.0.1 for that turn
@@ -239,28 +239,27 @@ pi kept between turns keeps both, closed between its turns), as
 `TICOAI_GATEWAY_URL` and `TICOAI_GATEWAY_KEY`. pi reads them through a `tico` provider in the turn's own `models.json`
 (OpenAI chat completions, streamed), in a directory removed when the turn ends. A runner hands out the key only when
 it runs bot code as another user (Tico's Docker runner); elsewhere a Tico model's turn is refused once
-(`not_isolated`, not retried) and a Tico fallback is left out. The server reads the Gateway's word on the key
-(`<gateway>/key`) on save, on **Check now**, hourly, and when an owner opens the page (at most once a minute, since
-the Gateway answers that six times a minute per key): the owner sees the 80% warning, **Gateway cap reached** and a
-key the Gateway doesn't recognise (revoked or unknown, one plain message) in Settings and Health. A Gateway that
+(`not_isolated`, not retried) and a Tico fallback is left out. The server reads Tico's word on the key
+(`<gateway>/key`) on save, on **Check now**, hourly, and when an owner opens the page (at most once a minute, since Tico answers that six times a minute per key): the owner sees the 80% warning, **Agent Tools cap reached** and a
+key Tico doesn't recognise (revoked or unknown, one plain message) in Settings and Health. An address that
 answers 404 (no chat endpoint yet, or a wrong URL) shows as **Not ready**.
 
-The Gateway names every refusal with a code, the same on every endpoint (`error.code`, or a flat `error` from
-decisions). pi's own retry is off for Tico models, so the server decides what happens next from the code, for a Tico model the bot runs on or names as its own fallback (an automatic fallback is never a Tico model). pi sends the bot's effort as `reasoning_effort`, its `max` as the Gateway's `xhigh`:
+Tico names every refusal with a code, the same on every endpoint (`error.code`, or a flat `error` from
+decisions). pi's own retry is off for Tico models, so the server decides what happens next from the code, for a Tico model the bot runs on or names as its own fallback (an automatic fallback is never a Tico model). pi sends the bot's effort as `reasoning_effort`, its `max` as Tico's `xhigh`:
 
 | Code | What the bot says | The run |
 |---|---|---|
-| `cap_reached` | Gateway cap reached | Waits until the next UTC month, whatever Retry-After says |
-| `revoked_key`, `unknown_key` | The Tico AI Gateway key is not working | Waits for a new key |
-| `rate_limited` | Tico AI Gateway rate limited | Waits the Gateway's Retry-After (an hour), never sooner |
-| `unknown_model` | The Gateway doesn't offer this model, and the three it does | Saved for later, not retried |
-| `unsupported_field`, `bad_request`, `upstream_refused` | Refused as sent, with the Gateway's message | Saved for later, not retried |
+| `cap_reached` | Agent Tools cap reached | Waits until the next UTC month, whatever Retry-After says |
+| `revoked_key`, `unknown_key` | The Agent Tools key is not working | Waits for a new key |
+| `rate_limited` | Tico models rate limited | Waits Tico's Retry-After (an hour), never sooner |
+| `unknown_model` | Tico doesn't offer this model | Saved for later, not retried |
+| `unsupported_field`, `bad_request`, `upstream_refused` | Refused as sent, with Tico's message | Saved for later, not retried |
 | `no_route` | No Tico route for this request | Saved for later, not retried |
-| 404 | The Gateway doesn't serve Tico models at its URL yet | Saved for later, not retried |
-| `upstream_unavailable` | Tico AI Gateway is unavailable, try again | Back in the queue if nothing ran, at most twice, the bot waiting 1 then 2 minutes first; then saved for later |
+| 404 | Tico models aren't served at this Agent Tools URL yet | Saved for later, not retried |
+| `upstream_unavailable` | Tico models are unavailable, try again | Back in the queue if nothing ran, at most twice, the bot waiting 1 then 2 minutes first; then saved for later |
 
-A reply the Gateway cuts off after it began streaming is posted as far as it got, with a note saying the Gateway cut
-it off. Only codes are logged, never the key.
+A reply Tico cuts off after it began streaming is posted as far as it got, with a note saying it was cut
+off. Only codes are logged, never the key.
 
 ## Choosing a harness, model and effort
 
@@ -303,7 +302,7 @@ adapters and documented for [Claude](https://platform.claude.com/docs/en/build-w
 [Astra 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-astra) (Sol 6.2 and both Astras also take ultra) and
 [Luna 6](https://developers.openai.com/api/docs/models/gpt-6-luna).
 Astra 6, Sol 6, Sol 6.1, Fable 5.1 and Opus 5 remain readable for existing configurations but cannot be newly selected.
-Terra 6.1 (`gpt-6.1-terra`) is offered on Codex with your own ChatGPT plan. The Tico AI Gateway does not offer it.
+Terra 6.1 (`gpt-6.1-terra`) is offered on Codex with your own ChatGPT plan. Tico models do not include it.
 No existing bot is migrated automatically.
 
 Selecting a harness does not enable its provider, grant credentials or guarantee model access on a computer.

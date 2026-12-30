@@ -827,5 +827,5 @@ def test_a_check_saved_on_the_gateway_runs_on_the_bots_own_model_once_the_compan
     assert choice("own-keys") is None
     assert choice("subscriptions", ["pi:tico-medium-1.0"])["model"] == "tico-medium-1.0", "the owner listed it"
     choice("subscriptions")
-    with api.app.state.store.transaction() as c, pytest.raises(check_models.CheckModelError, match="Gateway"):
+    with api.app.state.store.transaction() as c, pytest.raises(check_models.CheckModelError, match="Tico model"):
         check_models.choose(c, api.app.state.store.settings, "ops", "pi:tico-medium-1.0", "review")

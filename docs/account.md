@@ -37,14 +37,14 @@ At $0 the company is out of credit, and every page shows **Out of credit · Add 
 
 | Service | What happens out of credit |
 |---|---|
-| Tico models | No new bot turn starts on a Tico model or the Gateway. A bot on its own subscription or API keys still runs. |
+| Agent Tools and Tico models | Agent Tools refuse new calls, and no new bot turn starts on a Tico model. A bot on its own subscription or API keys still runs. |
 | Routines | Scheduled routines pass until there is credit again. |
 | Chat, history and settings | Stay usable. |
 | Your account page | [app.tico.dev](https://app.tico.dev/) stays available to check credit and add more. |
 | Your data | Kept. Running out of credit does not delete it. |
 
-The Gateway uses a balance cached for at most five minutes and subtracts each process’s own call costs between refreshes,
-so use can run past $0 by up to about five minutes. See [Gateway credit rules](ai-gateway.md#credit-and-the-minimum-balance).
+Agent Tools uses a balance cached for at most five minutes and subtracts each process’s own call costs between refreshes,
+so use can run past $0 by up to about five minutes. See [Agent Tools credit rules](ai-gateway.md#credit-and-the-minimum-balance).
 
 Adding credit opens everything again within about five minutes, with no restart.
 
@@ -87,9 +87,8 @@ server up. Clean up, Check health, Suggest, Improve and other interval housekeep
 Tico then records "server.sleep" in History and asks to stop the
 server, passing the time of the next routine, Maintenance run, daily job, release hour or send retry as its wake-up time.
 
-A sleeping server starts again when a webhook arrives at an address through Tico Gateway (Settings > Providers > Tico
-Gateway > Webhooks), when that routine time comes, or when someone signs in at your account page. A server Tico stopped
-because the balance ran out never starts on its own, and webhooks sent to it wait at Tico Gateway until it runs again.
+A sleeping server starts again when a webhook arrives at an address through Tico Agent Tools (Settings > Providers > Agent Tools > Webhooks), when that routine time comes, or when someone signs in at your account page. A server Tico stopped
+because the balance ran out never starts on its own, and webhooks sent to it wait at Tico Agent Tools until it runs again.
 If the stop request fails, Health says so and the server keeps running.
 
 ## Help with credit

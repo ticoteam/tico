@@ -28,7 +28,7 @@ def run(c, ctx):
 def _gateway(c, ctx):
     store = ctx["store"]
     if not suggestions.available(c, store.settings) or store.settings.demo or store.settings.rehearsal:
-        return _result("skipped", "Needs Tico Gateway")
+        return _result("skipped", "Needs Tico Agent Tools")
     if not suggestions.privacy(c, store.settings)["share_stats_for_suggestions"]:
         return _result("skipped", "Privacy consent is off")
     previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (suggestions.LAST_FETCH,)).fetchone()
@@ -37,13 +37,15 @@ def _gateway(c, ctx):
     try:
         destination = suggestions.target(store)
         if not destination[0]:
-            return _result("skipped", "Needs Tico Gateway")
+            return _result("skipped", "Needs Tico Agent Tools")
         now = H.now()
         items = suggestions.fetch(store, destination)
         if items is None:
             return _result("skipped", "Privacy consent is off")
     except Exception as exc:  # noqa: BLE001 - any Gateway failure is this step's failure, not the run's
-        return _result("failed", str(exc) if isinstance(exc, suggestions.GatewayError) else "Gateway connection failed")
+        return _result(
+            "failed", str(exc) if isinstance(exc, suggestions.GatewayError) else "Agent Tools connection failed"
+        )
     with store.transaction() as tx:
         # Consent may have changed while HQ answered.
         if not suggestions.privacy(tx, store.settings)["share_stats_for_suggestions"]:
@@ -58,7 +60,7 @@ def _gateway(c, ctx):
     try:
         reported = suggestions.report(store)
     except Exception as exc:  # noqa: BLE001 - delivered suggestions stay delivered; reports retry next run
-        reason = str(exc) if isinstance(exc, suggestions.GatewayError) else "Gateway connection failed"
+        reason = str(exc) if isinstance(exc, suggestions.GatewayError) else "Agent Tools connection failed"
         return _result("failed", reason, len(items), found, {"delivered": delivered, "reported": 0})
     return _result(
         "ran", "Suggestions kept for the next Update", len(items), found, {"delivered": delivered, "reported": reported}

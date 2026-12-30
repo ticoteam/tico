@@ -155,13 +155,13 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
 }
 
 /** The server's own address is the one to give out; the relay through Tico Gateway is an extra for a server senders
-    cannot always reach. The command line makes it, so a server with no Gateway key has no button here that fails. */
+    cannot always reach. The command line makes it, so a server with no Agent Tools key has no button here that fails. */
 function RelayNote({ hook }: { hook: Hook }) {
   return hook.relay ? (
     <p className="rr-note">The relay holds calls while this server is off or asleep. The address above keeps working.</p>
   ) : (
     <p className="rr-note">
-      Calls come straight to this server. Optional relay for servers behind NAT or asleep, with a Tico Gateway key: <code>{`tico trigger relay create ${hook.id}`}</code>
+      Calls come straight to this server. Optional relay for servers behind NAT or asleep, with an Agent Tools key: <code>{`tico trigger relay create ${hook.id}`}</code>
     </p>
   );
 }

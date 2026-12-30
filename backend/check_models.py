@@ -125,7 +125,7 @@ def choose(c, settings, bot, spec, role, authors=()):
     if providers.gateway_check_refused(record, model, models):
         raise CheckModelError(
             "check_model",
-            f"{model} runs on the Tico AI Gateway, and this company's models choice keeps reviews and checks on "
+            f"{model} is a Tico model, and this company's models choice keeps reviews and checks on "
             "subscriptions: name a subscription model, or add it to the check models",
         )
     row = models.get(model) or {}

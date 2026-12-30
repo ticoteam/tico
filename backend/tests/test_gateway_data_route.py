@@ -149,7 +149,7 @@ def test_the_data_routes_report_refusals_and_expired_results(api, monkeypatch):
     monkeypatch.setattr(G, "data_call", lambda *a: (422, {"detail": "country is required"}, "invalid"))
     assert asked(api).json()["error"]["detail"] == "country is required"
     email = asked(api, "email-check", {"emails": []})
-    assert email.json()["error"]["detail"] == "The Gateway refused the lookup's fields"
+    assert email.json()["error"]["detail"] == "Agent Tools refused the lookup's fields"
     for answer, code, status in [
         ((404, {}, "not_found"), "gateway_data_job_not_found", 404),
         ((410, {}, "expired"), "gateway_data_job_expired", 410),

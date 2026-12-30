@@ -538,7 +538,7 @@ government rules with citations into the same Suggested tab. Tico works fully wi
 5. (moved to phase 1: Internal rules, with settings shown as sentences)
 6. **Swappable the Rules Owner.**
 7. **Vendor API wrappers + hub-only credentials** (§7), with their own plan.
-8. **laws.sh** suggestions through the Gateway.
+8. **laws.sh** suggestions through Agent Tools.
 9. **Calendar view and .ics** for the Due tab.
 10. **The Rules Owner suggests internal changes** (a contract caps spend → suggest a limit).
 11. **Conflicts view** (a vendor says X, a customer says not-X); until then the Rules Owner flags it as one Needs-you.

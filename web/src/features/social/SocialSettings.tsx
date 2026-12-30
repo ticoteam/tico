@@ -75,12 +75,12 @@ export function SocialSettings() {
   return <div className="social">
     {notice && <div className="social-notice" role={notice.error ? 'alert' : 'status'}>{notice.message}</div>}
     {held ? <SkRows rows={6} /> : <ReadBody read={status} name="Social status">
-      {!status.data?.gateway_connected ? <Empty title="Connect the Tico Gateway to use Social" icon="link">
+      {!status.data?.gateway_connected ? <Empty title="Connect Agent Tools to use Social" icon="link">
         <Link className="btn" href="/settings/providers">Open Providers</Link>
-      </Empty> : !status.data.configured ? <Empty title="Social is not enabled on Tico Gateway yet" icon="link" /> : <>
-        <Row className="social-row" title="Tico Gateway">
-          <span className="row-title social-grow">{status.data.profile?.name ?? 'Tico Gateway'}</span>
-          <Pill>Gateway connected</Pill>
+      </Empty> : !status.data.configured ? <Empty title="Social is not enabled on Agent Tools yet" icon="link" /> : <>
+        <Row className="social-row" title="Agent Tools">
+          <span className="row-title social-grow">{status.data.profile?.name ?? 'Agent Tools'}</span>
+          <Pill>Connected</Pill>
         </Row>
         <Accounts admin={admin} />
         <PostingPolicy admin={admin} />

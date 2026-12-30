@@ -69,7 +69,7 @@ export function deliveryMessage(action: OutboundAction) {
   switch (action.state) {
     case 'waiting_approval': return 'Waiting for approval';
     case 'queued': return 'Added to the outbound queue';
-    case 'done': return action.operation === 'post' ? 'Post accepted by the Tico Gateway' : 'Reply sent';
+    case 'done': return action.operation === 'post' ? 'Post accepted by Agent Tools' : 'Reply sent';
     case 'blocked':
     case 'failed':
     case 'unknown': return action.last_error || displayState(action.state);

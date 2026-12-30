@@ -863,7 +863,7 @@ def receive(
                 at,
                 401,
                 "signature",
-                "Intuit and Xero calls come through Tico Gateway, not this address",
+                "Intuit and Xero calls come through Tico Agent Tools, not this address",
                 via,
                 secret,
                 recovering=recovering,

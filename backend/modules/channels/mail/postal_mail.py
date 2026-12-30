@@ -1413,19 +1413,19 @@ def _hq(service, method, path, body=None, key=None):
 
     if service.off:  # a demo, or a rehearsal copy of real data that may still hold the company's Gateway key
         raise Problem(
-            "rehearsal", "Physical mail is off in demo and rehearsal mode; nothing is sent to the Gateway", 503
+            "rehearsal", "Physical mail is off in demo and rehearsal mode; nothing is sent to Agent Tools", 503
         )
     link = service.link()
     if not link:
-        raise Problem("gateway", "Connect Tico Gateway first", 409)
+        raise Problem("gateway", "Connect Tico Agent Tools first", 409)
     try:
         return link.call(method, path, body, key, area="mail", transport=TRANSPORT)
     except Stop:
-        raise Problem("gateway", "Tico Gateway refused this server's key", 409) from None
+        raise Problem("gateway", "Tico Agent Tools refused this server's key", 409) from None
     except Failed as failed:
         raise Problem(
             failed.code,
-            "Tico Gateway could not do that: " + failed.code.replace("_", " "),
+            "Tico Agent Tools could not do that: " + failed.code.replace("_", " "),
             failed.status if 400 <= failed.status < 500 else 503,
         ) from None
 

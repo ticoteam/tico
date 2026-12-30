@@ -11,7 +11,7 @@ import { Icon } from '@/kit/Icon';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
-import { poolsQuery } from './queries';
+import { modelsQuery, poolsQuery } from './queries';
 import { ComputerTurnLimit } from './ComputerTurnLimit';
 import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
@@ -77,6 +77,8 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
   const roster = useQuery(agentsQuery);
   const agents = useAgentFaces();
   const admin = useAdmin();
+  // Tico models are offered only to a company already on them.
+  const ticoModels = !!useQuery(modelsQuery).data?.models.some((m) => m.provider === 'tico' && m.served);
   const [asking, setAsking] = useState<'restart' | 'rename' | 'remove' | null>(null);
   const c = computers.data?.find((x) => x.id === id);
   const [name, setName] = useState(c?.label ?? '');
@@ -158,9 +160,9 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
                 />
               </Line>
             )}
-            {typeof c.gateway_fallback === 'boolean' && (
+            {(c.gateway_fallback || (c.gateway_fallback === false && ticoModels)) && (
               <SwitchLine
-                label="Fall back to Tico Gateway"
+                label="Fall back to Tico models"
                 checked={c.gateway_fallback}
                 disabled={!admin}
                 onChange={(v) => void act('settings.gatewayFallback', { computer: c.id, on: v })}

@@ -23,7 +23,7 @@ GENERAL, PEOPLE, COMPUTERS, AGENTS, PROVIDERS, ACCOUNT, SECURITY = (
     "Settings > " + section
     for section in ("General", "People", "Computers", "Agents", "Providers", "Account", "Security")
 )
-REPOS, GATEWAY, TOKENS = GENERAL + " > Repositories", PROVIDERS + " > Tico Gateway", ACCOUNT + " > API tokens"
+REPOS, GATEWAY, TOKENS = GENERAL + " > Repositories", PROVIDERS + " > Tico Agent Tools", ACCOUNT + " > API tokens"
 PERSON_PERMISSIONS = "The person's page > Info > Permissions"
 RULES, BUDGETS = "Alignment > Rules > Defaults", "Alignment > Access & Budgets"
 SYSTEM_JOBS, HOOKS_IN = "Automations > Routines > System jobs", "Automations > Routines > Webhooks"
@@ -619,7 +619,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "computer.gateway_fallback",
-        "Fall back to Tico Gateway",
+        "Fall back to Tico models",
         COMPUTERS,
         "admin",
         "direct",
@@ -627,7 +627,7 @@ ENTRIES = TEAM_RULES + [
         "computers/{computer}/gateway-fallback",
         "on",
         card=_card("devices"),
-        words="gateway fallback plan runs out limit",
+        words="gateway tico models fallback plan runs out limit",
     ),
     S(
         "computer.browser_host",
@@ -719,7 +719,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "models.gateway",
-        "Tico AI Gateway",
+        "Tico Agent Tools",
         GATEWAY,
         "owner",
         "person",
@@ -727,11 +727,11 @@ ENTRIES = TEAM_RULES + [
         "providers/gateway",
         value="json",
         card=_card("models", "settings-gateway-card"),
-        why="A gateway key is typed in Settings, never passed through an agent",
+        why="An Agent Tools key is typed in Settings, never passed through an agent",
     ),
     S(
         "models.gateway.automatic",
-        "Tico AI Gateway, automatic",
+        "Tico Agent Tools, automatic",
         GATEWAY,
         "owner",
         "confirm",
@@ -742,7 +742,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "models.gateway.remove",
-        "Remove the Tico AI Gateway",
+        "Remove Tico Agent Tools",
         GATEWAY,
         "owner",
         "confirm",
@@ -1381,7 +1381,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "webhooks.gateway.wake",
-        "Gateway wake",
+        "Webhook wake",
         GATEWAY,
         "creator",
         "confirm",
@@ -1393,7 +1393,7 @@ ENTRIES = TEAM_RULES + [
     # Both answer with a signing secret shown only then, which a Confirm card's tap never shows (it keeps the status).
     S(
         "hooks.wake_url",
-        "Gateway wake URL",
+        "Webhook wake URL",
         GATEWAY,
         "owner",
         "person",
@@ -1402,7 +1402,7 @@ ENTRIES = TEAM_RULES + [
         "url",
         "text",
         _card("models"),
-        why="Setting the Gateway wake URL shows its signing secret once, on screen",
+        why="Setting the webhook wake URL shows its signing secret once, on screen",
     ),
     S(
         "webhooks.outgoing.create",
@@ -1698,7 +1698,7 @@ ALIASES = {
 NOT_SETTINGS = {
     ("POST", "jobs/{x}/reconcile"): "settles one stopped run; nothing to set",
     ("POST", "system/storage/tico/check"): "checks the storage connection",
-    ("POST", "providers/gateway/check"): "checks the gateway connection",
+    ("POST", "providers/gateway/check"): "checks the Agent Tools connection",
     ("POST", "hosted-servers/{x}/start"): "starts one hosted server",
     ("POST", "settings/history/{x}/undo"): "undoes one past change; the owner does it from History",
     ("POST", "repositories/refresh"): "re-reads the repositories from GitHub",

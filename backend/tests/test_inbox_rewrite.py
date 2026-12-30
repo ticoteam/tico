@@ -96,7 +96,7 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     # Connect Gateway: tico-low-1.0 appears first in dynamic rewrite_models with compatible pool `default`.
     _connect_gateway(api, monkeypatch)
     connected = get(api, "inbox/rules", token="ben-test")
-    assert connected["rewrite_pools"] == [{"id": "default", "name": "Tico AI Gateway"}]
+    assert connected["rewrite_pools"] == [{"id": "default", "name": "Tico models"}]
     assert connected["rewrite_models"][0]["id"] == "tico-low-1.0"
     assert "Haiku" in connected["rewrite_models"][0]["name"]
     assert connected["rewrite_models"][0]["pools"] == ["default"]

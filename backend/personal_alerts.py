@@ -255,7 +255,7 @@ class Alerts:
         with self.store.read() as c:
             secret, base, _ = gateway_connection.target(c, self.app.state.vault, self.settings)
         if not secret:
-            raise Problem("no_gateway_key", "Connect the company Gateway first", 409)
+            raise Problem("no_gateway_key", "Connect Tico Agent Tools first", 409)
         try:
             url = G.safe_base(base) + "/paging/" + path
             headers = {"Authorization": "Bearer " + secret, "User-Agent": user_agent()}

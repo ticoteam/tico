@@ -86,7 +86,7 @@ export const connectAccount = (platform: string) => operation('POST /api/v2/soci
 
 export function followSignIn(url: string) {
   const safe = httpsUrl(url);
-  if (!safe) throw new Error('The Tico Gateway returned an invalid sign-in link');
+  if (!safe) throw new Error('Agent Tools returned an invalid sign-in link');
   window.location.assign(safe);
 }
 
