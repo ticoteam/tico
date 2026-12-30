@@ -3716,6 +3716,7 @@ async fn claude_rig_each_turn(
              if [ -e '{d}/edits-'$n ]; then mkdir -p memory && echo 'rewritten' > memory/learnings.md && echo 'stray' > stray.txt && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a pass commit' && echo 'more' >> memory/learnings.md; fi\n\
              if [ -e '{d}/inits-'$n ]; then git -c init.defaultBranch=main init -q; fi\n\
              if [ -e '{d}/notes-'$n ]; then mkdir -p memory && cp '{d}/notes-'$n memory/note-$n.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'a note'; fi\n\
+             if [ -e '{d}/makes' ]; then env > '{d}/env' && mv '{d}/env' '{d}/env-'$n; while [ ! -e '{d}/made-'$n ]; do sleep 0.05; done; fi\n\
              if [ -e '{d}/chat-writes-'$n ]; then pwd > '{d}/cwd-'$n; git remote > '{d}/remotes-'$n; echo 'Ana prefers mornings' >> memory/learnings.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'from a chat' && git -c user.name=Fixture -c user.email=fixture@example.invalid revert --no-edit HEAD >/dev/null && echo 'Ana again' >> knowledge/company.md && git add -A && git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'again'; git push -q origin HEAD:main 2>/dev/null; echo 'Ana earns 1' > knowledge/people.md; fi\n\
              if [ -e '{d}/refuses-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"success\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"API Error: 400 invalid_request_error: messages.1.content.0: Invalid signature in thinking block\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 0}}}}'; exit 1; fi\n\
              if [ -e '{d}/fails-'$n ]; then echo '{{\"type\": \"result\", \"subtype\": \"error_during_execution\", \"is_error\": true, \"num_turns\": 1, \"errors\": [\"Synthetic failure\"], \"usage\": {{\"input_tokens\": 348, \"output_tokens\": 2}}}}'; exit 1; fi\n\
@@ -3740,7 +3741,15 @@ async fn claude_rig_each_turn(
         let config = crate::config::Config::load(&path).unwrap();
         let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
         let state = crate::state::State::open(&dir.join("state")).unwrap();
-        Arc::new(Runner::new(config, client, state))
+        let mut runner = Runner::new(config, client, state);
+        if dir.join("makes").exists() {
+            let socket = crate::gitcred::CredentialSocket::serve(
+                runner.client.clone(),
+                runner.tokens.clone(),
+            );
+            runner.socket = Some(socket.unwrap());
+        }
+        Arc::new(runner)
     };
     let mut runner = start();
     for (n, turn) in turns.iter().enumerate() {
@@ -7339,6 +7348,114 @@ async fn a_secret_committed_before_the_runner_died_does_not_go_out_with_later_tu
     let place = json!({"lane": "task:t-dead", "task": {"id": "t-dead"}});
     let session = crate::sessions::path_for(Path::new(""), "ops", "t-dead");
     later_turns_hold_it(place, session.to_str().unwrap()).await;
+}
+
+/// What the first turn of a rig does with `tico task worktree <how>`: it commits `text` in a checkout of its task that
+/// was not there when it started.
+fn makes_a_checkout(projects: &Path, how: &'static str, text: String) {
+    use crate::gittests::{base_clone, routed_server, worktree_turn, writable};
+    let (root, projects) = (
+        projects.parent().unwrap().to_path_buf(),
+        projects.to_path_buf(),
+    );
+    std::thread::spawn(move || {
+        while !root.join("env-0").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let given = std::fs::read_to_string(root.join("env-0")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let base = base_clone(&root, &projects);
+            let tree = projects.join("tasks/t7/product");
+            let (_, _seen, routes, url) = routed_server().await;
+            let mut turn = worktree_turn(&root, &projects, &url);
+            for key in ["HUB_TOKEN", crate::gitcred::SOCKET_ENV] {
+                let line = given.lines().find_map(|l| l.strip_prefix(&format!("{key}=")));
+                turn.insert(key.into(), line.unwrap().into());
+            }
+            let link = json!({"link_id": "link-0007", "branch": "tico/made", "path": "tasks/t7/product",
+                              "repo": "org/product", "state": "pending",
+                              "checkout_state": if how == "add" { "queued" } else { "attached_pending" }});
+            for (route, answer) in [
+                ("GET /api/v2/runners/me/repositories", writable("")),
+                ("POST /api/v2/tasks/task-0007/worktrees", link.clone()),
+                ("POST /api/v2/tasks/task-0007/worktrees/attach", link),
+            ] {
+                routes.lock().unwrap().insert(route.into(), (200, answer));
+            }
+            let commits = || {
+                std::fs::write(tree.join("note.md"), &text).unwrap();
+                repo_git(&tree, &["add", "-A"]);
+                repo_git(&tree, &["commit", "-qm", "a note"]);
+            };
+            let mut named = "org/product";
+            if how == "attach" {
+                named = "tasks/t7/product";
+                let at = tree.to_str().unwrap();
+                let add = ["worktree", "add", "-q", "-b", "tico/made", at, "origin/main"];
+                repo_git(&base, &add);
+                commits();
+            }
+            let made = crate::worktrees::cli::run(how, named, None, &turn).await;
+            made.unwrap_or_else(|e| panic!("{}", e.to_json()));
+            if how == "add" {
+                commits();
+            }
+        });
+        std::fs::write(root.join("made-0"), "").unwrap();
+    });
+}
+
+/// What a turn commits in a checkout that it makes or attaches itself goes nowhere until it was looked through: at the
+/// turn's end, or by the next turn that is given the checkout when the runner died before that.
+#[tokio::test]
+async fn commits_in_a_checkout_made_during_a_turn_are_held_until_they_are_looked_through() {
+    let unchecked = Some("what a turn committed is not checked for secrets yet");
+    let secret = Some("an unpushed commit holds a secret");
+    let leaks = format!("key={LEAKED}\n");
+    for (how, text, dies, later, expected) in [
+        ("add", leaks.as_str(), false, false, secret),
+        ("add", "Innocent\n", false, false, None),
+        ("add", leaks.as_str(), true, false, unchecked),
+        ("add", leaks.as_str(), true, true, secret),
+        ("add", "Innocent\n", true, true, None),
+        ("attach", leaks.as_str(), false, false, secret),
+        ("attach", leaks.as_str(), true, false, unchecked),
+    ] {
+        let mut turns = vec![granted_turn(true, dies)];
+        if later {
+            let mut turn = granted_turn(true, false);
+            turn["restarts"] = json!(true);
+            turn["attempt"]["worktrees"] =
+                json!([{"path": "tasks/t7/product", "repo": "org/product"}]);
+            turns.push(turn);
+        }
+        let ready = |projects: &Path| {
+            let root = projects.parent().unwrap();
+            for file in ["makes", "made-1"] {
+                std::fs::write(root.join(file), "").unwrap();
+            }
+        };
+        let makes = |n: usize, projects: &Path| {
+            if n == 0 {
+                makes_a_checkout(projects, how, text.into());
+            }
+        };
+        let place = json!({"lane": "main"});
+        let (_, _, _, _, _, dir) =
+            claude_rig_each_turn(&turns, &[], &[], &[], place, ready, makes).await;
+        let tree = dir.join("projects/tasks/t7/product");
+        assert!(repo_git(&tree, &["log", "-1", "--format=%s"]).contains("a note"));
+        let held = redact::held_back(&tree, "HEAD", &[]);
+        assert_eq!(
+            held, expected,
+            "{how} {text:?}, dies: {dies}, later: {later}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tokio::test]

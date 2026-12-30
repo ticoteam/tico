@@ -369,6 +369,7 @@ impl Runner {
                     Some(client) => s.register_as(&token, &bot, client.clone()),
                     None => s.register(&token, &bot),
                 }
+                s.begin(&token, &aid, &vault.granted, self.config.projects_dir());
                 s.path.clone()
             }) };
             if let Some(p) = &socket_path {
@@ -2070,7 +2071,14 @@ impl Runner {
                 tests::dies_unchecked();
                 let since = started_at.first().map_or("", |(_, since)| since.as_str());
                 let tree = scrub_changes(r, &execution_path, since).await;
-                let marked = std::mem::take(&mut started_at);
+                let mut marked = std::mem::take(&mut started_at);
+                // And those it made or attached itself, of which every commit no remote has may be its own.
+                for made in self.socket.iter().flat_map(|s| s.made(&token)) {
+                    let known = |root: &PathBuf| root.canonicalize().is_ok_and(|root| root == made);
+                    if !marked.iter().any(|(root, _)| known(root)) {
+                        marked.push((made, String::new()));
+                    }
+                }
                 let unchecked = commits_checked(r, &aid, &vault.granted, marked, tree.looked).await;
                 mark("scrubbed", &aid);
                 let mut stamps: Vec<(String, String)> = vec![];

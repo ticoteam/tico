@@ -6,7 +6,7 @@
 //! `gh` reaches GitHub through a shim, the same binary called as `gh`, which picks the token for the
 //! repository the command names and then runs the real `gh`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -186,6 +186,16 @@ struct Registered {
     redactor: Option<Arc<Redactor>>,
     /// A turn that asks for its GitHub tokens with its own token, and its own cache (register_as).
     own: Option<(Client, Arc<TokenCache>)>,
+    turn: Option<Turn>,
+}
+
+/// What marks a checkout that a turn makes while it runs (crate::redact::mark_late).
+#[derive(Clone)]
+struct Turn {
+    run: String,
+    granted: BTreeSet<String>,
+    projects: PathBuf,
+    made: Vec<PathBuf>,
 }
 
 pub struct CredentialSocket {
@@ -344,6 +354,7 @@ impl CredentialSocket {
                 issued: vec![],
                 redactor: None,
                 own: None,
+                turn: None,
             },
         );
     }
@@ -356,6 +367,7 @@ impl CredentialSocket {
             issued: vec![],
             redactor: None,
             own: Some((own, Arc::new(TokenCache::new()))),
+            turn: None,
         };
         self.attempts
             .lock()
@@ -370,6 +382,31 @@ impl CredentialSocket {
         }
     }
 
+    /// Whose turn asks with `attempt_token`: a checkout it makes under `projects` is marked as this run's.
+    pub fn begin(
+        &self,
+        attempt_token: &str,
+        run: &str,
+        granted: &BTreeSet<String>,
+        projects: PathBuf,
+    ) {
+        if let Some(r) = self.attempts.lock().unwrap().get_mut(attempt_token) {
+            r.turn = Some(Turn {
+                run: run.into(),
+                granted: granted.clone(),
+                projects,
+                made: vec![],
+            });
+        }
+    }
+
+    /// The checkouts the turn made or attached so far, which its end has to look through.
+    pub fn made(&self, attempt_token: &str) -> Vec<PathBuf> {
+        let attempts = self.attempts.lock().unwrap();
+        let turn = attempts.get(attempt_token).and_then(|r| r.turn.as_ref());
+        turn.map(|t| t.made.clone()).unwrap_or_default()
+    }
+
     pub fn unregister(&self, attempt_token: &str) {
         self.attempts.lock().unwrap().remove(attempt_token);
     }
@@ -382,6 +419,29 @@ impl Drop for CredentialSocket {
             let _ = std::fs::remove_dir(dir);
         }
     }
+}
+
+/// Mark the checkout at `path` as one the turn of `token` commits in. Listed before it is marked, so that a turn that
+/// ends meanwhile looks through it.
+async fn mark_checkout(
+    attempts: &Mutex<HashMap<String, Registered>>,
+    token: &str,
+    path: &str,
+) -> std::io::Result<()> {
+    let root = std::fs::canonicalize(path)?;
+    let turn = {
+        let mut attempts = attempts.lock().unwrap();
+        let turn = attempts.get_mut(token).and_then(|r| r.turn.as_mut());
+        let turn = turn.ok_or(std::io::ErrorKind::NotFound)?;
+        if !root.starts_with(std::fs::canonicalize(&turn.projects)?) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        if !turn.made.contains(&root) {
+            turn.made.push(root.clone());
+        }
+        turn.clone()
+    };
+    crate::util::off_worker(move || crate::redact::mark_late(&root, &turn.run, &turn.granted)).await
 }
 
 async fn answer(
@@ -408,6 +468,13 @@ async fn answer(
     let Some((bot, own)) = known else {
         return json!({"error": "unknown attempt"});
     };
+    if let Some(path) = asked.get("checkout") {
+        let marked = mark_checkout(attempts, token, path.as_str().unwrap_or_default()).await;
+        return match marked {
+            Ok(()) => json!({"marked": true}),
+            Err(e) => json!({"error": format!("could not mark the checkout: {e}")}),
+        };
+    }
     let (client, cache) = own
         .as_ref()
         .map_or((client, cache), |(c, k)| (c, k.as_ref()));
@@ -1399,6 +1466,7 @@ mod tests {
                 issued: vec![],
                 redactor: None,
                 own: None,
+                turn: None,
             },
         )]));
         let reply = answer(
