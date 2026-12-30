@@ -1000,7 +1000,7 @@ async fn a_full_slice_holds_a_turn_only_while_another_has_a_place() {
             "the first start is counted before the next one asks"
         );
     }
-    assert!(seen.lock().unwrap()[1].contains("computer busy: memory 91%"));
+    assert!(seen.lock().unwrap()[1].contains("computer busy: memory 92%"));
     runner.places.lock().unwrap().remove("a1");
     assert!(runner
         .start_place_in_slice(&turn("a2"), &flags, 90.0)

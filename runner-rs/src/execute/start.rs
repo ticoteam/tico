@@ -183,8 +183,9 @@ impl Runner {
             ),
             ..Default::default()
         };
-        self.place_with_memory(attempt, flags, reading, crate::runner::platform(), keep)
-            .await
+        // On the heap: a turn's future holds this one more than once, and is near what a thread's stack takes.
+        let platform = crate::runner::platform();
+        Box::pin(self.place_with_memory(attempt, flags, reading, platform, keep)).await
     }
 
     #[cfg(test)]
