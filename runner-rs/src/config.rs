@@ -112,6 +112,8 @@ pub const PROFILE_KEYS: &[&str] = &["profiles", "default_profile", "bot_profiles
 const TURNS_PER_CPU: usize = 5;
 /// A model CLI and its tools take about 300 MB.
 const TURNS_PER_GB: f64 = 3.0;
+/// Even a small computer offers this many: what its memory cannot hold yet waits before it starts (execute/start.rs).
+const MIN_AUTO_TURNS: usize = 20;
 const MAX_AUTO_TURNS: usize = 64;
 /// The most the server accepts.
 pub const MAX_TURNS: usize = 256;
@@ -131,7 +133,7 @@ pub fn retire_old_capacity(data: &mut Map<String, Value>) -> bool {
 }
 
 /// How many turns run at once (machine_capacity): a number as written, up to MAX_TURNS; missing
-/// or "auto" is sized to the machine, TURNS_PER_CPU per core as memory allows (TURNS_PER_GB), 4 to MAX_AUTO_TURNS.
+/// or "auto" is sized to the machine, TURNS_PER_CPU per core as memory allows (TURNS_PER_GB), MIN_AUTO_TURNS to MAX_AUTO_TURNS.
 pub fn machine_capacity(configured: Option<&Value>) -> usize {
     let set = match configured {
         Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
@@ -177,11 +179,9 @@ fn lowest_memory(own: &str, root: &Path) -> Option<u64> {
 }
 
 fn sized(cpus: usize, memory_gb: f64) -> usize {
-    4.max(
-        (cpus * TURNS_PER_CPU)
-            .min((memory_gb * TURNS_PER_GB) as usize)
-            .min(MAX_AUTO_TURNS),
-    )
+    (cpus * TURNS_PER_CPU)
+        .min((memory_gb * TURNS_PER_GB) as usize)
+        .clamp(MIN_AUTO_TURNS, MAX_AUTO_TURNS)
 }
 
 /// The turns that may hold a place here: the owner's "Turns at once" from the heartbeat reply, or the machine's
@@ -272,21 +272,22 @@ mod tests {
     }
 
     #[test]
-    fn capacity_is_five_turns_per_core_as_memory_allows_and_a_set_one_is_kept_to_256() {
+    fn capacity_is_five_turns_per_core_as_memory_allows_from_20_and_a_set_one_is_kept_to_256() {
         assert_eq!(machine_capacity(Some(&Value::from(2))), 2);
         assert_eq!(machine_capacity(Some(&Value::from("3"))), 3);
         assert_eq!(machine_capacity(Some(&Value::from(80))), 80);
         assert_eq!(machine_capacity(Some(&Value::from(1000))), 256);
         assert_eq!(
             (
-                sized(2, 16.0),
-                sized(2, 2.0),
                 sized(1, 1.0),
+                sized(2, 16.0),
+                sized(8, 10.0),
+                sized(8, 32.0),
                 sized(64, 512.0)
             ),
-            (10, 6, 4, 64)
+            (20, 20, 30, 40, 64)
         );
-        assert!(machine_capacity(Some(&Value::from("auto"))) >= 4);
+        assert!(machine_capacity(Some(&Value::from("auto"))) >= 20);
     }
 
     #[test]
