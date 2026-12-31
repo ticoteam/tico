@@ -121,7 +121,7 @@ the installer adds it on Linux, and on a Mac `brew install python` does.
   address, and each open Tico tab uses one. An install over HTTPS with HTTP/2 does not have this limit.
 
 A local install has no public address, and it can still link to your Tico company (**Settings > General > Tico company**,
-with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico models and billing. It shows there as
+with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico Agent Tools and billing. It shows there as
 a local server, with no Open link.
 
 ### Recommended setup
@@ -183,10 +183,10 @@ like the one above.
 **You need** the install above with its computer online, and one model sign-in on that computer: a ChatGPT sign-in for Codex,
 a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No GitHub account, outside Tool or real company data.
 
-1. **Check the AI provider is ready** before any real work. Open **Settings > Status > Health > Details**: **Models** should read "Codex is signed
-   in." (or Claude Code), or "Agents run on Tico models until Claude Code is signed in." while Tico models run the bots
-   meanwhile. "No AI provider is chosen yet" or "No online computer is signed in to your model" means stop and follow
-   [First-result recovery](#first-result-recovery). Runs cost what your provider charges; [Usage](usage.md) shows the estimate.
+1. **Check the AI provider is ready.** Look in **Settings > Providers** for the subscription or key you chose and
+   **Settings > Computers** for an online computer. A Tico Agent Tools connection alone does not supply a model.
+   If the agent is waiting, see [First-result recovery](#first-result-recovery). Runs cost what your provider charges.
+   [Usage](usage.md) shows the estimate.
    With no spending limit set (the default) there is no cap. A bot that reaches an hourly, daily, weekly or monthly limit (its own, its group's or the team's) takes no new work
    ("Paused: over its daily limit") until the period turns over or someone raises it; a run already in progress finishes.
    Runs on a ChatGPT or Claude sign-in count toward a limit too, unless you turn off **Count subscription runs**.

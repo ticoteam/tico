@@ -13,7 +13,7 @@ An agent working in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the
 
 ## Getting started
 
-- [About Tico](about.md): high-level project overview — a company harness focused on GTM and business operations, used in production across 7 companies ($100M+ revenue), plus optional full implementation services.
+- [About Tico](about.md): high-level project overview — a company harness focused on GTM and business operations, used in production across 8 companies ($100M+ revenue), plus optional full implementation services.
 - [Install Tico](install.md): install the server locally or for a team, add computers, get a first result, operate and back it up.
 - [Install Tico with an agent](install-with-an-agent.md): the same install for an AI agent doing it from a shell, with checks.
 - [Try Tico in a minute](demo.md): demo mode with a made-up company, Acme Lights.

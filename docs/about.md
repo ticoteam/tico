@@ -1,6 +1,6 @@
 # About Tico
 
-Tico is not an agent harness — it is a **company harness**.
+Tico helps you align a swarm of agents around one goal. You can see who owns each task, follow the work and decide what needs your approval.
 
 I built Tico to run AI agents across several real companies where we use them every day. Rather than replacing agent runtimes like Claude Code, Codex, Antigravity, or pi, Tico wraps them in the operating structure of a real company: an org chart, shared goals, pipelines, owned tasks, team docs, routines, and human approvals before anything consequential goes out.
 
@@ -12,7 +12,7 @@ Coding agents already have plenty of tools. Most companies struggle with everyth
 
 ## Proven in production, shared with the community
 
-Today, Tico runs in production across **7 companies representing over $100M in combined revenue**.
+Today, Tico runs in production across **8 companies representing over $100M in combined revenue**.
 
 We are sharing it as open-source software under [Apache 2.0](../LICENSE) to see what is helpful to the community and to learn alongside other teams building autonomous companies.
 
