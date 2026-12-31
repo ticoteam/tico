@@ -39,7 +39,8 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Effect: Allow
+          - Sid: AlarmsPublish  # SNS wants an ID on each statement
+            Effect: Allow
             Principal:
               Service: cloudwatch.amazonaws.com
             Action: sns:Publish
@@ -47,7 +48,8 @@ Resources:
             Condition:
               StringEquals:
                 aws:SourceAccount: !Ref AWS::AccountId
-          - Effect: Allow
+          - Sid: SubscriberSubscribes
+            Effect: Allow
             Principal:
               AWS: !Sub "arn:${AWS::Partition}:iam::${SubscriberAccount}:root"
             Action: sns:Subscribe
