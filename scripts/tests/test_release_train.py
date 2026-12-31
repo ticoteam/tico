@@ -2721,6 +2721,31 @@ def test_ops_issues_defaults_to_github_repository_and_token_when_unset():
         assert gh._issues_client() is gh
 
 
+@pytest.mark.parametrize("command", ["step", "promote", "hotfix"])
+def test_nothing_is_released_without_the_ops_issues_token(command, monkeypatch, capsys):
+    """Dec 30: v0.7.2 was tagged and published, and then its blockers could not be read."""
+    asked = []
+    monkeypatch.setattr(rt.GitHub, "call", lambda self, method, path, *a, **k: asked.append((method, path)))
+    env = {
+        "GITHUB_REPOSITORY": "ticoteam/tico",
+        "GITHUB_TOKEN": "code_tok",
+        "OPS_ISSUES_REPO": "ticoteam/tico-internal",
+    }
+    for token in ({}, {"OPS_ISSUES_TOKEN": " "}):
+        assert rt.main([command, "--reason", "r"], env={**env, **token}) == 1
+    assert asked == []
+    assert "OPS_ISSUES_TOKEN is missing" in "".join(capsys.readouterr())
+
+    def expired(self, method, path, *a, **k):
+        asked.append((self.repo, method, path.split("?")[0]))
+        return 401, {"message": "Bad credentials"}, ""
+
+    monkeypatch.setattr(rt.GitHub, "call", expired)
+    assert rt.main([command, "--reason", "r"], env={**env, "OPS_ISSUES_TOKEN": "old"}) == 1
+    assert asked == [("ticoteam/tico-internal", "GET", "issues")]
+    assert "OPS_ISSUES_TOKEN does not work" in "".join(capsys.readouterr())
+
+
 def test_workflows_pass_ops_issues_env_and_use_from_env_in_fallbacks():
     train = yaml.safe_load((rt.ROOT / ".github/workflows/train.yml").read_text())
     guard_step = next(s for s in train["jobs"]["guard"]["steps"] if s.get("id") == "guard")
