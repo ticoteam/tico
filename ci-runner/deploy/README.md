@@ -64,7 +64,7 @@ repository that is made again under the same name is a new one to GitHub: add it
 
 GitHub keeps a job queued for a day when its runner set has no listener, so someone must hear when a service stops.
 Every five minutes `health.py` tells CloudWatch how many services are down, how many runner sets have had jobs but no
-machine, or no word from GitHub, for 15 minutes, and how full the disk is. `health-alarms.yaml` makes the alarms and
+machine, or no word from GitHub, for 8 minutes, and how full the disk is. `health-alarms.yaml` makes the alarms and
 lets the computer's role send the numbers. GitHub does not tell the listener about a job that its runner group may not
 take. Name the public repository, as `OWNER/REPO`, in `/etc/tico-ci/public-repos`, and `health.py` also looks at its
 queue. An alarm also goes off when the computer says nothing, and AWS restarts a computer that hangs:

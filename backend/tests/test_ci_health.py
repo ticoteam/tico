@@ -85,7 +85,13 @@ def test_a_public_job_that_github_never_offers_the_pool_is_found(monkeypatch, ca
     monkeypatch.setattr(health, "output", lambda *command: "active\n" if command[0] == "systemctl" else "")
     assert health.look(["acme"], NOW, ["o/closed", "o/r"])["StuckRunnerSets"] == (1, ["o/r run 3"])
     assert "could not read the queue of o/closed" in capsys.readouterr().err
-    assert not health.passed_over(jobs[1], NOW)
+    assert not health.passed_over(jobs[1], set(), NOW)
+    assert "StuckRunnerSets" not in health.look(["acme"], NOW, ["o/closed"])  # not a false "none"
+
+    # The listener knows of the job, so the pool is only busy.
+    busy = "\n".join([counts(60, 0, 0, "tico-public-8cpu-x64"), counts(30, 3, 2, "tico-public-8cpu-x64")])
+    monkeypatch.setattr(health, "output", lambda *command: "active\n" if command[0] == "systemctl" else busy)
+    assert health.look(["acme"], NOW, ["o/r"])["StuckRunnerSets"] == (0, [])
 
 
 def test_the_numbers_name_what_is_wrong(monkeypatch):

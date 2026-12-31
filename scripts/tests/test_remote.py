@@ -452,6 +452,21 @@ def test_a_run_no_machine_takes_is_cancelled_and_says_so(monkeypatch, tmp_path, 
     assert ('could not cancel' in said) != cancels
 
 
+def test_a_run_that_started_once_is_not_cancelled_when_it_waits_again(monkeypatch):
+    fake_timeline(monkeypatch)
+    said = iter(['in_progress'] + ['queued'] * 40 + ['completed'])
+    asked = []
+
+    def gh(*args, **kwargs):
+        asked.append(args[:2])
+        return json.dumps({'status': next(said), 'conclusion': 'success'})
+
+    monkeypatch.setattr(remote, 'gh', gh)
+    monkeypatch.setattr(remote.subprocess, 'run', lambda *a, **k: pytest.fail('cancelled'))
+    assert remote.wait({'databaseId': 7}) == 'success'
+    assert len(asked) == 42
+
+
 def test_a_run_still_going_after_two_hours_exits_76(monkeypatch, tmp_path, capsys):
     stub_remote(monkeypatch, tmp_path, status='in_progress')
     with pytest.raises(SystemExit) as exit:

@@ -226,7 +226,7 @@ def no_machine(run) -> NoReturn:
 
 def wait(run, overflow=False):
     """The run's conclusion. With `overflow`, None when GitHub did not start it in START_LIMIT and it was cancelled."""
-    last = None
+    last, ran = None, False
     started = _monotonic()
     deadline = started + RUN_LIMIT
     while True:
@@ -240,7 +240,8 @@ def wait(run, overflow=False):
             if move_to_pool(run):
                 return None
             overflow = False
-        if view['status'] != 'in_progress' and _monotonic() - started >= MACHINE_LIMIT:
+        ran = ran or view['status'] == 'in_progress'  # RunsOn starts a run again when it loses the machine
+        if not ran and _monotonic() - started >= MACHINE_LIMIT:
             no_machine(run)
         if _monotonic() >= deadline:
             fail(
