@@ -2289,14 +2289,22 @@ def cmd_notes(gh, base, head):
     return 0
 
 
-def need_issues_token(gh, env):
+def need_ops_issues(gh, env):
     """Stop before anything is tagged, published or installed when the ops issues cannot be read: they hold the release
-    blockers and the approvals. Without their token GitHub answers 404 for a private repository, halfway a release."""
-    if gh.issues_repo != gh.repo and not (env.get("OPS_ISSUES_TOKEN") or "").strip():
-        raise Fail(
-            "the secret OPS_ISSUES_TOKEN is missing, so %s's release blockers and approvals cannot be read. Nothing was"
-            " released. Add the secret, or clear the variable OPS_ISSUES_REPO" % gh.issues_repo
-        )
+    blockers and the approvals. GitHub answers 401 for an expired token, and 404 for a private repository without one."""
+    if gh.issues_repo == gh.repo:
+        return
+    why = "is missing"
+    if (env.get("OPS_ISSUES_TOKEN") or "").strip():
+        try:
+            gh.issues(BLOCKER_LABEL)
+            return
+        except Fail as exc:
+            why = "does not work (%s)" % exc
+    raise Fail(
+        "the secret OPS_ISSUES_TOKEN %s, so %s's release blockers and approvals cannot be read. Nothing was released."
+        " Renew the secret, or clear the variable OPS_ISSUES_REPO" % (why, gh.issues_repo)
+    )
 
 
 def main(argv=None, env=None, now=None):
@@ -2316,7 +2324,7 @@ def main(argv=None, env=None, now=None):
         if args.command == "guard":
             return cmd_guard(gh, env, now)
         if args.command in ("step", "promote", "hotfix"):
-            need_issues_token(gh, env)
+            need_ops_issues(gh, env)
         if args.command == "step":
             return cmd_step(gh, env, now)
         if args.command == "hotfix":
