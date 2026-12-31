@@ -1,0 +1,17 @@
+# Tells CloudWatch how this controller is doing (health.py). tico-ci-health.timer starts it.
+[Unit]
+Description=Tico CI health report
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Not DynamicUser: the message bus refuses such a user, and systemctl then cannot say how a service is.
+User=tico-ci-health
+SupplementaryGroups=systemd-journal
+ExecStart=/opt/tico-ci/now/venv/bin/python /opt/tico-ci/now/health.py
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes

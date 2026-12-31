@@ -1,0 +1,85 @@
+"""Tells CloudWatch how the CI pool's controller is doing. tico-ci-health.timer runs it every five minutes.
+
+The alarms in health-alarms.yaml read these numbers. They live outside this computer, so they also notice when it says
+nothing at all. The names behind a number are in the journal: journalctl -u tico-ci-health."""
+
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+NAMESPACE = "TicoCI"
+STUCK_AFTER = timedelta(minutes=15)
+UNHEARD = ("could not open the scale set", "lost GitHub's messages")  # how the listener says it cannot reach GitHub
+LINES = '"msg":"(counts|' + "|".join(UNHEARD) + ")"
+
+
+def stuck(lines, now):
+    """The runner sets that for STUCK_AFTER had jobs and no machine at all, or could not hear GitHub, from the
+    listener's lines. It writes "counts" as soon as GitHub answers, so only those say that it hears again."""
+    waiting, unheard = {}, {}
+    for line in lines:
+        try:
+            said = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(said, dict) or "set" not in said:
+            continue
+        name, at, what = said["set"], datetime.fromisoformat(said["time"]), said.get("msg", "")
+        if what.startswith(UNHEARD):
+            unheard.setdefault(name, at)
+        if what != "counts":
+            continue
+        unheard.pop(name, None)
+        if said["jobs"] > 0 and said["running"] == 0:
+            waiting.setdefault(name, at)
+        else:
+            waiting.pop(name, None)
+    return sorted({name for since in (waiting, unheard) for name, at in since.items() if now - at >= STUCK_AFTER})
+
+
+def output(*command):
+    # Both commands exit with an error for plain answers too: a service that is down, no line found. Only a real failure
+    # says why. Then nothing is sent, and the alarm for silence goes off.
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    if done.returncode and done.stderr.strip():
+        sys.exit(f"{command[0]} failed: {done.stderr.strip()}")
+    return done.stdout
+
+
+def look(companies, now):
+    """Each number, and the names behind it."""
+    services = [f"tico-ci-{kind}@{name}" for name in companies for kind in ("compute", "listener")]
+    down = [service for service in services if output("systemctl", "is-active", service).strip() != "active"]
+    waiting = []
+    for name in companies:
+        said = output("journalctl", "-u", f"tico-ci-listener@{name}", "--since", "-24h", "-o", "cat", "-g", LINES)
+        waiting += [f"{name}/{one}" for one in stuck(said.splitlines(), now)]
+    disk = shutil.disk_usage("/")
+    return {
+        "ServicesDown": (len(down), down),
+        "StuckRunnerSets": (len(waiting), waiting),
+        "DiskUsedPercent": (round(100 * disk.used / disk.total), []),
+    }
+
+
+def main():
+    import boto3  # the pool's own Python has it, and the tests need none
+    from botocore.utils import InstanceMetadataRegionFetcher
+
+    companies = sorted(folder.name for folder in Path("/etc/tico-ci").iterdir() if folder.is_dir())
+    if not companies:
+        sys.exit("no company in /etc/tico-ci")
+    found = look(companies, datetime.now(timezone.utc))
+    print(json.dumps({name: {"value": value, "which": which} for name, (value, which) in found.items()}))
+    region = InstanceMetadataRegionFetcher(timeout=5, num_attempts=3).retrieve_region()
+    if not region:
+        sys.exit("AWS did not say which region this computer is in, so nothing was sent")
+    data = [{"MetricName": name, "Value": value} for name, (value, _) in found.items()]
+    boto3.client("cloudwatch", region_name=region).put_metric_data(Namespace=NAMESPACE, MetricData=data)
+
+
+if __name__ == "__main__":
+    main()
