@@ -798,7 +798,11 @@ mod tests {
 
     #[test]
     fn a_rejected_download_reports_the_hub_size_limit_only_for_413() {
-        for (status, code) in [(413, "too_large"), (503, "upload_failed"), (0, "upload_failed")] {
+        for (status, code) in [
+            (413, "too_large"),
+            (503, "upload_failed"),
+            (0, "upload_failed"),
+        ] {
             let report = body(&Err(download_error(status)), None, None, str::to_owned);
             assert_eq!(report["ok"], false);
             assert_eq!(report["error"], code);

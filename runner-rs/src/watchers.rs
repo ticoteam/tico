@@ -741,7 +741,10 @@ impl Watchers {
             .save(spec.timeout)
             .map_err(|e| format!("cannot save watcher state: {e}"))?;
         if !saved {
-            self.problem(key, "state exceeds 1 MiB or 1024 files; running without rollback");
+            self.problem(
+                key,
+                "state exceeds 1 MiB or 1024 files; running without rollback",
+            );
         }
         let started = now();
         let Ran {

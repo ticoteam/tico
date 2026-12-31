@@ -12,7 +12,11 @@ use super::{invalid, Files, MAX_FILES, STATE_CAP};
 use crate::isolation;
 
 pub(super) fn name(bytes: &[u8]) -> io::Result<CString> {
-    if bytes.is_empty() || bytes.len() > 255 || matches!(bytes, b"." | b"..") || bytes.contains(&b'/') {
+    if bytes.is_empty()
+        || bytes.len() > 255
+        || matches!(bytes, b"." | b"..")
+        || bytes.contains(&b'/')
+    {
         return Err(invalid());
     }
     CString::new(bytes).map_err(|_| invalid())
@@ -124,7 +128,7 @@ fn entries(dir: &File, limit: usize, saved: Option<&Files>) -> io::Result<Vec<CS
     }
 }
 
-fn regular(dir: &File, entry: &CStr) -> io::Result<File> {
+fn regular(dir: &File, entry: &CStr) -> io::Result<(File, std::fs::Metadata)> {
     let file = File::from(
         isolation::open_at(dir.as_raw_fd(), entry, libc::O_RDONLY | libc::O_NONBLOCK)
             .ok_or_else(io::Error::last_os_error)?,
@@ -133,11 +137,29 @@ fn regular(dir: &File, entry: &CStr) -> io::Result<File> {
     if !info.is_file() || info.nlink() != 1 {
         return Err(invalid());
     }
-    if isolation::identity().is_some_and(|(uid, _)| uid != info.uid()) {
-        // Never hand a different user's file to the bot during recovery.
-        return Err(invalid());
-    }
-    Ok(file)
+    Ok((file, info))
+}
+
+fn bot_owned(info: &std::fs::Metadata) -> bool {
+    isolation::identity().is_none_or(|(uid, _)| uid == info.uid())
+}
+
+// A crash before chown leaves a private supervisor inode in the bot directory.
+// Only allow its removal as an extra, never snapshot or transfer its contents.
+fn interrupted_temp(entry: &CStr, info: &std::fs::Metadata) -> bool {
+    let Some(suffix) = entry.to_bytes().strip_prefix(b".restore-") else {
+        return false;
+    };
+    let Ok(id) = uuid::Uuid::try_parse_ascii(suffix) else {
+        return false;
+    };
+    // SAFETY: geteuid has no preconditions.
+    info.uid() == unsafe { libc::geteuid() }
+        && info.mode() & 0o7777 == 0o600
+        && info.len() <= STATE_CAP
+        && id.get_version_num() == 4
+        && id.get_variant() == uuid::Variant::RFC4122
+        && suffix == id.to_string().as_bytes()
 }
 
 pub(super) fn snapshot(dir: &File) -> io::Result<Option<Files>> {
@@ -148,7 +170,10 @@ pub(super) fn snapshot(dir: &File) -> io::Result<Option<Files>> {
     let mut remaining = STATE_CAP;
     let mut files = Files::new();
     for entry in names {
-        let file = regular(dir, &entry)?;
+        let (file, info) = regular(dir, &entry)?;
+        if !bot_owned(&info) {
+            return Err(invalid());
+        }
         let mut bytes = Vec::new();
         file.take(remaining + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > remaining {
@@ -203,20 +228,28 @@ fn replace(dir: &File, entry: &CStr, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(super) fn restore(dir: &File, files: &Files) -> io::Result<()> {
-    // Allow the program to add as many files as it started with, plus
-    // the temporary file an interrupted replacement may have left behind.
+    // Read one entry past the batch. At most MAX_FILES names can be saved,
+    // so every full batch removes extras even if saved names sort first.
     let limit = 2 * MAX_FILES + 1;
-    let current = entries(dir, limit, Some(files))?;
-    if current.len() > limit {
-        return Err(invalid());
-    }
+    let mut current = entries(dir, limit, Some(files))?;
+    let more = current.len() > limit;
+    current.truncate(limit);
     for entry in &current {
-        regular(dir, entry)?;
+        let (_, info) = regular(dir, entry)?;
+        if !bot_owned(&info) && (files.contains_key(entry) || !interrupted_temp(entry, &info)) {
+            return Err(invalid());
+        }
     }
     for entry in &current {
         if !files.contains_key(entry) {
             remove(dir, entry)?;
         }
+    }
+    if more {
+        dir.sync_all()?;
+        // Journal::recover clears the record only on success. Start the next
+        // pass at the beginning, even if the runner restarts between batches.
+        return Err(io::Error::other("watcher cleanup incomplete; will retry"));
     }
     for (entry, bytes) in files {
         replace(dir, entry, bytes)?;

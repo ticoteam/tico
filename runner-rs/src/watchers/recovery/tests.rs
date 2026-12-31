@@ -178,7 +178,10 @@ fn nested_state_is_left_alone_and_cannot_be_replaced_by_a_saved_file() {
     drop(case.begin());
     assert_eq!(fs::read(&cursor).unwrap(), b"before");
     assert_eq!(fs::read(nested.join("data")).unwrap(), b"updated");
-    assert_eq!(fs::read(case.folder.join("another/extra")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(case.folder.join("another/extra")).unwrap(),
+        b"keep"
+    );
     assert!(!record.exists());
 }
 
@@ -196,4 +199,84 @@ fn oversized_state_remains_usable_without_a_partial_snapshot() {
     drop(journal);
     drop(case.begin());
     assert_eq!(fs::metadata(cursor).unwrap().len(), STATE_CAP + 1);
+}
+
+#[test]
+fn restart_cleans_only_private_restore_temps_left_before_chown() {
+    const ROOT: &str = "TICO_TEST_WATCHER_RESTORE_ROOT";
+    if let Some(root) = std::env::var_os(ROOT) {
+        assert!(isolation::identity().is_some());
+        let root = PathBuf::from(root);
+        let bot = root.join("bot");
+        let state = root.join("private");
+        let folder = bot.join(".state/stock");
+        let open = || Journal::open(&state, "demo", "stock", &bot);
+        let temp = folder.join(format!(".restore-{}", uuid::Uuid::new_v4()));
+        let unrelated = folder.join(".restore-unrelated");
+        for path in [&temp, &unrelated] {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .unwrap()
+                .write_all(b"partial")
+                .unwrap();
+        }
+        let dir = File::open(&folder).unwrap();
+        assert!(directory::snapshot(&dir).is_err());
+        assert!(open().is_err());
+        assert!(temp.exists() && unrelated.exists());
+        fs::remove_file(unrelated).unwrap();
+        assert!(directory::snapshot(&dir).is_err());
+        drop(open().unwrap().unwrap());
+        assert!(!temp.exists());
+        return;
+    }
+
+    // Simulate distinct owners without changing process-wide test settings
+    // or requiring root. The empty snapshot needs no privileged chown.
+    let case = Case::new();
+    let first = case.begin();
+    assert!(first.save(30).unwrap());
+    let record = first.path.clone();
+    drop(first);
+    let uid = fs::metadata(&case.folder).unwrap().uid();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("watchers::recovery::tests::restart_cleans_only_private_restore_temps_left_before_chown")
+        .env(ROOT, &case.top)
+        .env(isolation::UID_ENV, if uid == 1 { "2" } else { "1" })
+        .env_remove(isolation::GID_ENV)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!record.exists());
+}
+
+#[test]
+fn restart_finishes_large_cleanup_before_restoring_the_cursor() {
+    let case = Case::new();
+    let cursor = case.folder.join("cursor");
+    fs::write(&cursor, "original").unwrap();
+    let first = case.begin();
+    assert!(first.save(30).unwrap());
+    let record = first.path.clone();
+    drop(first);
+    fs::write(&cursor, "advanced").unwrap();
+    let extras = 2 * MAX_FILES + 2;
+    for i in 0..extras {
+        File::create(case.folder.join(i.to_string())).unwrap();
+    }
+
+    assert!(case.open().is_err());
+    assert!(record.exists());
+    assert_eq!(fs::read(&cursor).unwrap(), b"advanced");
+    let remaining = fs::read_dir(&case.folder).unwrap().count();
+    assert!((2..=3).contains(&remaining)); // The cursor may fall on either side of the batch.
+
+    drop(case.begin());
+    assert!(!record.exists());
+    assert_eq!(fs::read_dir(&case.folder).unwrap().count(), 1);
+    assert_eq!(fs::read(&cursor).unwrap(), b"original");
 }
