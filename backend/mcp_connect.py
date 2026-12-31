@@ -40,6 +40,7 @@ import time
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import SplitResult, quote, urlencode, urlsplit
 import sqlite3
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 
 import httpx
@@ -533,9 +534,12 @@ def _rpc(
 class _ToolListing(NamedTuple):
     names: list[Json]
     complete: bool
+    observations: list[tuple[int, dict[str, bool]]]
 
 
-def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], _ToolListing | None]:
+def list_tools(
+    tool: Any, token: str, reserve: Callable[[], int | None] | None = None
+) -> tuple[tuple[bool, int | None, str], _ToolListing | None]:
     """Report the check status and the inventory observed within the page and name limits."""
     session: dict[str, str] = {}
     try:
@@ -552,14 +556,17 @@ def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], _To
             session["version"] = version
         _rpc(tool, token, session, "notifications/initialized", notification=True)
         names: list[Json] = []
+        observations: list[tuple[int, dict[str, bool]]] = []
         complete = True
         cursor = ""
         for _ in range(LIST_PAGES):
+            revision = reserve() if reserve is not None else None
             response, answer = _rpc(tool, token, session, "tools/list", {"cursor": cursor} if cursor else {})
             result: object = (answer or {}).get("result")
             if response.status_code >= 300 or not isinstance(result, dict):
                 return (False, response.status_code, "Check failed: tools/list"), None
             page = cast(Json, result)
+            first_name = len(names)
             for item in cast(list[object], page.get("tools") or []):
                 entry = _obj(item)
                 name = entry.get("name")
@@ -572,13 +579,15 @@ def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], _To
                     continue
                 hint = _obj(entry.get("annotations")).get("readOnlyHint")
                 names.append({"name": name, "read_only": hint is True})
+            if revision is not None:
+                observations.append((revision, {t["name"]: t["read_only"] for t in names[first_name:]}))
             following = page.get("nextCursor")
             if not isinstance(following, str) or not following:
                 break
             cursor = following
         else:
             complete = False
-        return (True, 200, "Working"), _ToolListing(names, complete)
+        return (True, 200, "Working"), _ToolListing(names, complete, observations)
     except egress.Blocked:
         return (False, None, "Check failed: address refused"), None
     except Failed as exc:
@@ -594,7 +603,6 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             "SELECT * FROM credentials WHERE tool_id=? AND ciphertext IS NOT NULL ORDER BY access_level, id", (tool_id,)
         ).fetchall()
         stored = [(k, None if k["kind"] == OAUTH else vault.cipher.decrypt(c, k)) for k in keys]
-        revision = _reserve_listing(c, tool) if stored else 0
     if not stored:
         raise Problem(
             "check",
@@ -603,6 +611,10 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             + f" in Library > Apps > {tool['name']}",
             409,
         )
+
+    def reserve() -> int | None:
+        return start_listing(store, tool)
+
     results: list[tuple[Any, bool, int | None, str]] = []
     listed: _ToolListing | None = None
     for key, secret in stored:
@@ -612,7 +624,7 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             except Failed as exc:
                 results.append((key, False, 401 if isinstance(exc, SignInNeeded) else None, exc.reason))
                 continue
-        (ok, code, text), listing = list_tools(tool, secret)
+        (ok, code, text), listing = list_tools(tool, secret, reserve if listed is None else None)
         if ok and listing is not None and listed is None:
             listed = listing
         results.append((key, ok, code, text))
@@ -637,10 +649,13 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             rows.append(row | {"ok": ok})
         current = _same_tool(c, tool)
         inventory = _listed(current) if current else {}
-        if listed is not None and current:
-            # Even a delayed check may have observed names omitted by a newer capped check.
-            hints = {t["name"]: t["read_only"] for t in listed.names}
-            hints_changed = _apply_read_hints(current, inventory, revision, [(listed.complete, hints)])
+        if listed is not None and listed.observations and current:
+            # A complete scan can withdraw omissions as of its first page. Explicit hints use each page's order.
+            revision = listed.observations[0][0]
+            hints_changed = False
+            for page_revision, hints in listed.observations:
+                complete = listed.complete and page_revision == revision
+                hints_changed |= _apply_read_hints(current, inventory, page_revision, [(complete, hints)])
             newer_check = revision > inventory.get("check_revision", 0)
             if newer_check:
                 tool_names: list[str] = [t["name"] for t in listed.names]
@@ -882,7 +897,7 @@ def view(c: Any, tool: Any, keys: list[Any]) -> Json | None:
         "transport": tool["mcp_transport"] or "http",
         "auth": "oauth" if meta else "token",
         "header": tool["auth_scheme"][7:] if (tool["auth_scheme"] or "").startswith("header:") else "Authorization",
-        "tools": len(names) if listed else None,
+        "tools": len(names) if "names" in listed else None,
         "read_only": len(_strs(listed.get("read_only"))),
         "names": names[:NAMES_MAX],
         "read_only_names": _strs(listed.get("read_only"))[:NAMES_MAX],

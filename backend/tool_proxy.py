@@ -815,11 +815,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     url += ('?' + query) if query else ''
     target = httpx.URL(url).copy_with(host=target.host)
     revision = None
-    if listings and mcp:
-        try:
-            revision = await loop().run_in_executor(None, mcp_connect.start_listing, store, tool)
-        except sqlite3.Error:
-            LOG.warning('Could not reserve MCP listing order for tool %s', tool_id)
     client = httpx.AsyncClient(
         transport=getattr(app.state, 'tool_proxy_transport', None),
         timeout=TIMEOUT,
@@ -827,19 +822,29 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         trust_env=False,
         verify=outbound_tls.context(trust_env=False),
     )
-    forward = lambda key: client.send(
-        client.build_request(
-            method,
-            target,
-            headers=[
-                ('Host', host),
-                *outgoing_headers(request, tool, credential, key, got['where'], auth['headers'] if auth else None),
-            ],
-            content=b''.join(chunks),
-            extensions={'sni_hostname': sni},
-        ),
-        stream=True,
-    )
+
+    async def forward(key):
+        nonlocal revision
+        if listings and mcp:
+            revision = None
+            try:
+                revision = await loop().run_in_executor(None, mcp_connect.start_listing, store, tool)
+            except sqlite3.Error:
+                LOG.warning('Could not reserve MCP listing order for tool %s', tool_id)
+        return await client.send(
+            client.build_request(
+                method,
+                target,
+                headers=[
+                    ('Host', host),
+                    *outgoing_headers(request, tool, credential, key, got['where'], auth['headers'] if auth else None),
+                ],
+                content=b''.join(chunks),
+                extensions={'sni_hostname': sni},
+            ),
+            stream=True,
+        )
+
     try:
         upstream = await forward(key)
         if upstream.status_code == 401 and credential['kind'] == 'oauth':

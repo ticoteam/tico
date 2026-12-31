@@ -207,6 +207,20 @@ def test_a_token_only_server_is_offered_a_token_and_reaches_a_run_through_the_pr
     assert [i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN"] == [TOKEN]
 
 
+def test_a_failed_first_listing_leaves_the_inventory_unknown(api, server, monkeypatch):
+    server()
+    vendor_rpc = mcp_connect._rpc
+
+    def fail_list(tool, key, session, method, *args, **kwargs):
+        if method == "tools/list":
+            return httpx.Response(502), None
+        return vendor_rpc(tool, key, session, method, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_connect, "_rpc", fail_list)
+    made = post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    assert get(api, "api-tools/" + made["id"])["mcp"]["tools"] is None
+
+
 def test_an_oauth_server_with_registration_signs_in_and_its_tokens_never_leave_the_server(api, server):
     fake = server(oauth=True, dcr=True, token=None)
     found = post(api, "mcp-tools/probe", {"url": MCP})
@@ -244,7 +258,11 @@ def test_an_oauth_server_with_registration_signs_in_and_its_tokens_never_leave_t
     assert "acme-synthetic-access-1" not in r.text
 
 
-def test_an_ending_access_token_is_refreshed_on_the_server_and_a_refused_refresh_asks_to_sign_in_again(api, server):
+def test_an_ending_access_token_is_refreshed_on_the_server_and_a_refused_refresh_asks_to_sign_in_again(
+    api, server, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
     fake = server(oauth=True, dcr=True, token=None)
     post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "oauth"})
     query, code = fake.authorize(post(api, "api-tools/acme-errors/sign-in", {})["authorize_url"])
@@ -267,8 +285,33 @@ def test_an_ending_access_token_is_refreshed_on_the_server_and_a_refused_refresh
     assert r.status_code == 200 and fake.seen[-1][3] == "Bearer acme-synthetic-access-2"
     # The server ends the token early: the proxy refreshes once and sends the call again.
     fake.issued = set()
-    r = mcp_call(api, servers[0], token, "tools/list")
+    waiting, resume = threading.Event(), threading.Event()
+    access_token = mcp_connect.access_token
+
+    def pause_retry(*args, **kwargs):
+        key = access_token(*args, **kwargs)
+        if kwargs.get("force"):
+            waiting.set()
+            assert resume.wait(10)
+        return key
+
+    def list_page():
+        return mcp_call(api, servers[0], token, "tools/list", {"cursor": "page-2"})
+
+    monkeypatch.setattr(mcp_connect, "access_token", pause_retry)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        retry = pool.submit(list_page)
+        try:
+            assert waiting.wait(10)
+            assert list_page().status_code == 200
+            fake.unhinted = {"get_error"}
+        finally:
+            resume.set()
+        r = retry.result(timeout=10)
     assert r.status_code == 200 and fake.seen[-1][3] == "Bearer acme-synthetic-access-3"
+    with store.read() as c:
+        tool = c.execute("SELECT * FROM tools WHERE id='acme-errors'").fetchone()
+        assert "get_error" not in mcp_connect.vendor_read_only(tool)
     # The server will not refresh any more: the run is told to sign in again, and so is the tool's page.
     fake.refreshes = set()
     age(1)
@@ -430,6 +473,49 @@ def test_a_delayed_mcp_listing_or_check_cannot_restore_a_withdrawn_hint(api, ser
                 event.set()
         first.result(timeout=10)
         second.result(timeout=10)
+
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    before = len(fake.seen)
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 403
+    assert len(fake.seen) == before
+
+
+@pytest.mark.parametrize("pause_after", ["initialize", "tools/list"])
+def test_a_check_withdrawal_observed_after_a_proxy_listing_takes_effect(api, server, monkeypatch, pause_after):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend import tool_proxy
+
+    fake = server()
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+
+    waiting, resume = threading.Event(), threading.Event()
+    vendor_rpc = mcp_connect._rpc
+
+    def pause_check(tool, key, session, method, *args, **kwargs):
+        result = vendor_rpc(tool, key, session, method, *args, **kwargs)
+        if method == pause_after and not waiting.is_set():
+            waiting.set()
+            assert resume.wait(10)
+        return result
+
+    def check():
+        assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+
+    monkeypatch.setattr(mcp_connect, "_rpc", pause_check)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(check)
+        try:
+            assert waiting.wait(10)
+            assert mcp_call(api, servers[0], token, "tools/list", {"cursor": "page-2"}).status_code == 200
+            assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 200
+            fake.unhinted = {"get_error"}
+        finally:
+            resume.set()
+        future.result(timeout=10)
 
     tool_proxy.READ_ONLY_TOOLS.clear()
     before = len(fake.seen)
