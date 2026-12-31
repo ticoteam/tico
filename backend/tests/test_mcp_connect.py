@@ -523,22 +523,32 @@ def test_a_check_withdrawal_observed_after_a_proxy_listing_takes_effect(api, ser
     assert len(fake.seen) == before
 
 
-@pytest.mark.parametrize(("cap", "limit"), [("LIST_PAGES", 1), ("NAMES_MAX", 2)])
-def test_a_capped_check_preserves_saved_hints_for_omitted_names(api, server, monkeypatch, cap, limit):
+@pytest.mark.parametrize(
+    ("page_limit", "status", "forwarded"),
+    [pytest.param(1, 200, 2, id="unfinished-scan"), pytest.param(2, 403, 0, id="complete-over-display-limit")],
+)
+def test_a_check_revokes_omitted_hints_only_after_reading_every_page(
+    api, server, monkeypatch, page_limit, status, forwarded
+):
     from backend import tool_proxy
 
     fake = server()
+    monkeypatch.setattr(mcp_connect, "NAMES_MAX", 2)
     post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
     put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
     items, servers = runtime(api, run(api))
     token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 200
 
     fake.hidden = {"get_error"}
-    monkeypatch.setattr(mcp_connect, cap, limit)
+    monkeypatch.setattr(mcp_connect, "LIST_PAGES", page_limit)
     assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+    assert get(api, "api-tools/acme-errors")["mcp"]["names"] == ["list_errors", "resolve_error"]
+    before = len(fake.seen)
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == status
     tool_proxy.READ_ONLY_TOOLS.clear()
-    response = mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"})
-    assert response.status_code == 200
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == status
+    assert len(fake.seen) == before + forwarded
 
 
 def test_a_check_records_a_withdrawal_beyond_the_display_inventory_limit(api, server, monkeypatch):

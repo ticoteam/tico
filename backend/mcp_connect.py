@@ -580,8 +580,6 @@ def list_tools(
                     page_hints[name] = read_only
                 if len(names) < NAMES_MAX:
                     names.append({"name": name, "read_only": read_only})
-                else:
-                    complete = False
             if revision is not None:
                 observations.append((revision, page_hints))
             following = page.get("nextCursor")
