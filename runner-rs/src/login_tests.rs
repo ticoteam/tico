@@ -1857,6 +1857,62 @@ fn a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login() {
             );
         }
     }
+
+    // Restart with no choices yet. Even a key already on disk must not run the CLI.
+    std::fs::remove_file(&auth).unwrap();
+    std::fs::remove_file(&computer).unwrap();
+    let sign = crate::signin::SignIn::new(&root.join("projects"));
+    let disabled = || Some(std::collections::HashSet::from([String::from("codex")]));
+    let fetch = || rt.block_on(sign.team_model_keys(&runner.client, "codex"));
+    let login = || rt.block_on(sign.key_login("codex", &root.join("bin/codex")));
+    let before = key_logins();
+    let offered = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-policy-0123456789","source":"computer"}]}"#;
+    *reply.lock().unwrap() = offered.into();
+    sign.set_key_policy(None);
+    let pending = fetches();
+    assert!(!fetch());
+    assert_eq!(fetches(), pending);
+    assert!(!computer.exists());
+    std::fs::write(&team, "OPENAI_API_KEY=sk-cached-0123456789\nKEEP=me\n").unwrap();
+    assert!(!login());
+
+    // Off still permits revocation. An empty list removes the cached key alone.
+    sign.set_key_policy(disabled());
+    assert!(!login());
+    assert_eq!(key_logins(), before);
+    assert!(!auth.exists());
+    *reply.lock().unwrap() = r#"{"credentials":[]}"#.into();
+    sign.refresh_now("codex");
+    assert!(fetch());
+    assert!(!read_env(&team).contains_key("OPENAI_API_KEY"));
+    assert_eq!(read_env(&team)["KEEP"], "me");
+
+    // The hub sees the request while off. Switching on must bypass the retry delay.
+    *reply.lock().unwrap() = offered.into();
+    sign.refresh_now("codex");
+    let fetched = fetches();
+    assert!(!fetch());
+    assert_eq!(fetches(), fetched + 1);
+    assert!(!computer.exists());
+    sign.set_key_policy(Some(Default::default()));
+    assert!(fetch());
+    assert_eq!(fetches(), fetched + 2);
+    assert_eq!(
+        read_env(&computer)["OPENAI_API_KEY"],
+        "sk-policy-0123456789"
+    );
+    assert!(login());
+    assert_eq!(key_logins(), before + 1);
+    assert!(auth.exists());
+
+    // Explicit clear also logs out the key while the command is off.
+    sign.set_key_policy(disabled());
+    *reply.lock().unwrap() = cleared.into();
+    sign.refresh_now("codex");
+    assert!(fetch());
+    assert!(sign.signed_out("codex") && !auth.exists());
+    assert!(!read_env(&computer).contains_key("OPENAI_API_KEY"));
+    assert_eq!(key_logins(), before + 1);
 }
 
 #[test]

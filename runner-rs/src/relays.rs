@@ -293,10 +293,15 @@ pub fn poll(runner: &Arc<Runner>) {
                         let runtimes: Vec<String> = runtimes.into_iter().collect();
                         // The lock may be held over a slow version check: waited for off the async workers.
                         let wanted = tools.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            wanted.lock().unwrap().want(&runtimes, &default)
+                        if let Ok(policy) = tokio::task::spawn_blocking(move || {
+                            let mut tools = wanted.lock().unwrap();
+                            tools.want(&runtimes, &default);
+                            tools.key_policy()
                         })
-                        .await;
+                        .await
+                        {
+                            me.sign_in.set_key_policy(policy);
+                        }
                         harness.rows = shared.then_some(rows);
                     }
                 }
@@ -308,7 +313,7 @@ pub fn poll(runner: &Arc<Runner>) {
                 harness
                     .relay
                     .get_or_insert_with(crate::harness_tools::Relay::new)
-                    .tick(&tools, &me.client, busy, ask)
+                    .tick(&tools, &me.client, &me.sign_in, busy, ask)
                     .await
             }
             .await;

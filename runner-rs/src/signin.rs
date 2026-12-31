@@ -4,7 +4,7 @@
 //! `secrets/_shared.env`, or the key the company gave every computer (`secrets/_team_model.env`). The runner fetches
 //! the two from the app and asks again every KEY_REFRESH, so a key replaced or cleared elsewhere reaches it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
@@ -84,6 +84,8 @@ pub fn read_env(path: &Path) -> Env {
 pub struct SignIn {
     secrets: PathBuf,
     asked: Mutex<HashMap<String, Instant>>,
+    // None until both the assignments and the owner's choices have arrived.
+    disabled_keys: Mutex<Option<HashSet<String>>>,
     key_tried: Mutex<HashMap<(String, u64), Instant>>,
     rejected: Mutex<HashMap<RefusalKey, Rejection>>,
     /// Set when a rejection is recorded or cleared: the loop sends a heartbeat at once.
@@ -142,6 +144,7 @@ impl SignIn {
         SignIn {
             secrets: projects_dir.join("secrets"),
             asked: Mutex::new(HashMap::new()),
+            disabled_keys: Mutex::new(Some(HashSet::new())),
             key_tried: Mutex::new(HashMap::new()),
             rejected: Mutex::new(HashMap::new()),
             dirty: Default::default(),
@@ -489,6 +492,40 @@ impl SignIn {
             .is_some_and(|(_, source)| source == "shared")
     }
 
+    /// Only automatic sign-in follows the computer's switches. Manual sign-in and key removal stay available.
+    pub fn set_key_policy(&self, disabled: Option<HashSet<String>>) {
+        // Publish under the same lock as file changes and the start of a key login.
+        let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prior = self.disabled_keys.lock().unwrap();
+        if *prior == disabled {
+            return;
+        }
+        if let Some(off) = &disabled {
+            for runtime in crate::harness_tools::runtimes() {
+                if !off.contains(&runtime)
+                    && prior.as_ref().is_none_or(|old| old.contains(&runtime))
+                {
+                    self.refresh_now(&runtime);
+                    self.retry_key_login(&runtime);
+                }
+            }
+        }
+        let ready = disabled.is_some();
+        *prior = disabled;
+        drop(prior);
+        if ready {
+            crate::readiness::request_probe();
+        }
+    }
+
+    fn automatic_key(&self, runtime: &str) -> bool {
+        self.disabled_keys
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|off| !off.contains(runtime))
+    }
+
     /// Ask the app for `runtime`'s key at the next call, not after the wait: it changed there.
     pub fn refresh_now(&self, runtime: &str) {
         self.asked.lock().unwrap().remove(runtime);
@@ -512,7 +549,11 @@ impl SignIn {
     pub async fn team_model_keys(&self, client: &Client, runtime: &str) -> bool {
         let names = headless_names(runtime);
         let (changes, changing) = self.key_changes(runtime);
-        if names.is_empty() || self.no_key(runtime) || changing {
+        if names.is_empty()
+            || self.no_key(runtime)
+            || changing
+            || self.disabled_keys.lock().unwrap().is_none()
+        {
             return false;
         }
         let wait = match self.key_source(runtime) {
@@ -614,6 +655,10 @@ impl SignIn {
             let Some(keys) = given.remove(source).flatten() else {
                 continue;
             };
+            // A withdrawal still applies while off. Never install a newly supplied key in that state.
+            if !keys.is_empty() && !self.automatic_key(runtime) {
+                continue;
+            }
             match self.replace_keys(file, &names, &keys) {
                 Ok(false) => {}
                 Ok(true) if keys.is_empty() => {
@@ -695,7 +740,7 @@ impl SignIn {
     /// again for KEY_LOGIN_RETRY unless the key or the CLI's home changes.
     pub async fn key_login(&self, runtime: &str, executable: &Path) -> bool {
         let args = crate::harness_tools::caps(runtime).api_key_login;
-        if args.is_empty() {
+        if args.is_empty() || !self.automatic_key(runtime) {
             return false;
         }
         let Some((name, key)) = self.headless_secret(runtime) else {
@@ -729,7 +774,7 @@ impl SignIn {
         let _running = {
             let mut running = self.keys.lock().unwrap_or_else(|e| e.into_inner());
             // A key change running for this runtime checks its new key itself and puts it in place.
-            if self.no_key(runtime) || self.key_changes(runtime).1 {
+            if self.no_key(runtime) || self.key_changes(runtime).1 || !self.automatic_key(runtime) {
                 return false;
             }
             *running.entry(runtime.to_string()).or_default() += 1;
