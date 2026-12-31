@@ -155,10 +155,10 @@ card before choosing **Continue** or **Skip**.
 
 The first run is a short chat with Tico ([First-run setup](onboarding.md)).
 
-1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your AI.** One card with every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
-   Anthropic key. We recommend a subscription, plus an OpenRouter key for quick decisions (Decide) and models your
-   subscription doesn't cover. Connect what you have, then **Continue**; or **Skip** to open Tico right away and connect
+1. **Welcome.** "Hi, I'm Tico. Give me a goal and I’ll help split the work among your agents. You can see who owns each task and what needs your approval."
+2. **Connect your AI.** Choose one subscription or API key to start. You can add more later.
+   Press **Connect** beside Claude, ChatGPT or Gemini, or use an OpenRouter, OpenAI or Anthropic key.
+   Press **Continue** when you’re ready. You can also choose **Skip** to open Tico right away and connect
    a model later: a plan or key in **Settings > Providers**, or a local model through an OpenClaw or Hermes agent
    ([how to do each](onboarding.md#connecting-a-model-after-skip)). A sign-in needs an online computer: the quick
    start has one (*Server computer*), and the card waits for it while it starts. After `--no-runner`, add one first under

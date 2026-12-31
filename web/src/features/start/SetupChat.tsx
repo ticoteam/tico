@@ -35,9 +35,9 @@ const ConnectPlan = lazyRetry(() => import('@/features/settings/exports').then((
 const ConnectGoogle = lazyRetry(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
 
 const TICO = 'bot:tico';
-const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
+const WELCOME = "Hi, I'm Tico. Give me a goal and I’ll help split the work among your agents. You can see who owns each task and what needs your approval.";
 const FAILED = 'That did not go through. Try again.';
-const PLANQ = 'Connect your AI. We recommend a subscription, plus an OpenRouter key for quick decisions and other models.';
+const PLANQ = 'Connect your AI. Choose one subscription or API key to start. You can add more later.';
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
 const GUIDES = 'https://github.com/ticoteam/tico/blob/main/docs';

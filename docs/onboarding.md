@@ -4,14 +4,12 @@ The first time the owner opens a new company, Tico sets it up with them in its o
 computer, Tico's card on a phone (`web/src/features/start/SetupChat.tsx`). Nothing runs before a plan is connected, so Tico's first lines are the app's own, each with its card
 in the chat:
 
-1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your AI.** One card lists every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
-   Anthropic key. **Connect** beside a subscription starts its sign-in; beside a key it takes the key. Connect as many as
-   you like, then **Continue**. A subscription is what we recommend: it runs your agents' model calls, which leaves your
-   credit for cloud compute and optional Tico services. An OpenRouter key runs the models no subscription covers and
-   answers Decide's questions when no Agent Tools key, TypeSafe key, `TICO_DECIDE_*` setting or company Anthropic or OpenAI
-   key does ([configuration](configuration.md)). With nothing connected the button is **Skip**: it opens Tico right
-   away, without the email and tools steps, and says how to [connect a model later](#connecting-a-model-after-skip).
+1. **Welcome.** "Hi, I'm Tico. Give me a goal and I’ll help split the work among your agents. You can see who owns each task and what needs your approval."
+2. **Connect your AI.** Choose one subscription or API key to start. You can add more later.
+   Press **Connect** beside your Claude, ChatGPT or Gemini subscription to sign in, or beside OpenRouter,
+   OpenAI or Anthropic to enter a key. Press **Continue** when you’re ready. An OpenRouter key can also
+   cover other models and quick decisions ([configuration](configuration.md)). Choose **Skip** to open Tico
+   without the email and tools steps and [connect a model later](#connecting-a-model-after-skip).
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
    still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
    A sign-in that fails offers Try again or its token pasted instead, and every other way stays offered.
