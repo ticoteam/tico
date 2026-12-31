@@ -149,7 +149,11 @@ installer's environment, and the installer never prints them:
 
 ### The setup chat
 
-The first run is a short chat with Tico, the same on every install ([First-run setup](onboarding.md)):
+Already planned your team on [tico.dev](https://tico.dev)? Choose **Go live** and **Download JSON** on the site.
+On a new self-hosted server, the owner can [import the plan](onboarding.md#from-a-brief) on the **Connect your AI**
+card before choosing **Continue** or **Skip**.
+
+The first run is a short chat with Tico ([First-run setup](onboarding.md)).
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
 2. **Connect your AI.** One card with every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or

@@ -55,7 +55,17 @@ Tico starts setting the company up as soon as one of these is done:
 
 ### From a brief
 
-A company started from the site arrives with a brief: its goal, plan, people, owners (each with a goal, plan, agents
+On a new self-hosted server you can bring your plan from [tico.dev](https://tico.dev).
+
+1. On the site, choose **Go live** and **Download JSON**. Keep the file private.
+2. Sign in as the owner. On the **Connect your AI** card, choose **Import plan** before **Continue** or **Skip**.
+3. Choose `tico-company.json` and review the company, goal and team. **Cancel** keeps the file on your device.
+   **Import** saves it to your server. Only import a plan you trust. Once saved, it can’t be replaced.
+4. When you see **Your team is ready**, connect your AI to run the agents. You can also skip and connect later.
+
+A reference-only `tico-draft.json` or a legacy YAML file won’t import. A Tico Cloud plan arrives through signup.
+
+The brief includes the goal, plan, people, owners (each with a goal, plan, agents
 and a first draft), rules, limits and tools (`backend/setup_brief.py` checks it; unknown keys are refused). The cell
 stages it at `add` (`--brief`, [cell](cell.md#companies)), or the owner gives it once with `POST /api/v2/setup/brief`
 before setup is finished (the same brief again is a no-op; a different one, or any after the finish, is a 409). It
@@ -88,8 +98,7 @@ setup record until the owner's finish clears it; that finish only says they are 
 is owed, nothing asks Tico (Search's Ask Tico opens setup instead). The pages stay usable beside it. Once it is done,
 **Set up** on the Company page asks Tico to set up the rest in its chat. GitHub is connected from Library › Apps › GitHub.
 
-Tico no longer drafts or imports a whole chart: the company file, the team builder and its suggestions, and the starter
-charts are gone. An install upgraded from a release that had them keeps every bot, seat and group it made, and a bot
+Tico retired the old company file, team builder and starter charts. An install upgraded from a release that had them keeps every bot, seat and group it made, and a bot
 whose template the catalog no longer ships keeps working from the card it was built from.
 
 The implementation is `backend/onboarding.py` (the record, creating the built-ins), `web/src/features/start/` (the

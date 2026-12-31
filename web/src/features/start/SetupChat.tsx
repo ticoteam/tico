@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { Message, MessageBones, type ChatMessage } from '@/conversation';
-import { meQuery } from '@/data';
+import { configQuery, meQuery, selfHosted } from '@/data';
 import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
@@ -16,6 +16,7 @@ import { Link } from '@/kit/Link';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { ReadFault } from '@/pagekinds';
 import { setupQuery, type KeyKind, type SetupRecord } from './queries';
+import { PlanImport } from './PlanImport';
 import { ToolsPick } from './ToolsPick';
 import { keepTranscript } from './transcript';
 import './start.css';
@@ -70,7 +71,7 @@ interface Line {
   text: string;
   card?: ReactNode;
 }
-type Me = { id: string; email?: string };
+type Me = { id: string; email?: string; role?: string };
 
 export function SetupChat() {
   const record = useQuery(setupQuery);
@@ -117,6 +118,7 @@ function useTouchLine(): string {
 }
 
 function Chat({ me, record }: { me: Me; record: SetupRecord }) {
+  const config = useQuery(configQuery);
   const subs = useQuery(subscriptionsQuery);
   const providers = useQuery(providersQuery);
   const openRouter = !!providers.data?.openrouter_connected;
@@ -137,11 +139,12 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   // Set up without any AI: the questions after it are for agents that can run, so Tico goes live at once.
   const known = !subs.isPending && !providers.isPending;
   const later = passed && known && !names.length;
+  const canImport = me.role === 'owner' && selfHosted(config.data) && record.needed && !record.completed && !briefed;
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
     card: !passed ? (
-      <AiCard ready={ready.map((s) => rowOf(s.kind))} openRouter={openRouter} any={names.length > 0} onNext={() => skip('plan')} />
+      <AiCard canImport={canImport} ready={ready.map((s) => rowOf(s.kind))} openRouter={openRouter} any={names.length > 0} onNext={() => skip('plan')} />
     ) : known ? (
       <Done title={names.join(', ') || 'Your AI'} sub="Connected" skipped={!names.length} />
     ) : null,
@@ -263,7 +266,7 @@ function useNoComputer(): boolean {
 /** Every way to connect an AI, a row each: a subscription signed in on a computer (ConnectPlan: retry, or paste its token,
     when that fails), or an API key, which needs no computer. A row is done once the server says it is ready, and the
     card stays until Continue, so more than one can be connected. */
-function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; openRouter: boolean; any: boolean; onNext: () => void }) {
+function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: boolean; ready: readonly string[]; openRouter: boolean; any: boolean; onNext: () => void }) {
   const { data } = useQuery(subscriptionsQuery);
   const noComputer = useNoComputer();
   const [open, setOpen] = useState<SignInKind | KeyKind | null>(null);
@@ -314,6 +317,7 @@ function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; 
         </span>
       )}
       <div className="setup-acts">
+        <PlanImport allowed={canImport && (!open || has(open))} />
         <Button variant={any ? 'primary' : undefined} onClick={onNext}>
           {any ? 'Continue' : 'Skip'}
         </Button>

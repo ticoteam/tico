@@ -117,6 +117,25 @@ export async function finishSetup(): Promise<void> {
   ]);
 }
 
+/** Keep the file local to the preview until the owner confirms. Only the server's setup record is cached.
+    A 409 rereads the plan saved by another tab. Never include the file or a server echo of it in an error. */
+export async function importPlan(brief: unknown): Promise<string | null> {
+  try {
+    await write<SetupRecord>({
+      key: SETUP,
+      wait: true,
+      optimistic: (current: SetupRecord | undefined) => current,
+      send: (idem) => api.post<SetupRecord>('/api/v2/setup/brief', { brief }, { idempotencyKey: idem }),
+      settle: (_current, answer) => answer,
+    });
+    return null;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) return 'This company already has a plan or has finished setup. Nothing was replaced.';
+    if (err instanceof ApiError && [400, 413, 422].includes(err.status)) return 'Tico couldn’t use this plan. Check it on tico.dev and download a new copy.';
+    return 'Couldn’t confirm the import. Check your connection and retry the same plan.';
+  }
+}
+
 /** The answer to "What tools do you use?": the names picked, or skipped. Shown once the server has it (a name that looks
     like a key is refused, 422 `looks_like_key`, and nothing is kept); its answer is the whole record. */
 export function saveTools(named: { id: string; name: string; row: ToolRow }[], skip: boolean): Promise<SetupRecord> {

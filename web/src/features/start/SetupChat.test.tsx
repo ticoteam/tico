@@ -337,6 +337,86 @@ describe('Setup in Tico’s chat, for a company started here', () => {
   });
 });
 
+describe('Import a website plan', () => {
+  const path = '/api/v2/setup/brief';
+  const plan = {
+    version: 1, company: { name: 'Acme Lights', about: '', site: null }, goal: 'Win three orders',
+    plan: { source: 'draft', file: null, text: null, bets: [{ name: 'Catering', why: '' }] },
+    owners: [{ bet: 0, title: 'Account Manager', goal: 'Grow', who: 'agent', approver: 'you', plan: [], agents: [{ name: 'Writer', job: 'Draft' }], draft: null }],
+    limits: [], tools: ['Email'], people: [], rules: ['Only drafts'], ai: null,
+  };
+  async function choose(data: unknown) {
+    const file = new File([JSON.stringify(data)], 'tico-company.json', { type: 'application/json' });
+    fireEvent.change(await screen.findByLabelText('Plan from tico.dev'), { target: { files: [file] } });
+  }
+
+  it('previews locally, cancels, and saves only on confirmation without starting agents or losing the plan on reload', async () => {
+    serve(FRESH, NONE);
+    answers['POST ' + path] = () => {
+      held = { ...held, brief: { given: true, applied: false } };
+      return { body: held };
+    };
+    const view = show();
+    await choose(plan);
+    await screen.findByText('Acme Lights');
+    expect(screen.getByText(/Account Manager/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent('POST', path)).toHaveLength(0);
+    await choose(plan);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+    await screen.findByText(/^Your team is ready/);
+    expect(sent('POST', path).map((c) => c.body)).toEqual([{ brief: plan }]);
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
+    expect(JSON.stringify(localStorage)).not.toContain('Win three orders');
+    view.unmount();
+    queryClient.removeQueries({ queryKey: ['setup'] });
+    show();
+    await screen.findByText(/^Your team is ready/);
+    expect(screen.queryByLabelText('Plan from tico.dev')).toBeNull();
+  });
+
+  it('keeps reference drafts and other files local and recovers from a server refusal', async () => {
+    serve(FRESH, NONE);
+    answers['POST ' + path] = refusal(422, 'validation', 'private-file-contents');
+    show();
+    await choose({ ...plan, version: undefined, extra: 'private-file-contents' });
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent('POST', path)).toHaveLength(0);
+    await choose(plan);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText(/private-file-contents/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByRole('button', { name: 'Import plan' })).toBeTruthy();
+    expect(sent('POST', path)).toHaveLength(1);
+  });
+
+  it('rereads a concurrent import without overwriting the other plan', async () => {
+    serve(FRESH, NONE);
+    answers['POST ' + path] = () => {
+      held = { ...held, brief: { given: true, applied: false } };
+      return refusal(409, 'conflict', 'already set');
+    };
+    show();
+    await choose(plan);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Import' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await screen.findByText(/^Your team is ready/);
+    expect(sent('POST', path)).toHaveLength(1);
+  });
+
+  it.each(['invited', 'own'])('leaves the hosted plan alone on %s servers', async (hosted) => {
+    serve(FRESH, NONE);
+    queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme', hosted, onboarding_needed: true } as never);
+    show();
+    await screen.findByRole('button', { name: 'Skip' });
+    expect(screen.queryByLabelText('Plan from tico.dev')).toBeNull();
+  });
+});
+
 describe('Setup for a company given a brief', () => {
   it('opens on connecting its AI, never asks for tools, and goes live after Gmail', async () => {
     let saved = false;
