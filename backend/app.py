@@ -588,8 +588,10 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         workers.on_stop("repository_sync", app.state.github_app.repository_stop.set)
         workers.on_stop("live_meeting_routing", app.state.live_meeting_routing.stop)
 
-        # Work no request depends on runs beside the server; initialization and the restart repairs stay above.
         from . import start_jobs
+
+        # The owner can finish setup as soon as we serve. After that a staged brief would be discarded.
+        start_jobs.ingest_setup_brief(store, telemetry)
 
         # TICO_START_JOBS=inline (the tests, conftest.py) runs them before serving, as a start did before.
         if os.environ.get("TICO_START_JOBS") == "inline":

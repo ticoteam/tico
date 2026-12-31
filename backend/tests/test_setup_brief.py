@@ -6,11 +6,12 @@ invites, drafts waiting for approval, rules, limits and tools. One refused item 
 import copy
 import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 
-from backend import setup_brief, setup_brief_apply, usage, usage_limits
+from backend import setup_brief, setup_brief_apply, start_jobs, usage, usage_limits
 from backend.store import H, Problem
 from backend.tests.helpers.goal_manager import BASE
 from backend.tests.helpers.onboarding import as_person, environment, machine, signed_in  # noqa: F401
@@ -140,6 +141,26 @@ def test_the_brief_cell_add_staged_is_kept_at_the_first_start_and_its_file_remov
         staged.write_text(json.dumps({**BRIEF, "goal": "Something else"}))
         assert setup_brief_apply.ingest(c, staged) is False
         assert not staged.exists() and setup_brief_apply.held(c)["brief"]["goal"] == BRIEF["goal"]
+
+
+def test_setup_uses_the_staged_brief_before_background_jobs_run(environment, tmp_path, monkeypatch):
+    waiting, release = threading.Event(), threading.Event()
+
+    def wait(_seconds):
+        waiting.set()
+        release.wait(timeout=30)
+
+    monkeypatch.delenv("TICO_START_JOBS", raising=False)
+    monkeypatch.setattr(start_jobs, "_wait_delay", wait)
+    (tmp_path / setup_brief_apply.STAGED).write_text(json.dumps(BRIEF))
+    try:
+        api = with_manager(environment(seed={}, cards=BASE))
+        assert waiting.wait(timeout=10)
+        assert api.get("/api/v2/setup", headers=signed_in()).json()["brief"] == {"given": True, "applied": False}
+        assert finish(api)["brief"] == {"given": True, "applied": True}
+        assert "Wholesale" in bots(api)
+    finally:
+        release.set()
 
 
 # --- applying it ----------------------------------------------------------------------------------------------------
