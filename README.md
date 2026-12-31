@@ -89,7 +89,7 @@ Everything in this repository is Apache-2.0, with no paid edition. The right-han
 | Your own Claude, ChatGPT or Gemini subscription, or OpenAI, Anthropic or OpenRouter key; local models through [OpenClaw](docs/openclaw-agents.md) or [Hermes](docs/hermes-agents.md) | **[Tico Agent Tools](docs/ai-gateway.md):** one key for pay-as-you-go tools: search, email, mail, social, phone numbers and more. It also [screens new skills](docs/skills.md#screening) with Decide High; without Agent Tools your own model screens them, and with no model connected an owner or admin can approve a skill after acknowledging that nothing screened it |
 | Server-side decisions (Decide) on your company's own API key, [another provider or your own model server](docs/configuration.md#environment-variables), or off | Decide through Agent Tools |
 | [Your own Gmail](docs/mail.md) and [direct webhooks](docs/webhooks.md) | **Tico Inbox:** email addresses and phone numbers for agents. **[Webhook relay](docs/webhooks.md#through-tico-agent-tools):** for servers behind NAT or asleep |
-| Setup and configuration help in the **?** chat | **Unlimited Human Support:** $20/person/month. **AI Advisory / Fractional AI CIO:** $5,000/month |
+| Setup and configuration help in the **?** chat | **[Fractional Chief AI Officer](https://tico.dev/products/managed):** $5,000/month |
 
 Current prices: [tico.dev/pricing](https://tico.dev/pricing).
 
