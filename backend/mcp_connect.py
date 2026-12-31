@@ -566,7 +566,7 @@ def list_tools(
             if response.status_code >= 300 or not isinstance(result, dict):
                 return (False, response.status_code, "Check failed: tools/list"), None
             page = cast(Json, result)
-            first_name = len(names)
+            page_hints: dict[str, bool] = {}
             for item in cast(list[object], page.get("tools") or []):
                 entry = _obj(item)
                 name = entry.get("name")
@@ -574,13 +574,16 @@ def list_tools(
                 # an administrator could mark it Only reads (set_only_reads trusts this listing).
                 if not isinstance(name, str) or len(name) > NAME_MAX:
                     continue
-                if len(names) == NAMES_MAX:
+                read_only = _obj(entry.get("annotations")).get("readOnlyHint") is True
+                # Page and response size limits bound observations. The display cap must not hide a withdrawal.
+                if revision is not None:
+                    page_hints[name] = read_only
+                if len(names) < NAMES_MAX:
+                    names.append({"name": name, "read_only": read_only})
+                else:
                     complete = False
-                    continue
-                hint = _obj(entry.get("annotations")).get("readOnlyHint")
-                names.append({"name": name, "read_only": hint is True})
             if revision is not None:
-                observations.append((revision, {t["name"]: t["read_only"] for t in names[first_name:]}))
+                observations.append((revision, page_hints))
             following = page.get("nextCursor")
             if not isinstance(following, str) or not following:
                 break

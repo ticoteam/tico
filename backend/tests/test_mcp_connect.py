@@ -527,17 +527,41 @@ def test_a_check_withdrawal_observed_after_a_proxy_listing_takes_effect(api, ser
 def test_a_capped_check_preserves_saved_hints_for_omitted_names(api, server, monkeypatch, cap, limit):
     from backend import tool_proxy
 
-    server()
+    fake = server()
     post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
     put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
     items, servers = runtime(api, run(api))
     token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
 
+    fake.hidden = {"get_error"}
     monkeypatch.setattr(mcp_connect, cap, limit)
     assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
     tool_proxy.READ_ONLY_TOOLS.clear()
     response = mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"})
     assert response.status_code == 200
+
+
+def test_a_check_records_a_withdrawal_beyond_the_display_inventory_limit(api, server, monkeypatch):
+    from backend import tool_proxy
+
+    fake = server()
+    monkeypatch.setattr(mcp_connect, "NAMES_MAX", 2)
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+
+    assert mcp_call(api, servers[0], token, "tools/list", {"cursor": "page-2"}).status_code == 200
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 200
+
+    fake.unhinted = {"get_error"}
+    assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+    assert get(api, "api-tools/acme-errors")["mcp"]["names"] == ["list_errors", "resolve_error"]
+    before = len(fake.seen)
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 403
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 403
+    assert len(fake.seen) == before
 
 
 def test_a_newer_capped_check_does_not_discard_a_pending_withdrawal(api, server, monkeypatch):
