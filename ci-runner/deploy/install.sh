@@ -57,6 +57,7 @@ grep -E "^($packages)==" "$src/backend/requirements.txt" >"$src/needed.txt"
 "$top/tools/uv-$uv" pip install -q --no-deps -r "$src/needed.txt"
 "$top/tools/uv-$uv" pip check -q
 cp -r "$src/backend" "$new/backend"
+cp "$src/ci-runner/deploy/health.py" "$new/"
 
 cd "$new"
 venv/bin/python -c 'import boto3, backend.compute_main'
@@ -66,7 +67,7 @@ done
 
 ln -sfn "$new" "$top/next"
 mv -T "$top/next" "$top/now"
-cp "$src"/ci-runner/deploy/*.service /etc/systemd/system/
+cp "$src"/ci-runner/deploy/*.service "$src"/ci-runner/deploy/*.timer /etc/systemd/system/
 systemctl daemon-reload
 chmod 0755 /etc/tico-ci  # each folder in it is private to its company
 for folder in /etc/tico-ci/*/; do
@@ -77,8 +78,9 @@ for folder in /etc/tico-ci/*/; do
   systemctl enable -q "tico-ci-compute@$name" "tico-ci-listener@$name"
   systemctl restart "tico-ci-compute@$name" "tico-ci-listener@$name"
 done
+systemctl enable -q --now tico-ci-health.timer  # README.md, Watch it
 sleep 20
-if systemctl list-units --plain --no-legend 'tico-ci-*' | grep -v ' running '; then
+if systemctl list-units --plain --no-legend 'tico-ci-*@*' | grep -v ' running '; then
   echo "installed $commit, but these are not running: see journalctl -u NAME" >&2
   exit 1
 fi

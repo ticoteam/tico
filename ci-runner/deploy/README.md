@@ -59,4 +59,15 @@ GitHub gives no job of a public repository to a runner group unless the group al
 is. Make another group for that one repository, allow public repositories there, and limit it to the workflow files that
 need it, on `main`: then no pull request reaches these machines. Name the group in the set's `runner_group`.
 
-GitHub keeps a job queued for a day when its runner set has no listener, so watch both services.
+## Watch it
+
+GitHub keeps a job queued for a day when its runner set has no listener, so someone must hear when a service stops.
+Every five minutes `health.py` tells CloudWatch how many services are down, how many runner sets have had jobs but no
+machine for 15 minutes, and how full the disk is. `health-alarms.yaml` makes the alarms and lets the computer's role send
+the numbers. An alarm also goes off when the computer says nothing, and AWS restarts a computer that hangs:
+
+    aws cloudformation deploy --stack-name tico-ci-health --template-file health-alarms.yaml \
+      --capabilities CAPABILITY_IAM --parameter-overrides HostRoleName=ROLE HostInstanceId=ID SubscriberAccount=ACCOUNT
+
+Then subscribe something that people read to the topic `tico-ci-health`, and test it once with
+`aws cloudwatch set-alarm-state`.

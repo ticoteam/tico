@@ -1,0 +1,131 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Alarms for the computer that runs Tico's CI pool, from the numbers that health.py sends.
+
+Parameters:
+  HostRoleName:
+    Type: String
+    Description: The computer's own role
+  HostInstanceId:
+    Type: AWS::EC2::Instance::Id
+  SubscriberAccount:
+    Type: String
+    Description: The AWS account whose function or queue passes the alarms on, such as to Slack
+
+Resources:
+  SendNumbers:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Lets the CI pool's computer send its health numbers, nothing else
+      Roles: [!Ref HostRoleName]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: cloudwatch:PutMetricData
+            Resource: "*"
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: TicoCI
+
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: tico-ci-health
+
+  TopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Topic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Topic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${SubscriberAccount}:root"
+            Action: sns:Subscribe
+            Resource: !Ref Topic
+
+  ServicesDown:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: tico-ci-services-down
+      AlarmDescription: >-
+        The CI pool's controller has a stopped service, or has said nothing for 10 minutes. CI jobs may get no machine.
+        See journalctl -u tico-ci-health.
+      Namespace: TicoCI
+      MetricName: ServicesDown
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  JobsStuck:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: tico-ci-jobs-stuck
+      AlarmDescription: >-
+        CI jobs have waited over 15 minutes without a machine. The daily spending limit or a lack of machines at AWS can
+        cause it. journalctl -u tico-ci-health names the runner sets.
+      Namespace: TicoCI
+      MetricName: StuckRunnerSets
+      Statistic: Minimum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: ignore
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  DiskFull:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: tico-ci-disk-80-percent
+      AlarmDescription: The CI pool's controller disk is over 80% full. Old versions are in /opt/tico-ci/versions.
+      Namespace: TicoCI
+      MetricName: DiskUsedPercent
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 80
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: ignore
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  # A computer that no longer answers AWS's own check is started again. Its state is on disk, and running jobs go on.
+  HostHung:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: tico-ci-host-hung
+      AlarmDescription: The CI pool's controller did not answer AWS for 5 minutes, and is being restarted.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_Instance
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref HostInstanceId
+      Statistic: Minimum
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: ignore
+      AlarmActions:
+        - !Sub "arn:${AWS::Partition}:automate:${AWS::Region}:ec2:reboot"
+        - !Ref Topic
+
+Outputs:
+  Topic:
+    Value: !Ref Topic

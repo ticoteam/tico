@@ -1,0 +1,14 @@
+# Tells CloudWatch how this controller is doing (health.py). tico-ci-health.timer starts it.
+[Unit]
+Description=Tico CI health report
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+ExecStart=/opt/tico-ci/now/venv/bin/python /opt/tico-ci/now/health.py
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+ProtectHome=yes
