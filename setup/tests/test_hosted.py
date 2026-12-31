@@ -93,6 +93,20 @@ def test_hosted_invited_without_the_preset_is_the_mark_and_the_link_alone():
     assert "Settings > Computers > Add computer" in out
 
 
+def test_a_new_server_connects_its_own_ai_and_one_set_up_before_keeps_its_own_rules():
+    argv = ["--target", "ssh", "--ssh", "root@203.0.113.7", "--yes", "--hosted", "own", *HOSTED, "--company", "Acme"]
+    for _ in range(2):  # the choice stays on a re-run
+        shell = FakeShell()
+        assert go(argv, deps=over_ssh(shell))[0] == 0
+        assert env_sent(shell)["TICO_MODELS_PRESET"] == "own-keys"
+    saved, _ = state.load(DOMAIN)
+    state.save(DOMAIN, {k: v for k, v in saved.items() if k != "models_choice"})  # as an older setup saved it
+    for _ in range(2):
+        shell = FakeShell()
+        assert go(argv, deps=over_ssh(shell))[0] == 0
+        assert "TICO_MODELS_PRESET" not in env_sent(shell)
+
+
 def test_a_server_computer_that_cannot_start_leaves_the_server_running_and_says_how_to_add_it():
     shell = FakeShell({"backend.manage enrollment": Result(1, "", "no such service: server")})
     code, out = go(
