@@ -359,7 +359,8 @@ def listing_hints(data, requests, secrets, name_limit):
             annotations = item.get('annotations')
             hinted = isinstance(annotations, dict) and annotations.get('readOnlyHint') is True
             hints[name] = hints.get(name, True) and hinted
-        pages.append((requests.pop(request_id), hints))
+        continuation = requests.pop(request_id)
+        pages.append((not continuation and not result.get('nextCursor'), hints))
     return pages
 
 
@@ -813,6 +814,12 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     query = outgoing_query(query, tool, key, auth['query'] if auth else None)
     url += ('?' + query) if query else ''
     target = httpx.URL(url).copy_with(host=target.host)
+    revision = None
+    if listings and mcp:
+        try:
+            revision = await loop().run_in_executor(None, mcp_connect.start_listing, store, tool)
+        except sqlite3.Error:
+            LOG.warning('Could not reserve MCP listing order for tool %s', tool_id)
     client = httpx.AsyncClient(
         transport=getattr(app.state, 'tool_proxy_transport', None),
         timeout=TIMEOUT,
@@ -889,7 +896,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             yield chunk
 
     async def body():
-        heard = bytearray() if listings and (mcp or legacy) and upstream.is_success else None
+        heard = bytearray() if listings and (revision is not None or legacy) and upstream.is_success else None
         try:
             async for chunk in relayed():
                 if heard is not None:
@@ -902,11 +909,20 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                     yield out
             if heard:
                 pages = listing_hints(heard, listings, secrets, mcp_connect.NAME_MAX if mcp else MAX_LISTING)
-                if pages and mcp:
-                    await loop().run_in_executor(None, mcp_connect.remember_read_hints, store, tool, pages)
+                if pages and revision is not None:
+                    try:
+                        await loop().run_in_executor(
+                            None, mcp_connect.remember_read_hints, store, tool, revision, pages
+                        )
+                    except sqlite3.Error:
+                        LOG.warning('Could not save MCP read-only hints for tool %s', tool_id)
                 elif pages:
                     known = READ_ONLY_TOOLS.setdefault(tool_id, set())
-                    mcp_connect.merge_read_hints(known, [(True, hints) for _, hints in pages])
+                    for _, hints in pages:
+                        known.difference_update(hints)
+                        for name, read_only in hints.items():
+                            if read_only and len(known) < mcp_connect.PROXY_NAMES_MAX:
+                                known.add(name)
             tail = scrubber.end()
             if tail:
                 yield tail

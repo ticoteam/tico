@@ -582,6 +582,7 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             "SELECT * FROM credentials WHERE tool_id=? AND ciphertext IS NOT NULL ORDER BY access_level, id", (tool_id,)
         ).fetchall()
         stored = [(k, None if k["kind"] == OAUTH else vault.cipher.decrypt(c, k)) for k in keys]
+        revision = _reserve_listing(c, tool) if stored else 0
     if not stored:
         raise Problem(
             "check",
@@ -622,21 +623,25 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
                 row,
             )
             rows.append(row | {"ok": ok})
-        if listed is not None:
+        current = _same_tool(c, tool)
+        inventory = _listed(current) if current else {}
+        if listed is not None and current and revision > inventory.get("check_revision", 0):
             tool_names: list[str] = [t["name"] for t in listed]
             listed_at: str = H.now()
-            found = {
-                "names": tool_names,
-                "read_only": [t["name"] for t in listed if t["read_only"]],
-                "listed_at": listed_at,
-                "exact": True,  # names kept whole (NAME_MAX), never cut: set_only_reads trusts a long one only then
-            }
-            changed = c.execute(
-                "UPDATE tools SET mcp_tools=? WHERE id=? AND mcp_url=? AND created_at=?",
-                (encode(found), tool_id, tool["mcp_url"], tool["created_at"]),
-            ).rowcount
-            if changed:
-                _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+            # A check may finish after a proxy listing. Preserve newer observations of individual names.
+            hints = {t["name"]: t["read_only"] for t in listed}
+            _apply_read_hints(current, inventory, revision, [(True, hints)])
+            inventory.update(
+                {
+                    "names": tool_names,
+                    "read_only": [t["name"] for t in listed if t["read_only"]],
+                    "listed_at": listed_at,
+                    "exact": True,  # names kept whole (NAME_MAX), never cut: set_only_reads trusts a long one only then
+                    "check_revision": revision,
+                }
+            )
+            c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(inventory), tool_id))
+            _suspend_dropped(c, tool_id, set(tool_names), listed_at)
     setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
@@ -690,47 +695,88 @@ def _listed(tool: Any) -> Json:
         return {}
 
 
-def vendor_read_only(tool: Any) -> set[str]:
-    """Hints for the exact MCP address, with a proxy listing taking precedence over the last check."""
-    listed = _listed(tool)
-    proxy = _obj(listed.get("proxy_read_only"))
-    if proxy.get("url") == tool["mcp_url"] and proxy.get("created_at") == tool["created_at"]:
-        return set(_strs(proxy.get("names")))
+def _checked_hints(listed: Json) -> set[str]:
+    # Older checks could cut a name to NAME_MAX. A cut name was never observed at the vendor.
     length = NAME_MAX if listed.get("exact") is True else NAME_MAX - 1
     return {name for name in _strs(listed.get("read_only")) if len(name) <= length}
 
 
-def merge_read_hints(known: set[str], pages: list[tuple[bool, dict[str, bool]]]) -> set[str]:
-    """A first page starts a new listing. A continuation can change the hints for the names on that page."""
-    for continuation, hints in pages:
-        if not continuation:
-            known.clear()
-        known.difference_update(hints)
+def _vendor_hints(tool: Any, listed: Json) -> Json:
+    hints = _obj(listed.get("vendor_hints"))
+    if hints.get("url") == tool["mcp_url"] and hints.get("created_at") == tool["created_at"]:
+        return hints
+    return {}
+
+
+def vendor_read_only(tool: Any) -> set[str]:
+    """Hints for the registered MCP address, including checks saved before listings were ordered."""
+    listed = _listed(tool)
+    state = _vendor_hints(tool, listed)
+    if state:
+        return {name for name, entry in _obj(state.get("tools")).items() if entry[1] is True}
+    return _checked_hints(listed)
+
+
+def _apply_read_hints(tool: Any, listed: Json, revision: int, pages: list[tuple[bool, dict[str, bool]]]) -> bool:
+    """Apply observations in request order. Only a complete listing can withdraw an omitted name."""
+    state = _vendor_hints(tool, listed)
+    complete_at: int = state.get("complete_at", 0)
+    if revision <= complete_at:
+        return False
+    observed: dict[str, tuple[int, bool]] = (
+        _obj(state.get("tools")) if state else {name: (0, True) for name in _checked_hints(listed)}
+    )
+    for complete, hints in pages:
+        if complete:
+            complete_at = revision
+            observed = {name: entry for name, entry in observed.items() if entry[0] > revision}
         for name, read_only in hints.items():
-            if read_only and len(known) < PROXY_NAMES_MAX:
-                known.add(name)
-    return known
+            if observed.get(name, (0, False))[0] <= revision:
+                # Even an unchanged or withdrawn hint must supersede an earlier observation still in flight.
+                observed[name] = (revision, read_only)
+    if len(observed) > PROXY_NAMES_MAX:
+        # Bound the saved data. Older in-flight replies cannot restore names discarded at the limit.
+        complete_at = max(entry[0] for entry in observed.values())
+        observed = dict([(name, entry) for name, entry in observed.items() if entry[1]][:PROXY_NAMES_MAX])
+    listed["vendor_hints"] = {
+        "url": tool["mcp_url"],
+        "created_at": tool["created_at"],
+        "complete_at": complete_at,
+        "tools": observed,
+    }
+    return True
 
 
-def remember_read_hints(store: Store, tool: Json, pages: list[tuple[bool, dict[str, bool]]]) -> None:
+def _same_tool(c: Any, tool: Any) -> Any:
+    return c.execute(
+        "SELECT * FROM tools WHERE id=? AND mcp_url=? AND created_at=?",
+        (tool["id"], tool["mcp_url"], tool["created_at"]),
+    ).fetchone()
+
+
+def _reserve_listing(c: Any, tool: Any) -> int:
+    listed = _listed(tool)
+    revision: int = listed.get("listing_revision", 0) + 1
+    listed["listing_revision"] = revision
+    c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(listed), tool["id"]))
+    return revision
+
+
+def start_listing(store: Store, tool: Json) -> int | None:
+    """Reserve durable order before the vendor sees the request, without holding the writer over HTTP."""
+    with store.transaction() as c:
+        current = _same_tool(c, tool)
+        return _reserve_listing(c, current) if current else None
+
+
+def remember_read_hints(store: Store, tool: Json, revision: int, pages: list[tuple[bool, dict[str, bool]]]) -> None:
     """Persist proxy hints without changing the last check's inventory or Only reads marks."""
     with store.transaction() as c:
-        current = c.execute("SELECT * FROM tools WHERE id=?", (tool["id"],)).fetchone()
-        if not current or (current["mcp_url"], current["created_at"]) != (tool["mcp_url"], tool["created_at"]):
-            return
-        listed = _listed(current)
-        # A check that finished during the proxy request has already refreshed the entire listing.
-        if listed.get("listed_at") != _listed(tool).get("listed_at"):
-            return
-        known = vendor_read_only(current)
-        names = merge_read_hints(known.copy(), pages)
-        if names != known:
-            listed["proxy_read_only"] = {
-                "url": current["mcp_url"],
-                "created_at": current["created_at"],
-                "names": sorted(names),
-            }
-            c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(listed), tool["id"]))
+        current = _same_tool(c, tool)
+        if current:
+            listed = _listed(current)
+            if _apply_read_hints(current, listed, revision, pages):
+                c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(listed), tool["id"]))
 
 
 def _suspend_dropped(c: Any, tool_id: str, names: set[str], at: str) -> None:

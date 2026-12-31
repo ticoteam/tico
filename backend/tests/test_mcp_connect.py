@@ -40,6 +40,7 @@ class Server:
         self.issued = {token} if token else set()
         self.seen, self.codes, self.refreshes, self.n = [], {}, set(), 0
         self.client_auth = []
+        self.paginated = True
         self.extra = []  # more tools on the listing's second page
         self.hidden = set()  # names the vendor has dropped from its listing
         self.unhinted = set()
@@ -80,8 +81,9 @@ class Server:
                     {"name": "list_errors", "annotations": {"readOnlyHint": True}},
                     {"name": "resolve_error", "annotations": {"readOnlyHint": False}},
                 ],
-                "nextCursor": "page-2",
             }
+            if self.paginated:
+                result["nextCursor"] = "page-2"
         elif method == "tools/list":
             # count_errors only reads, but this vendor leaves its hint off (an administrator may mark it Only reads).
             listed = [{"name": "get_error", "annotations": {"readOnlyHint": True}}, {"name": "count_errors"}]
@@ -320,7 +322,7 @@ def test_a_read_caller_on_a_signed_in_tool_is_held_to_mcp_reads(api, server):
     assert len(fake.seen) == calls + 1
 
 
-@pytest.mark.parametrize("refresh", ["list", "check"])
+@pytest.mark.parametrize("refresh", ["page", "complete list", "check"])
 def test_read_uses_stored_vendor_hints_until_a_new_listing_withdraws_them(api, server, refresh):
     from backend import tool_proxy
 
@@ -339,14 +341,19 @@ def test_read_uses_stored_vendor_hints_until_a_new_listing_withdraws_them(api, s
     assert rpc("tools/call", name="resolve_error").status_code == 403
     assert len(fake.seen) == before
 
-    # A two-page listing through the proxy also learns the second page.
+    # An incomplete listing must preserve a stored hint from a later page.
     assert rpc("tools/list").status_code == 200
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    assert rpc("tools/call", name="get_error").status_code == 200
     assert rpc("tools/list", cursor="page-2").status_code == 200
     assert rpc("tools/call", name="get_error").status_code == 200
-    if refresh == "list":
+    if refresh == "page":
         fake.unhinted = {"get_error"}
         assert rpc("tools/list").status_code == 200
         assert rpc("tools/list", cursor="page-2").status_code == 200
+    elif refresh == "complete list":
+        fake.paginated = False
+        assert rpc("tools/list").status_code == 200
     else:
         fake.hidden = {"get_error"}
         assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
@@ -356,6 +363,97 @@ def test_read_uses_stored_vendor_hints_until_a_new_listing_withdraws_them(api, s
     assert rpc("tools/call", name="get_error").status_code == 403
     assert rpc("tools/call", name="list_errors").status_code == 200
     assert len(fake.seen) == before + 1
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "late"),
+    [
+        ("list", "list", "older"),
+        ("check", "list", "older"),
+        ("list", "check", "older"),
+        ("check", "check", "older"),
+        ("check", "list", "newer"),
+    ],
+)
+def test_a_delayed_mcp_listing_or_check_cannot_restore_a_withdrawn_hint(api, server, monkeypatch, older, newer, late):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend import tool_proxy
+
+    fake = server()
+    # The newer observation must win even if it confirms the current decision without changing it.
+    fake.unhinted = {"get_error"}
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+    waiting = {"older": threading.Event(), "newer": threading.Event()}
+    resume = {"older": threading.Event(), "newer": threading.Event()}
+    remember, list_tools = mcp_connect.remember_read_hints, mcp_connect.list_tools
+
+    def wait_for_save():
+        version = "newer" if waiting["older"].is_set() else "older"
+        waiting[version].set()
+        assert resume[version].wait(10)
+
+    def pause_proxy(*args, **kwargs):
+        wait_for_save()
+        return remember(*args, **kwargs)
+
+    def pause_check(*args, **kwargs):
+        result = list_tools(*args, **kwargs)
+        wait_for_save()
+        return result
+
+    monkeypatch.setattr(mcp_connect, "remember_read_hints", pause_proxy)
+    monkeypatch.setattr(mcp_connect, "list_tools", pause_check)
+
+    def observe(source):
+        if source == "check":
+            assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+        else:
+            assert mcp_call(api, servers[0], token, "tools/list", {"cursor": "page-2"}).status_code == 200
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fake.unhinted.clear()
+        first = pool.submit(observe, older)
+        try:
+            assert waiting["older"].wait(10)
+            fake.unhinted = {"get_error"}
+            second = pool.submit(observe, newer)
+            assert waiting["newer"].wait(10)
+            early = "newer" if late == "older" else "older"
+            resume[early].set()
+            (second if early == "newer" else first).result(timeout=10)
+        finally:
+            for event in resume.values():
+                event.set()
+        first.result(timeout=10)
+        second.result(timeout=10)
+
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    before = len(fake.seen)
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 403
+    assert len(fake.seen) == before
+
+
+def test_a_failed_hint_save_keeps_the_complete_listing_response(api, server, monkeypatch):
+    import sqlite3
+
+    server()
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+
+    def fail(*args):
+        raise sqlite3.OperationalError("could not save the listing")
+
+    monkeypatch.setattr(mcp_connect, "remember_read_hints", fail)
+    response = mcp_call(api, servers[0], token, "tools/list", {"cursor": "page-2"})
+    assert response.status_code == 200
+    result = json.loads(response.text.split("data: ", 1)[1])["result"]
+    assert {tool["name"] for tool in result["tools"]} == {"get_error", "count_errors"}
 
 
 def tico(api, *argv, token="ana-test"):
