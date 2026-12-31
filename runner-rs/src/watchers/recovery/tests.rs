@@ -28,8 +28,25 @@ impl Case {
         Journal::open(&self.state, "demo", "stock", &self.bot)
     }
 
+    // Parallel tests fork while the journal is open. Until exec, the
+    // child can still hold the descriptor after we drop our copy. Match
+    // the scheduler's retry on a busy lock, never retry a recovery error.
+    fn restart(&self) -> io::Result<Journal<'_>> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(journal) = self.open()? {
+                return Ok(journal);
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "watcher lock stayed busy"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn begin(&self) -> Journal<'_> {
-        self.open().unwrap().unwrap()
+        self.restart().unwrap()
     }
 }
 
@@ -120,7 +137,7 @@ fn a_failed_save_cannot_start_work_and_a_corrupt_record_never_applies() {
     fs::write(&cursor, "keep").unwrap();
     fs::write(&record, "{").unwrap();
     drop(first);
-    assert!(case.open().is_err());
+    assert!(case.restart().is_err());
     assert!(record.exists());
     assert_eq!(fs::read(cursor).unwrap(), b"keep");
 }
@@ -138,7 +155,7 @@ fn failed_restore_is_retried_only_in_the_original_directory_without_links() {
     fs::rename(&case.folder, &moved).unwrap();
     fs::create_dir(&case.folder).unwrap();
     fs::write(&cursor, "different").unwrap();
-    assert!(case.open().is_err() && record.exists());
+    assert!(case.restart().is_err() && record.exists());
     assert_eq!(fs::read(&cursor).unwrap(), b"different");
     fs::remove_dir_all(&case.folder).unwrap();
     fs::rename(&moved, &case.folder).unwrap();
@@ -147,7 +164,7 @@ fn failed_restore_is_retried_only_in_the_original_directory_without_links() {
     fs::rename(&cursor, &untouched).unwrap();
     fs::write(&untouched, "preserved").unwrap();
     symlink(&untouched, &cursor).unwrap();
-    assert!(case.open().is_err() && record.exists());
+    assert!(case.restart().is_err() && record.exists());
     fs::remove_file(&cursor).unwrap();
     drop(case.begin());
     assert_eq!(fs::read(&untouched).unwrap(), b"preserved");
@@ -172,7 +189,7 @@ fn nested_state_is_left_alone_and_cannot_be_replaced_by_a_saved_file() {
     fs::remove_file(&cursor).unwrap();
     fs::create_dir(&cursor).unwrap();
     fs::write(cursor.join("extra"), "keep").unwrap();
-    assert!(case.open().is_err() && record.exists());
+    assert!(case.restart().is_err() && record.exists());
     assert_eq!(fs::read(cursor.join("extra")).unwrap(), b"keep");
     fs::rename(&cursor, case.folder.join("another")).unwrap();
     drop(case.begin());
@@ -269,7 +286,7 @@ fn restart_finishes_large_cleanup_before_restoring_the_cursor() {
         File::create(case.folder.join(i.to_string())).unwrap();
     }
 
-    assert!(case.open().is_err());
+    assert!(case.restart().is_err());
     assert!(record.exists());
     assert_eq!(fs::read(&cursor).unwrap(), b"advanced");
     let remaining = fs::read_dir(&case.folder).unwrap().count();
