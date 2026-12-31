@@ -32,7 +32,8 @@ def stuck(lines, now):
 
 
 def output(*command):
-    return subprocess.run(command, capture_output=True, text=True, timeout=120).stdout
+    # Both commands exit with an error for plain answers: a service that is down, no line found.
+    return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False).stdout
 
 
 def look(companies, now):
