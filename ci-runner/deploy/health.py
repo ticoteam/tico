@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -40,6 +41,38 @@ def stuck(lines, now):
     return sorted({name for since in (waiting, unheard) for name, at in since.items() if now - at >= STUCK_AFTER})
 
 
+def passed_over(jobs, now):
+    """Whether one of a queued run's jobs is for this pool and got no machine for STUCK_AFTER. GitHub does not offer the pool
+    a job that its runner group may not take, so the listener never hears of it."""
+    return any(
+        job["status"] == "queued"
+        and now - datetime.fromisoformat(job["created_at"]) >= STUCK_AFTER
+        and any(label.startswith("tico-") for label in job["labels"])
+        for job in jobs
+    )
+
+
+def github(path):
+    with urllib.request.urlopen("https://api.github.com/repos/" + path, timeout=20) as answer:
+        return json.load(answer)
+
+
+def unoffered(repositories, now):
+    """The public repositories' runs that wait for this pool. GitHub answers 60 questions an hour without a key: enough
+    for the three oldest runs of one repository. A queue that cannot be read is only named in the journal."""
+    found = []
+    for name in repositories:
+        try:
+            runs = github(f"{name}/actions/runs?status=queued&per_page=100")["workflow_runs"]
+            old = [run for run in runs if now - datetime.fromisoformat(run["run_started_at"]) >= STUCK_AFTER]
+            for run in old[-3:]:
+                if passed_over(github(f"{name}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"], now):
+                    found.append(f"{name} run {run['id']}")
+        except (OSError, ValueError, KeyError) as error:
+            print(f"could not read the queue of {name}: {error}", file=sys.stderr)
+    return found
+
+
 def output(*command):
     # Both commands exit with an error for plain answers too: a service that is down, no line found. Only a real failure
     # says why. Then nothing is sent, and the alarm for silence goes off.
@@ -49,7 +82,7 @@ def output(*command):
     return done.stdout
 
 
-def look(companies, now):
+def look(companies, now, public=()):
     """Each number, and the names behind it."""
     services = [f"tico-ci-{kind}@{name}" for name in companies for kind in ("compute", "listener")]
     down = [service for service in services if output("systemctl", "is-active", service).strip() != "active"]
@@ -57,6 +90,7 @@ def look(companies, now):
     for name in companies:
         said = output("journalctl", "-u", f"tico-ci-listener@{name}", "--since", "-24h", "-o", "cat", "-g", LINES)
         waiting += [f"{name}/{one}" for one in stuck(said.splitlines(), now)]
+    waiting += unoffered(public, now)
     disk = shutil.disk_usage("/")
     return {
         "ServicesDown": (len(down), down),
@@ -72,7 +106,8 @@ def main():
     companies = sorted(folder.name for folder in Path("/etc/tico-ci").iterdir() if folder.is_dir())
     if not companies:
         sys.exit("no company in /etc/tico-ci")
-    found = look(companies, datetime.now(timezone.utc))
+    public = Path("/etc/tico-ci/public-repos")
+    found = look(companies, datetime.now(timezone.utc), public.read_text().split() if public.exists() else ())
     print(json.dumps({name: {"value": value, "which": which} for name, (value, which) in found.items()}))
     region = InstanceMetadataRegionFetcher(timeout=5, num_attempts=3).retrieve_region()
     if not region:
