@@ -630,7 +630,8 @@ mod tests {
         ]))));
         echo.print("whole\\nsays synthetic-fi").await;
         tail.settle().await;
-        assert_eq!(sent(&mut rx).last().map(String::as_str), Some("whole"));
+        let before = sent(&mut rx);
+        assert!(!before.is_empty() && before.iter().all(|line| line == "whole"));
         assert_eq!(tail.tail(), "whole");
         tail.clear();
         tail.lend(Some(Arc::new(Redactor::new(&[
@@ -639,8 +640,12 @@ mod tests {
         echo.print("rst-turn\\nagain synthetic-first-turn synthetic-second-turn\\n")
             .await;
         tail.settle().await;
+        let after = sent(&mut rx);
+        assert!(after
+            .iter()
+            .all(|line| !line.contains("synthetic") && !line.contains("rst-turn")));
         assert_eq!(
-            sent(&mut rx).last().map(String::as_str),
+            after.last().map(String::as_str),
             Some("says ••••\nagain •••• ••••")
         );
     }
@@ -656,7 +661,15 @@ mod tests {
             .unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
         let tail = Stderr::capture(&mut child, tx, &crate::env::Env::new());
-        let within = Duration::from_secs(5);
+        // Require a live writer before measuring the bound. Leave room for scheduling on CI.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while tail.tail().is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let within = SETTLE + Duration::from_millis(200);
         tokio::time::timeout(within, tail.settle()).await.unwrap();
         child.kill().await.unwrap();
         tail.drained().await;

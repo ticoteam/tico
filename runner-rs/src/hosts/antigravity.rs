@@ -4448,6 +4448,9 @@ for line in sys.stdin:
             chunk(" late")
             answer(i, {"stopReason": "end_turn", "usage": usage})
         else:
+            if text.startswith("warn "):
+                sys.stderr.write(text[5:] + "\n")
+                sys.stderr.flush()
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
             answer(i, {"stopReason": "end_turn", "usage": usage})
     else:
@@ -6797,6 +6800,54 @@ for line in sys.stdin:
 
     fn methods(calls: &str) -> Vec<&str> {
         calls.lines().filter_map(|l| l.split(' ').next()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_kept_agys_short_turns_each_have_their_own_stderr() {
+        let rig = Rig::new();
+        let settings = rig.settings(&[]);
+        let (first, first_rx) = rig.host();
+        let thread = first.start_thread(&settings);
+        let (next, next_rx) = rig.host();
+        for (host, mut rx, warm, warning) in [
+            (first, first_rx, false, "nearly full"),
+            (next, next_rx, true, "one more thing"),
+        ] {
+            if warm {
+                host.resume_thread(&thread, &settings).unwrap();
+            }
+            let prompt = format!("warn {warning}");
+            host.start_turn(&thread, &prompt, None).await.unwrap();
+            // Read directly because turn_events skips stderr diagnostics.
+            let mut tails = Vec::new();
+            let mut replied = false;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let ev = rx.recv().await.expect("turn ended without idle");
+                    if let Some(tail) = ev["stderr_tail"].as_str() {
+                        assert_eq!(ev["kind"], "diagnostic");
+                        tails.push(tail.to_owned());
+                    }
+                    if ev["kind"] == "message" && ev["final"] == true && ev["text"] == prompt {
+                        replied = true;
+                    }
+                    if ev["kind"] == "status" && ev["state"] == "idle" {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(replied);
+            assert_eq!(host.warm(), warm);
+            assert_eq!(tails, [warning]);
+            host.release(true, None).await;
+            while let Ok(ev) = rx.try_recv() {
+                assert!(ev.get("stderr_tail").is_none(), "{ev:?}");
+            }
+        }
+        assert_eq!(rig.runs().len(), 1);
+        rig.pool.prune(true).await;
     }
 
     #[tokio::test]
