@@ -76,8 +76,9 @@ Resources:
     Properties:
       AlarmName: tico-ci-jobs-stuck
       AlarmDescription: >-
-        CI jobs have waited over 15 minutes without a machine. The daily spending limit or a lack of machines at AWS can
-        cause it. journalctl -u tico-ci-health names the runner sets.
+        CI jobs have waited over 15 minutes without a machine, or the listener cannot reach GitHub. The daily spending
+        limit, a lack of machines at AWS or a revoked GitHub key can cause it. journalctl -u tico-ci-health names the
+        runner sets.
       Namespace: TicoCI
       MetricName: StuckRunnerSets
       Statistic: Minimum

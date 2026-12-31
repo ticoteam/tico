@@ -12,28 +12,41 @@ from pathlib import Path
 
 NAMESPACE = "TicoCI"
 STUCK_AFTER = timedelta(minutes=15)
+UNHEARD = ("could not open the scale set", "lost GitHub's messages")  # how the listener says it cannot reach GitHub
+LINES = '"msg":"(counts|' + "|".join(UNHEARD) + ")"
 
 
 def stuck(lines, now):
-    """The runner sets with jobs, none of which has had a machine for STUCK_AFTER, from the listener's "counts" lines."""
-    since = {}
+    """The runner sets that for STUCK_AFTER had jobs and no machine at all, or could not hear GitHub, from the
+    listener's lines. It writes "counts" as soon as GitHub answers, so only those say that it hears again."""
+    waiting, unheard = {}, {}
     for line in lines:
         try:
             said = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(said, dict) or said.get("msg") != "counts":
+        if not isinstance(said, dict) or "set" not in said:
             continue
+        name, at, what = said["set"], datetime.fromisoformat(said["time"]), said.get("msg", "")
+        if what.startswith(UNHEARD):
+            unheard.setdefault(name, at)
+        if what != "counts":
+            continue
+        unheard.pop(name, None)
         if said["jobs"] > 0 and said["running"] == 0:
-            since.setdefault(said["set"], datetime.fromisoformat(said["time"]))
+            waiting.setdefault(name, at)
         else:
-            since.pop(said["set"], None)
-    return sorted(name for name, start in since.items() if now - start >= STUCK_AFTER)
+            waiting.pop(name, None)
+    return sorted({name for since in (waiting, unheard) for name, at in since.items() if now - at >= STUCK_AFTER})
 
 
 def output(*command):
-    # Both commands exit with an error for plain answers: a service that is down, no line found.
-    return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False).stdout
+    # Both commands exit with an error for plain answers too: a service that is down, no line found. Only a real failure
+    # says why. Then nothing is sent, and the alarm for silence goes off.
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    if done.returncode and done.stderr.strip():
+        sys.exit(f"{command[0]} failed: {done.stderr.strip()}")
+    return done.stdout
 
 
 def look(companies, now):
@@ -42,7 +55,7 @@ def look(companies, now):
     down = [service for service in services if output("systemctl", "is-active", service).strip() != "active"]
     waiting = []
     for name in companies:
-        said = output("journalctl", "-u", f"tico-ci-listener@{name}", "--since", "-24h", "-o", "cat", "-g", '"counts"')
+        said = output("journalctl", "-u", f"tico-ci-listener@{name}", "--since", "-24h", "-o", "cat", "-g", LINES)
         waiting += [f"{name}/{one}" for one in stuck(said.splitlines(), now)]
     disk = shutil.disk_usage("/")
     return {

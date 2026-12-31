@@ -5,6 +5,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 PATH = Path(__file__).parents[2] / "ci-runner" / "deploy" / "health.py"
 spec = importlib.util.spec_from_file_location("ci_health", PATH)
 health = importlib.util.module_from_spec(spec)
@@ -29,6 +31,26 @@ def test_a_set_that_works_or_has_no_jobs_is_not_stuck():
     assert health.stuck([counts(30, 2, 0), counts(20, 2, 1)], NOW) == []
     assert health.stuck([counts(30, 2, 0), counts(20, 0, 0)], NOW) == []
     assert health.stuck([counts(30, 2, 0), counts(20, 2, 1), counts(5, 2, 0)], NOW) == []  # it waits only 5 minutes
+
+
+def test_a_set_that_cannot_reach_github_is_stuck_until_it_hears_again():
+    def says(minutes_ago, what):
+        return counts(minutes_ago, 0, 0).replace('"counts"', json.dumps(what))
+
+    closed = says(20, "could not open the scale set; trying again")
+    lost = says(20, "lost GitHub's messages; connecting again")
+    assert health.stuck([closed], NOW) == ["small"]
+    assert health.stuck(
+        [counts(30, 0, 0), lost, says(19, "listening for jobs"), says(1, "lost GitHub's messages; x")], NOW
+    ) == ["small"]
+    assert health.stuck([lost, counts(19, 0, 0)], NOW) == []
+    assert health.stuck([says(5, "lost GitHub's messages; connecting again")], NOW) == []
+
+
+def test_a_look_that_fails_is_not_an_answer():
+    assert health.output("sh", "-c", "echo inactive; exit 3") == "inactive\n"
+    with pytest.raises(SystemExit, match="no access"):
+        health.output("sh", "-c", "echo no access >&2; exit 1")
 
 
 def test_each_set_counts_by_itself_and_other_lines_are_skipped():
