@@ -66,7 +66,8 @@ impl<R: AsyncRead + Unpin> Lines<R> {
         }
     }
 
-    /// As `tokio::io::Lines::next_line`: the next line without its LF or CRLF, Err when it is not UTF-8.
+    /// The next line without its LF or CRLF. Bytes that are not UTF-8 read as U+FFFD: failing here, as
+    /// `tokio::io::Lines` does, would end the output, and every turn on it, for one bad byte.
     pub async fn next_line(&mut self) -> std::io::Result<Option<String>> {
         let Some(mut line) = self.next_bytes().await? else {
             return Ok(None);
@@ -74,9 +75,9 @@ impl<R: AsyncRead + Unpin> Lines<R> {
         if line.last() == Some(&b'\r') {
             line.pop();
         }
-        String::from_utf8(line)
-            .map(Some)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        Ok(Some(String::from_utf8(line).unwrap_or_else(|e| {
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        })))
     }
 }
 
@@ -86,13 +87,25 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     #[tokio::test]
-    async fn lines_read_as_tokio_reads_them_and_one_past_the_limit_fails() {
+    async fn lines_read_whole_past_bad_bytes_and_one_past_the_limit_fails() {
         let mut l = lines(&b"one\r\ntwo\n\nthree"[..]);
         assert_eq!(l.next_line().await.unwrap().as_deref(), Some("one"));
         assert_eq!(l.next_line().await.unwrap().as_deref(), Some("two"));
         assert_eq!(l.next_line().await.unwrap().as_deref(), Some(""));
         assert_eq!(l.next_line().await.unwrap().as_deref(), Some("three"));
         assert_eq!(l.next_line().await.unwrap(), None);
+
+        // Bytes that are not UTF-8 spoil only their own characters, and the lines after them are still read.
+        let mut l = lines(&b"\xff\xfe\n{\"text\":\"a\xffb\"}\r\nlast"[..]);
+        assert_eq!(
+            l.next_line().await.unwrap().as_deref(),
+            Some("\u{fffd}\u{fffd}")
+        );
+        assert_eq!(
+            l.next_line().await.unwrap().as_deref(),
+            Some("{\"text\":\"a\u{fffd}b\"}")
+        );
+        assert_eq!(l.next_line().await.unwrap().as_deref(), Some("last"));
 
         // A record exactly at the limit is read; one byte more fails, without holding what was read.
         let (mut w, r) = tokio::io::duplex(1 << 16);
