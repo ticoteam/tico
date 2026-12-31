@@ -209,6 +209,8 @@ number of tools the server lists, with how many it marks read-only (`readOnlyHin
 
 A bot at Read on an MCP tool with a Read and write key or a sign-in may call only the server's tools that only read:
 those the server's own `tools/list` marks `readOnlyHint`, and those a credential administrator marked **Only reads**.
+The proxy saves vendor hints from connection checks and listings at the registered MCP address. These hints survive
+a restart. A fresh listing or check can withdraw a hint.
 Many servers leave the hint off their reads, and the MCP specification treats hints from a server as untrusted, so the
 decision is the administrator's. Tap the tool count on the tool's page: **What it can do** lists every tool the last
 check found, with **Read-only (vendor)** on hinted ones and an **Only reads** switch on the rest (others see who marked

@@ -89,6 +89,7 @@ STALE_TRIES = 3  # a refresh whose tokens were dropped (the sign-in changed unde
 LIST_PAGES = 10
 NAMES_MAX = 500
 NAME_MAX = 200  # a tool name longer than this is left out of the listing (and so cannot be marked Only reads)
+PROXY_NAMES_MAX = 5000
 SIGN_IN_AGAIN = "Sign in again"
 HEADER = r"^$|^[A-Za-z0-9][A-Za-z0-9-]{0,59}$"
 # Tests set this to an httpx transport: every request here then goes through it, its address still checked and pinned.
@@ -630,8 +631,12 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
                 "listed_at": listed_at,
                 "exact": True,  # names kept whole (NAME_MAX), never cut: set_only_reads trusts a long one only then
             }
-            c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(found), tool_id))
-            _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+            changed = c.execute(
+                "UPDATE tools SET mcp_tools=? WHERE id=? AND mcp_url=? AND created_at=?",
+                (encode(found), tool_id, tool["mcp_url"], tool["created_at"]),
+            ).rowcount
+            if changed:
+                _suspend_dropped(c, tool_id, set(tool_names), listed_at)
     setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
@@ -683,6 +688,49 @@ def _listed(tool: Any) -> Json:
         return _obj(json.loads(tool["mcp_tools"] or "null"))
     except (IndexError, KeyError, ValueError):
         return {}
+
+
+def vendor_read_only(tool: Any) -> set[str]:
+    """Hints for the exact MCP address, with a proxy listing taking precedence over the last check."""
+    listed = _listed(tool)
+    proxy = _obj(listed.get("proxy_read_only"))
+    if proxy.get("url") == tool["mcp_url"] and proxy.get("created_at") == tool["created_at"]:
+        return set(_strs(proxy.get("names")))
+    length = NAME_MAX if listed.get("exact") is True else NAME_MAX - 1
+    return {name for name in _strs(listed.get("read_only")) if len(name) <= length}
+
+
+def merge_read_hints(known: set[str], pages: list[tuple[bool, dict[str, bool]]]) -> set[str]:
+    """A first page starts a new listing. A continuation can change the hints for the names on that page."""
+    for continuation, hints in pages:
+        if not continuation:
+            known.clear()
+        known.difference_update(hints)
+        for name, read_only in hints.items():
+            if read_only and len(known) < PROXY_NAMES_MAX:
+                known.add(name)
+    return known
+
+
+def remember_read_hints(store: Store, tool: Json, pages: list[tuple[bool, dict[str, bool]]]) -> None:
+    """Persist proxy hints without changing the last check's inventory or Only reads marks."""
+    with store.transaction() as c:
+        current = c.execute("SELECT * FROM tools WHERE id=?", (tool["id"],)).fetchone()
+        if not current or (current["mcp_url"], current["created_at"]) != (tool["mcp_url"], tool["created_at"]):
+            return
+        listed = _listed(current)
+        # A check that finished during the proxy request has already refreshed the entire listing.
+        if listed.get("listed_at") != _listed(tool).get("listed_at"):
+            return
+        known = vendor_read_only(current)
+        names = merge_read_hints(known.copy(), pages)
+        if names != known:
+            listed["proxy_read_only"] = {
+                "url": current["mcp_url"],
+                "created_at": current["created_at"],
+                "names": sorted(names),
+            }
+            c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(listed), tool["id"]))
 
 
 def _suspend_dropped(c: Any, tool_id: str, names: set[str], at: str) -> None:

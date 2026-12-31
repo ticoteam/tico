@@ -42,6 +42,7 @@ class Server:
         self.client_auth = []
         self.extra = []  # more tools on the listing's second page
         self.hidden = set()  # names the vendor has dropped from its listing
+        self.unhinted = set()
 
     def mint(self):
         self.n += 1
@@ -84,7 +85,13 @@ class Server:
         elif method == "tools/list":
             # count_errors only reads, but this vendor leaves its hint off (an administrator may mark it Only reads).
             listed = [{"name": "get_error", "annotations": {"readOnlyHint": True}}, {"name": "count_errors"}]
-            result = {"tools": [t for t in listed + self.extra if t["name"] not in self.hidden]}
+            result = {
+                "tools": [
+                    {"name": t["name"]} if t["name"] in self.unhinted else t
+                    for t in listed + self.extra
+                    if t["name"] not in self.hidden
+                ]
+            }
         else:
             result = {"content": [{"type": "text", "text": "3 errors"}]}
         data = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -311,6 +318,44 @@ def test_a_read_caller_on_a_signed_in_tool_is_held_to_mcp_reads(api, server):
     r = mcp_call(api, servers[0], token, "tools/call", {"name": "resolve_error", "arguments": {}})
     assert r.status_code == 403 and "resolve_error" in r.json()["error"]["detail"]
     assert len(fake.seen) == calls + 1
+
+
+@pytest.mark.parametrize("refresh", ["list", "check"])
+def test_read_uses_stored_vendor_hints_until_a_new_listing_withdraws_them(api, server, refresh):
+    from backend import tool_proxy
+
+    fake = server()
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+
+    def rpc(method, **params):
+        return mcp_call(api, servers[0], token, method, params)
+
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    assert rpc("tools/call", name="get_error").status_code == 200
+    before = len(fake.seen)
+    assert rpc("tools/call", name="resolve_error").status_code == 403
+    assert len(fake.seen) == before
+
+    # A two-page listing through the proxy also learns the second page.
+    assert rpc("tools/list").status_code == 200
+    assert rpc("tools/list", cursor="page-2").status_code == 200
+    assert rpc("tools/call", name="get_error").status_code == 200
+    if refresh == "list":
+        fake.unhinted = {"get_error"}
+        assert rpc("tools/list").status_code == 200
+        assert rpc("tools/list", cursor="page-2").status_code == 200
+    else:
+        fake.hidden = {"get_error"}
+        assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+    before = len(fake.seen)
+    assert rpc("tools/call", name="get_error").status_code == 403
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    assert rpc("tools/call", name="get_error").status_code == 403
+    assert rpc("tools/call", name="list_errors").status_code == 200
+    assert len(fake.seen) == before + 1
 
 
 def tico(api, *argv, token="ana-test"):

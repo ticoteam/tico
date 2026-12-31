@@ -420,8 +420,12 @@ def test_an_mcp_read_over_a_megabyte_is_never_counted_as_a_write(api):
     assert call(api, "POST", "mcp", reader, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 200
     assert call(api, "POST", "mcp", reader, json=big).status_code == 200
     assert outcomes() == [] and judge.read == []
-    # The same large read sent anywhere else is a write the name-only check reads (its parse is not the gate's).
-    assert call(api, "POST", "upload", reader, json=big).status_code == 403
+    # The vendor's hint belongs to the MCP address. A listing is recognized by Read authorization anywhere,
+    # but off the MCP address it still goes through the name-only gate.
+    r = call(api, "POST", "upload", reader, json=big)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden"
+    big_listing = {**big, "method": "tools/list"}
+    assert call(api, "POST", "upload", reader, json=big_listing).status_code == 403
     assert outcomes() == [("rules.refused", "")] and judge.read == ["POST to Close CRM"]
     writer = handed(api, finance)["value"]
     # At the MCP address, unparsed: never judged, and the Block rule it meets refuses it. Anywhere else: the name-only
@@ -439,13 +443,13 @@ def test_an_mcp_read_over_a_megabyte_is_never_counted_as_a_write(api):
     assert outcomes()[3:] == [("rules.unchecked", "too_large")] and len(judge.read) == 2
 
 
-@pytest.mark.parametrize("sse", [False, True])
-def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_rest(api, sse):
-    from backend import tool_proxy
-
-    tool_proxy.READ_ONLY_TOOLS.clear()
+@pytest.mark.parametrize(("sse", "path"), [(False, "mcp"), (True, "")])
+def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_rest(api, sse, path):
     setup(api)
-    tool(api, scheme="bearer", base="https://mcp.close.example")
+    base = "https://mcp.close.example"
+    tool(api, scheme="bearer", base=base)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tools SET mcp_url=? WHERE id='close-crm'", (f"{base}/{path}" if path else base,))
     give(api, key(api, "close-crm", FULL), "bot:ops", "read")
     vendor = McpVendor(sse)
     api.app.state.tool_proxy_transport = httpx.MockTransport(vendor)
@@ -453,15 +457,17 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
     token = handed(api, ops)["value"]
 
     def rpc(method, **params):
-        return call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        return call(api, "POST", path, token, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 
     assert rpc("server/discover").status_code == 200
     assert rpc("initialize").status_code == 200
     assert (
-        call(api, "POST", "mcp", token, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code
+        call(api, "POST", path, token, json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code
         == 200
     )
-    # Before the listing nothing is known to be read-only.
+    # A listing at a different address cannot authorize the MCP calls at the registered address.
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    assert call(api, "POST", "other", token, json=listing).status_code == 200
     assert rpc("tools/call", name="search").status_code == 403
     assert rpc("tools/list").status_code == 200
     assert rpc("tools/call", name="search", arguments={"q": "x"}).status_code == 200
@@ -474,15 +480,22 @@ def test_mcp_at_read_passes_set_up_listings_and_read_only_tools_and_refuses_the_
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "delete_issue"}},
     ]
-    assert call(api, "POST", "mcp", token, json=batch).status_code == 403
-    assert vendor.seen == ["server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"]
+    assert call(api, "POST", path, token, json=batch).status_code == 403
+    assert vendor.seen == [
+        "server/discover",
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/list",
+        "tools/call",
+    ]
     # A Read and write caller is not filtered.
     give(api, key(api, "close-crm", FULL + "-w", env="CLOSE_W"), "bot:finance", "read_write")
     _, finance = run(api, "finance")
     w = call(
         api,
         "POST",
-        "mcp",
+        path,
         handed(api, finance, "CLOSE_W")["value"],
         json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "delete_issue"}},
     )
