@@ -437,6 +437,94 @@ def test_a_delayed_mcp_listing_or_check_cannot_restore_a_withdrawn_hint(api, ser
     assert len(fake.seen) == before
 
 
+@pytest.mark.parametrize(("cap", "limit"), [("LIST_PAGES", 1), ("NAMES_MAX", 2)])
+def test_a_capped_check_preserves_saved_hints_for_omitted_names(api, server, monkeypatch, cap, limit):
+    from backend import tool_proxy
+
+    server()
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+
+    monkeypatch.setattr(mcp_connect, cap, limit)
+    assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    response = mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"})
+    assert response.status_code == 200
+
+
+def test_a_newer_capped_check_does_not_discard_a_pending_withdrawal(api, server, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    fake = server()
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+
+    fake.unhinted = {"get_error"}
+    waiting, resume = threading.Event(), threading.Event()
+    list_tools = mcp_connect.list_tools
+
+    def pause_first_check(*args):
+        result = list_tools(*args)
+        if not waiting.is_set():
+            waiting.set()
+            assert resume.wait(10)
+        return result
+
+    def check():
+        assert post(api, "api-tools/acme-errors/check", {})["rows"][0]["ok"]
+
+    monkeypatch.setattr(mcp_connect, "list_tools", pause_first_check)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        older = pool.submit(check)
+        try:
+            assert waiting.wait(10)
+            monkeypatch.setattr(mcp_connect, "LIST_PAGES", 1)
+            check()
+            assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 200
+        finally:
+            resume.set()
+        older.result(timeout=10)
+
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 403
+
+
+def test_hint_limit_preserves_a_pending_withdrawal(api, server, monkeypatch):
+    from backend import tool_proxy
+
+    fake = server()
+    post(api, "mcp-tools", {"name": "Acme Errors", "url": MCP, "auth": "token", "token": TOKEN})
+    put(api, "api-tools/acme-errors/access/bot:ops", {"level": "read"})
+    items, servers = runtime(api, run(api))
+    token = next(i["value"] for i in items if i["env"] == "ACME_ERRORS_MCP_TOKEN")
+    store = api.app.state.store
+    with store.read() as c:
+        tool = dict(c.execute("SELECT * FROM tools WHERE id='acme-errors'").fetchone())
+
+    monkeypatch.setattr(mcp_connect, "PROXY_NAMES_MAX", 6)
+    stale = mcp_connect.start_listing(store, tool)
+    older = mcp_connect.start_listing(store, tool)
+    newer = mcp_connect.start_listing(store, tool)
+    assert stale is not None and older is not None and newer is not None
+
+    # A newer page fills the bounded map but has no observation of get_error.
+    mcp_connect.remember_read_hints(
+        store, tool, newer, [(False, {"other_read": True, "other_write": False, "third_tool": True})]
+    )
+    assert mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"}).status_code == 200
+    mcp_connect.remember_read_hints(store, tool, older, [(False, {"get_error": False})])
+    mcp_connect.remember_read_hints(store, tool, stale, [(False, {"get_error": True})])
+
+    tool_proxy.READ_ONLY_TOOLS.clear()
+    before = len(fake.seen)
+    response = mcp_call(api, servers[0], token, "tools/call", {"name": "get_error"})
+    assert response.status_code == 403
+    assert len(fake.seen) == before
+
+
 def test_a_failed_hint_save_keeps_the_complete_listing_response(api, server, monkeypatch):
     import sqlite3
 

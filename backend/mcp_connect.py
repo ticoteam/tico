@@ -530,8 +530,13 @@ def _rpc(
     return response, answer
 
 
-def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], list[Json] | None]:
-    """((ok, status_code, detail), [{name, read_only}] or None) for one key: initialize, then every page of tools/list."""
+class _ToolListing(NamedTuple):
+    names: list[Json]
+    complete: bool
+
+
+def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], _ToolListing | None]:
+    """Report the check status and the inventory observed within the page and name limits."""
     session: dict[str, str] = {}
     try:
         response, answer = _rpc(tool, token, session, "initialize", mcp_client.initialize("tico-check")["params"])
@@ -547,6 +552,7 @@ def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], lis
             session["version"] = version
         _rpc(tool, token, session, "notifications/initialized", notification=True)
         names: list[Json] = []
+        complete = True
         cursor = ""
         for _ in range(LIST_PAGES):
             response, answer = _rpc(tool, token, session, "tools/list", {"cursor": cursor} if cursor else {})
@@ -559,14 +565,20 @@ def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], lis
                 name = entry.get("name")
                 # A name longer than NAME_MAX is left out, never cut: a cut name is one the vendor never listed, and
                 # an administrator could mark it Only reads (set_only_reads trusts this listing).
-                if isinstance(name, str) and len(name) <= NAME_MAX and len(names) < NAMES_MAX:
-                    hint = _obj(entry.get("annotations")).get("readOnlyHint")
-                    names.append({"name": name, "read_only": hint is True})
+                if not isinstance(name, str) or len(name) > NAME_MAX:
+                    continue
+                if len(names) == NAMES_MAX:
+                    complete = False
+                    continue
+                hint = _obj(entry.get("annotations")).get("readOnlyHint")
+                names.append({"name": name, "read_only": hint is True})
             following = page.get("nextCursor")
             if not isinstance(following, str) or not following:
                 break
             cursor = following
-        return (True, 200, "Working"), names
+        else:
+            complete = False
+        return (True, 200, "Working"), _ToolListing(names, complete)
     except egress.Blocked:
         return (False, None, "Check failed: address refused"), None
     except Failed as exc:
@@ -592,7 +604,7 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             409,
         )
     results: list[tuple[Any, bool, int | None, str]] = []
-    listed: list[Json] | None = None
+    listed: _ToolListing | None = None
     for key, secret in stored:
         if secret is None:
             try:
@@ -600,9 +612,9 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             except Failed as exc:
                 results.append((key, False, 401 if isinstance(exc, SignInNeeded) else None, exc.reason))
                 continue
-        (ok, code, text), names = list_tools(tool, secret)
-        if ok and names is not None and listed is None:
-            listed = names
+        (ok, code, text), listing = list_tools(tool, secret)
+        if ok and listing is not None and listed is None:
+            listed = listing
         results.append((key, ok, code, text))
     stored = secret = None  # the values leave scope before anything is written
     rows: list[Json] = []
@@ -625,23 +637,26 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             rows.append(row | {"ok": ok})
         current = _same_tool(c, tool)
         inventory = _listed(current) if current else {}
-        if listed is not None and current and revision > inventory.get("check_revision", 0):
-            tool_names: list[str] = [t["name"] for t in listed]
-            listed_at: str = H.now()
-            # A check may finish after a proxy listing. Preserve newer observations of individual names.
-            hints = {t["name"]: t["read_only"] for t in listed}
-            _apply_read_hints(current, inventory, revision, [(True, hints)])
-            inventory.update(
-                {
-                    "names": tool_names,
-                    "read_only": [t["name"] for t in listed if t["read_only"]],
-                    "listed_at": listed_at,
-                    "exact": True,  # names kept whole (NAME_MAX), never cut: set_only_reads trusts a long one only then
-                    "check_revision": revision,
-                }
-            )
-            c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(inventory), tool_id))
-            _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+        if listed is not None and current:
+            # Even a delayed check may have observed names omitted by a newer capped check.
+            hints = {t["name"]: t["read_only"] for t in listed.names}
+            hints_changed = _apply_read_hints(current, inventory, revision, [(listed.complete, hints)])
+            newer_check = revision > inventory.get("check_revision", 0)
+            if newer_check:
+                tool_names: list[str] = [t["name"] for t in listed.names]
+                listed_at: str = H.now()
+                inventory.update(
+                    {
+                        "names": tool_names,
+                        "read_only": [t["name"] for t in listed.names if t["read_only"]],
+                        "listed_at": listed_at,
+                        "exact": True,  # names kept whole, so set_only_reads can trust a name at NAME_MAX
+                        "check_revision": revision,
+                    }
+                )
+                _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+            if hints_changed or newer_check:
+                c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(inventory), tool_id))
     setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
@@ -735,9 +750,11 @@ def _apply_read_hints(tool: Any, listed: Json, revision: int, pages: list[tuple[
                 # Even an unchanged or withdrawn hint must supersede an earlier observation still in flight.
                 observed[name] = (revision, read_only)
     if len(observed) > PROXY_NAMES_MAX:
-        # Bound the saved data. Older in-flight replies cannot restore names discarded at the limit.
-        complete_at = max(entry[0] for entry in observed.values())
-        observed = dict([(name, entry) for name, entry in observed.items() if entry[1]][:PROXY_NAMES_MAX])
+        # Keep the newest observations, including withdrawals. Replies at or below the newest discarded
+        # revision cannot supersede any retained entry, and could restore a discarded hint.
+        newest_first = sorted(observed.items(), key=lambda item: item[1][0], reverse=True)
+        complete_at = max(complete_at, newest_first[PROXY_NAMES_MAX][1][0])
+        observed = dict(newest_first[:PROXY_NAMES_MAX])
     listed["vendor_hints"] = {
         "url": tool["mcp_url"],
         "created_at": tool["created_at"],
