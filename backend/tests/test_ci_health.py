@@ -58,6 +58,42 @@ def test_each_set_counts_by_itself_and_other_lines_are_skipped():
     assert health.stuck(lines, NOW) == ["big"]
 
 
+def test_a_public_job_that_github_never_offers_the_pool_is_found(monkeypatch, capsys):
+    """Dec 31: the runner group did not allow the repository, so jobs waited 17 hours and the listener heard nothing."""
+
+    def at(minutes_ago):
+        return (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def job(minutes_ago, label):
+        return {"status": "queued", "created_at": at(minutes_ago), "labels": [label]}
+
+    jobs = {1: [job(5, "tico-public-8cpu-x64")], 2: [job(60, "ubuntu-24.04")], 3: [job(60, "tico-public-8cpu-x64")]}
+
+    def github(path):
+        if path.startswith("o/closed/"):
+            raise OSError("HTTP Error 403: rate limit exceeded")
+        if "status=queued" in path:
+            return {
+                "workflow_runs": [
+                    {"id": 1, "run_started_at": at(5)},
+                    *({"id": n, "run_started_at": at(60)} for n in (2, 3)),
+                ]
+            }
+        return {"jobs": jobs[int(path.split("/")[4])]}
+
+    monkeypatch.setattr(health, "github", github)
+    monkeypatch.setattr(health, "output", lambda *command: "active\n" if command[0] == "systemctl" else "")
+    assert health.look(["acme"], NOW, ["o/closed", "o/r"])["StuckRunnerSets"] == (1, ["o/r run 3"])
+    assert "could not read the queue of o/closed" in capsys.readouterr().err
+    assert not health.passed_over(jobs[1], set(), NOW)
+    assert "StuckRunnerSets" not in health.look(["acme"], NOW, ["o/closed"])  # not a false "none"
+
+    # The listener knows of the job, so the pool is only busy.
+    busy = "\n".join([counts(60, 0, 0, "tico-public-8cpu-x64"), counts(30, 3, 2, "tico-public-8cpu-x64")])
+    monkeypatch.setattr(health, "output", lambda *command: "active\n" if command[0] == "systemctl" else busy)
+    assert health.look(["acme"], NOW, ["o/r"])["StuckRunnerSets"] == (0, [])
+
+
 def test_the_numbers_name_what_is_wrong(monkeypatch):
     def output(*command):
         if command[0] == "systemctl":

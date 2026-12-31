@@ -62,12 +62,13 @@ BUSY = ('queued', 'in_progress', 'waiting', 'pending')
 EX_NOT_DISPATCHED = 75  # EX_TEMPFAIL: no run started, so the command never ran; trying again later can work
 EX_NO_RESULT = 76  # EX_PROTOCOL: a run started, but it ended without the command's exit code
 START_LIMIT = 2 * 60  # seconds a 4-CPU run waits for GitHub's runner before it moves to the CI pool
+MACHINE_LIMIT = 15 * 60  # seconds a run waits for any machine before it is cancelled
 RUN_LIMIT = 2 * 60 * 60  # seconds a dispatched run may take to finish, queue time included
 EXIT_CODES = """exit codes:
   the command's own code   it ran to the end (0 on success; 124 when --minutes ran out)
   75                       never dispatched: the run cap held it past 20 minutes, GitHub refused the dispatch,
                            the commit is not pushed, or TICO_REMOTE_MAX is not a whole number
-  76                       dispatched, but no result: cancelled, the VM was lost or never ran the command, the log
+  76                       dispatched, but no result: no machine in 15 minutes, cancelled, the VM was lost or never ran the command, the log
                            is missing or unreadable, or the run did not finish within 2 hours
   3                        refused by Tico's CI cap: a builder's ticket or the company's daily CI share is used up
                            (not dispatched; one line says why)
@@ -211,9 +212,21 @@ def move_to_pool(run):
     return ask('run', 'cancel', str(run['databaseId'])).returncode == 0
 
 
+def no_machine(run) -> NoReturn:
+    """Cancels a run that got no machine, so it does not start hours later, and says so."""
+    number = str(run['databaseId'])
+    cancelled = subprocess.run(['gh', 'run', 'cancel', number], cwd=ROOT, capture_output=True, text=True, check=False)
+    end = 'cancelled it' if cancelled.returncode == 0 else f'could not cancel it: gh run cancel {number}'
+    fail(
+        EX_NO_RESULT,
+        f'no machine took run {number} in {MACHINE_LIMIT // 60} minutes; {end}. The command did not run, and waiting '
+        "longer rarely helps. Try --cpus 4 (GitHub's own runners) if this was 8, and report that the machines are stuck",
+    )
+
+
 def wait(run, overflow=False):
     """The run's conclusion. With `overflow`, None when GitHub did not start it in START_LIMIT and it was cancelled."""
-    last = None
+    last, ran = None, False
     started = _monotonic()
     deadline = started + RUN_LIMIT
     while True:
@@ -227,6 +240,9 @@ def wait(run, overflow=False):
             if move_to_pool(run):
                 return None
             overflow = False
+        ran = ran or view['status'] == 'in_progress'  # RunsOn starts a run again when it loses the machine
+        if not ran and _monotonic() - started >= MACHINE_LIMIT:
+            no_machine(run)
         if _monotonic() >= deadline:
             fail(
                 EX_NO_RESULT,

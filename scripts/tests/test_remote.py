@@ -430,6 +430,43 @@ def test_a_4_cpu_run_github_does_not_start_in_two_minutes_moves_to_the_pool(monk
     assert (sent, cancelled) == ((['4', '8'], ['99']) if moves else (['4'], []))
 
 
+@pytest.mark.parametrize('cancels', [True, False])
+def test_a_run_no_machine_takes_is_cancelled_and_says_so(monkeypatch, tmp_path, capsys, cancels):
+    """Dec 31: 8-vCPU runs waited up to 17 hours, since no machine was allowed to take them."""
+    stub_remote(monkeypatch, tmp_path, status='queued')
+    stubbed, cancelled = remote.subprocess.run, []
+
+    def run(argv, **kwargs):
+        if argv[:3] == ['gh', 'run', 'cancel']:
+            cancelled.append(argv[3])
+            return subprocess.CompletedProcess(argv, 0 if cancels else 1, '', '')
+        return stubbed(argv, **kwargs)
+
+    monkeypatch.setattr(remote.subprocess, 'run', run)
+    with pytest.raises(SystemExit) as exit:
+        remote.main(["--cpus", "8", *COMMAND])
+    assert exit.value.code == remote.EX_NO_RESULT
+    assert cancelled == ['99']
+    said = capsys.readouterr().err
+    assert 'no machine took run 99 in 15 minutes' in said
+    assert ('could not cancel' in said) != cancels
+
+
+def test_a_run_that_started_once_is_not_cancelled_when_it_waits_again(monkeypatch):
+    fake_timeline(monkeypatch)
+    said = iter(['in_progress'] + ['queued'] * 40 + ['completed'])
+    asked = []
+
+    def gh(*args, **kwargs):
+        asked.append(args[:2])
+        return json.dumps({'status': next(said), 'conclusion': 'success'})
+
+    monkeypatch.setattr(remote, 'gh', gh)
+    monkeypatch.setattr(remote.subprocess, 'run', lambda *a, **k: pytest.fail('cancelled'))
+    assert remote.wait({'databaseId': 7}) == 'success'
+    assert len(asked) == 42
+
+
 def test_a_run_still_going_after_two_hours_exits_76(monkeypatch, tmp_path, capsys):
     stub_remote(monkeypatch, tmp_path, status='in_progress')
     with pytest.raises(SystemExit) as exit:
