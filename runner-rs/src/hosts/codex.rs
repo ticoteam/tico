@@ -236,9 +236,12 @@ pub fn mcp_disable_config(codex_home: Option<&str>) -> Map<String, Value> {
             out.insert(
                 name.clone(),
                 if has_command {
-                    json!({"command": NOOP_COMMAND, "args": []})
+                    json!({"command": NOOP_COMMAND, "args": [], "enabled": false})
+                } else if let Some(url) = s.get("url").and_then(toml::Value::as_str) {
+                    // A plan home may have no underlying table to merge with.
+                    json!({"url": url, "enabled": false})
                 } else {
-                    json!({"startup_timeout_ms": 1})
+                    json!({"enabled": false})
                 },
             );
         }
@@ -2211,8 +2214,18 @@ impl CodexHost {
             &mut servers,
             crate::mcp::codex_config(&settings.mcp_servers, &settings.env, &self.0.env),
         );
-        if let Some(hub) = hub_mcp_server(shell) {
-            servers.insert("tico".into(), hub);
+        if let Some(mut hub) = hub_mcp_server(shell) {
+            // Codex overlays each table on config.toml. A stdio command
+            // cannot share a table with an operator's remote URL.
+            let name = crate::mcp::TICO_SERVER;
+            if servers.get(name).is_some_and(|s| s.get("url").is_some()) {
+                crate::mcp::codex_merge(&mut servers, Map::from_iter([(name.into(), hub)]));
+            } else {
+                if servers.contains_key(name) {
+                    hub["enabled"] = json!(true);
+                }
+                servers.insert(name.into(), hub);
+            }
         }
         if !servers.is_empty() {
             cfg.insert("mcp_servers".into(), Value::Object(servers));
@@ -3529,7 +3542,10 @@ pub(crate) mod tests {
         let cfg = mcp_disable_config(Some(dir.to_str().unwrap()));
         assert_eq!(
             Value::Object(cfg),
-            json!({"mcp_servers": {"local": {"command": "/usr/bin/true", "args": []}, "remote": {"startup_timeout_ms": 1}}})
+            json!({"mcp_servers": {
+                "local": {"command": "/usr/bin/true", "args": [], "enabled": false},
+                "remote": {"url": "https://acme.example/mcp", "enabled": false}
+            }})
         );
         let env: Env = [
             ("PWD", "/x"),
@@ -3544,6 +3560,55 @@ pub(crate) mod tests {
             Value::Object(env_for_config(&env)),
             json!({"ACME_KEY": "v", "TICO_API_KEY": "x".repeat(32_768)})
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hub_avoids_remote_tables_and_reenables_its_own_stdio_command() {
+        let dir =
+            std::env::temp_dir().join(format!("codex-home-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tables = |config: &str, settings: &Settings| {
+            std::fs::write(dir.join("config.toml"), config).unwrap();
+            let host = CodexHost::on_home(
+                Env::new(),
+                tokio::sync::mpsc::unbounded_channel().0,
+                dir.to_str(),
+            );
+            host.thread_params(settings)["config"]["mcp_servers"].clone()
+        };
+        let mut settings = Settings::default();
+        settings.env.insert("HUB_TOKEN".into(), "fixture".into());
+        settings
+            .env
+            .insert("HUB_API_URL".into(), "http://localhost".into());
+        let remote = "[mcp_servers.tico]\nurl = \"https://acme.example/mcp\"\n";
+        let one = tables(remote, &settings);
+        assert_eq!(one["tico"]["enabled"], false);
+        assert!(one["tico"].get("command").is_none());
+        assert!(one["bot_tico"]["command"].is_string());
+        let local = tables(
+            "[mcp_servers.tico]\ncommand = \"owner\"\nenabled = false\n",
+            &settings,
+        );
+        assert_eq!(local["tico"]["enabled"], true);
+        assert_eq!(local["tico"]["command"], one["bot_tico"]["command"]);
+        assert!(local.get("bot_tico").is_none());
+        let occupied = format!("{remote}[mcp_servers.bot_tico]\ncommand = \"owner\"\n");
+        let two = tables(&occupied, &settings);
+        assert_eq!(two["bot_tico"]["enabled"], false);
+        assert!(two["bot_tico_2"]["command"].is_string());
+        settings
+            .mcp_servers
+            .push(json!({"name":"tico","url":"https://bot.example/mcp"}));
+        let both = tables(remote, &settings);
+        assert_eq!(both["bot_tico"]["url"], "https://bot.example/mcp");
+        assert!(both["bot_tico_2"]["command"].is_string());
+        settings.env.insert("HUB_MCP".into(), "off".into());
+        settings.mcp_servers.clear();
+        let off = tables(remote, &settings);
+        assert_eq!(off["tico"]["enabled"], false);
+        assert!(off.get("bot_tico").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
