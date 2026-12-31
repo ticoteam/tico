@@ -183,6 +183,8 @@ class Settings:
     # sha256 of the setup handoff secret from TICO_SETUP_HANDOFF (hosted.read_handoff); the secret is never kept here
     setup_handoff_hash: str = ""
     preset: str = ""  # recommended: the Claude and ChatGPT subscriptions, Support
+    # A new server's agents run on the company's own plans or API keys; '' for one set up before this was asked (from_saved).
+    models_choice: str = "own-keys"
     support: str = ""  # on with the preset; off with --no-support, --offline or TICO_SUPPORT=off (kept off on a re-run)
     gateway_invite: str = ""
     inbound_key: str = ""  # existing company Inbox credential; setup never issues one
@@ -284,6 +286,8 @@ class Settings:
                 TICO_SUPPORT=self.support or "on",
                 TICO_GATEWAY_INVITE=self.gateway_invite,
             )
+        elif self.models_choice:
+            e["TICO_MODELS_PRESET"] = self.models_choice
         if self.support == "off":  # an install that turned Support off keeps it off, with or without the preset again
             e["TICO_SUPPORT"] = "off"
         if self.inbound_key:
@@ -336,6 +340,7 @@ def from_saved(saved: dict, env_text: str) -> Settings:
         "decisions_provider" if k == "judge_provider" else k: v for k, v in saved.items()
     }  # state.json from before 0.2.4
     s = Settings(**{k: v for k, v in saved.items() if k in known and k not in TRANSIENT_FIELDS})
+    s.models_choice = saved.get("models_choice", "")  # a server from before the setting keeps its own rules
     e = envfile.parse(env_text)
     s.client_secret = e.get("TICO_OIDC_CLIENT_SECRET", "")
     s.tunnel_token = e.get("CLOUDFLARE_TUNNEL_TOKEN", "")
