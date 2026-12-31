@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 
-use super::verbs::{failed, Answer, Done, Session};
+use super::verbs::{failed, Answer, Done, Failed, Session};
 use super::{fill, launch};
 use crate::client::Client;
 use crate::config::Config;
@@ -672,6 +672,16 @@ fn body(
     b
 }
 
+// The hub chooses the user's next step from this code. Its request limit
+// can be lower than the maximum file the browser can download.
+fn download_error(status: u16) -> Failed {
+    if status == 413 {
+        failed("too_large", "Tico does not take a file of this size.")
+    } else {
+        failed("upload_failed", "The file did not reach Tico.")
+    }
+}
+
 async fn report(host: &Host, cmd: &Command, done: Done<Answer>, session: Option<&mut Session>) {
     let (url, title, session) = match session {
         Some(s) if s.alive() => {
@@ -697,7 +707,7 @@ async fn report(host: &Host, cmd: &Command, done: Done<Answer>, session: Option<
                 "Tico runner: a browser download did not reach the hub ({})",
                 e.status
             ));
-            done = Err(failed("upload_failed", "The file did not reach Tico."));
+            done = Err(download_error(e.status));
         }
     }
     let scrub = |text: &str| -> String {
@@ -783,6 +793,15 @@ mod tests {
         for worker in workers {
             worker.abort();
             let _ = worker.await;
+        }
+    }
+
+    #[test]
+    fn a_rejected_download_reports_the_hub_size_limit_only_for_413() {
+        for (status, code) in [(413, "too_large"), (503, "upload_failed"), (0, "upload_failed")] {
+            let report = body(&Err(download_error(status)), None, None, str::to_owned);
+            assert_eq!(report["ok"], false);
+            assert_eq!(report["error"], code);
         }
     }
 
