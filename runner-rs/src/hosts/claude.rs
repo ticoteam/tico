@@ -1771,6 +1771,8 @@ impl ClaudeHost {
             // its time, or was no longer fit (the turn that left it logged why it was not kept).
             return Some("none_kept");
         };
+        // What it wrote while kept is read while it still goes nowhere; `start_turn` clears it.
+        live.stderr.settle().await;
         // The keeper asked `alive` and lent the token; what it cannot tell is the session, and whether the host was
         // stopped or given another turn meanwhile.
         let extra = {
@@ -1828,6 +1830,8 @@ impl ClaudeHost {
         match (&self.0.keeper, live.key.clone()) {
             (Some(keeper), Some(key)) if why.is_empty() => {
                 let thread = live.thread.clone();
+                // Once kept, what it says goes nowhere: what it wrote since the turn ended is this attempt's.
+                live.stderr.settle().await;
                 keeper.put(&thread, key, live, held).await
             }
             _ => {
@@ -2893,7 +2897,9 @@ impl ClaudeHost {
             } else {
                 None
             };
-            if !held {
+            if held {
+                live.stderr.settle().await;
+            } else {
                 live.stderr.drained().await;
             }
             let tail = stderr_tail(&mut live.stderr);
@@ -8616,6 +8622,9 @@ for line in sys.stdin:
         time.sleep(1)
         job = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         note("events", ["child", job.pid])
+    if text.startswith("warn "):
+        sys.stderr.write(text[5:] + "\n")
+        sys.stderr.flush()
     if text == "leak":
         sys.stderr.write("leaked " + token() + "\n")
         sys.stderr.flush()
@@ -9351,6 +9360,31 @@ note("events", ["exit", os.getpid(), token()])
         let exits = rig.events("exit");
         assert_eq!(exits.len(), 1, "{exits:?}");
         assert_eq!(exits[0][2], "");
+        rig.done().await;
+    }
+
+    /// Turns that end within the stderr reader's second: each has what Claude said in it, and nothing of the other's.
+    #[tokio::test]
+    async fn a_kept_claudes_short_turns_each_have_their_own_stderr() {
+        let rig = Rig::new();
+        let settings = rig.settings("opus");
+        let tails = |ran: &Ran| -> Vec<String> {
+            ran.events
+                .iter()
+                .filter_map(|e| e["stderr_tail"].as_str().map(String::from))
+                .collect()
+        };
+        let one = rig
+            .attempt(None, &settings, "warn nearly full", false)
+            .await;
+        assert_eq!(tails(&one).last().map(String::as_str), Some("nearly full"));
+        let two = rig
+            .attempt(Some(&one.thread), &settings, "warn one more thing", false)
+            .await;
+        assert!(two.warm);
+        let said = tails(&two);
+        assert_eq!(said.last().map(String::as_str), Some("one more thing"));
+        assert!(!said.iter().any(|t| t.contains("nearly full")), "{said:?}");
         rig.done().await;
     }
 

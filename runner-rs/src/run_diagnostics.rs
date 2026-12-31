@@ -1,11 +1,15 @@
 //! Always-on bounded harness stderr. Only scrubbed snapshots enter the per-attempt outbox.
 use std::collections::VecDeque;
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
 use tokio::io::AsyncReadExt;
-use tokio::process::Child;
+use tokio::process::{Child, ChildStderr};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::hosts::Events;
 use crate::redact::{self, Merged, Redactor};
@@ -13,6 +17,8 @@ use crate::redact::{self, Merged, Redactor};
 const BYTES: usize = 64 * 1024;
 const LINES: usize = 200;
 const LINE_BYTES: usize = 8192;
+/// The longest the end of a turn waits for what its process has already written (`Stderr::settle`).
+const SETTLE: Duration = Duration::from_millis(100);
 
 pub(crate) fn safe(text: &str, scrub: &Redactor) -> String {
     static SHAPES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -97,6 +103,24 @@ pub fn scrub_failed_tool(
     kept
 }
 
+/// Asks the reader for what the process has written so far (`Stderr::settle`): read until the pipe is empty or `by`,
+/// sent on, then answered.
+struct Settle {
+    by: Instant,
+    done: oneshot::Sender<()>,
+}
+
+/// Whether bytes wait in the pipe now, asked of the kernel: the runtime may not have heard of them yet.
+fn waiting(pipe: &ChildStderr) -> bool {
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, on a descriptor `pipe` keeps open, and no wait.
+    unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & libc::POLLIN != 0 }
+}
+
 #[derive(Clone, Default)]
 pub struct Stderr(
     Arc<Mutex<VecDeque<String>>>,
@@ -105,6 +129,10 @@ pub struct Stderr(
     Arc<tokio::sync::Notify>,
     /// The redactors of the attempts the process has run for (`lend`).
     Arc<Mutex<Vec<Arc<Redactor>>>>,
+    /// Whether the lines hold something not sent yet; read and changed only with the lines locked.
+    Arc<AtomicBool>,
+    /// The way to the reader, once there is one (`settle`).
+    Arc<Mutex<Option<mpsc::UnboundedSender<Settle>>>>,
 );
 
 impl Stderr {
@@ -139,15 +167,24 @@ impl Stderr {
             tail.1.store(true, std::sync::atomic::Ordering::SeqCst);
             return tail;
         };
+        let (asks, mut asked) = mpsc::unbounded_channel::<Settle>();
+        *tail.6.lock().unwrap() = Some(asks);
         let kept = tail.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 4096];
             let mut pending = Vec::new();
             let mut oversized = false;
-            let mut dirty = false;
             let mut every = Merged::default();
             let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let mut settling: Option<Settle> = None;
             loop {
+                if let Some(ask) =
+                    settling.take_if(|ask| !waiting(&pipe) || Instant::now() >= ask.by)
+                {
+                    // A line still without its end stays in `pending`: half a secret would not be masked.
+                    kept.say(&send);
+                    let _ = ask.done.send(());
+                }
                 tokio::select! {
                     read = async { tokio::select! {
                         read = pipe.read(&mut buf) => read,
@@ -159,9 +196,8 @@ impl Stderr {
                                 kept.push(if oversized { "[oversized stderr line omitted]".into() } else {
                                     kept.scrubbed(&pending, &scrub, &mut every)
                                 });
-                                dirty = true;
                             }
-                            if dirty { send(json!({"kind": "diagnostic", "stderr_tail": kept.tail()})); }
+                            kept.say(&send);
                             kept.1.store(true, std::sync::atomic::Ordering::SeqCst);
                             kept.2.notify_one();
                             break;
@@ -174,17 +210,12 @@ impl Stderr {
                                 kept.push(line);
                                 pending.clear();
                                 oversized = false;
-                                dirty = true;
                             } else if pending.len() < LINE_BYTES && !oversized { pending.push(*b); }
                             else { pending.clear(); oversized = true; }
                         }
                     }
-                    _ = tick.tick() => {
-                        if dirty {
-                            send(json!({"kind": "diagnostic", "stderr_tail": kept.tail()}));
-                            dirty = false;
-                        }
-                    }
+                    _ = tick.tick() => kept.say(&send),
+                    Some(ask) = asked.recv(), if settling.is_none() => settling = Some(ask),
                 }
             }
         });
@@ -220,6 +251,31 @@ impl Stderr {
         while lines.len() > LINES || lines.iter().map(|l| l.len() + 1).sum::<usize>() > BYTES {
             lines.pop_front();
         }
+        self.5.store(true, Ordering::SeqCst);
+    }
+
+    /// Sends the tail when it holds something not sent yet. The lines stay locked meanwhile, so a `clear` comes
+    /// wholly before or after it.
+    fn say(&self, send: &impl Fn(serde_json::Value)) {
+        let lines = self.0.lock().unwrap();
+        if self.5.swap(false, Ordering::SeqCst) {
+            send(json!({"kind": "diagnostic", "stderr_tail": joined(&lines)}));
+        }
+    }
+
+    /// What the process, which goes on running, has written until now is read and sent to whoever hears it: before a
+    /// turn's end lets go of a process that is kept, and before the next turn starts its own page (`clear`). At most
+    /// SETTLE, and no wait at all with nothing to read.
+    pub async fn settle(&self) {
+        let asks = self.6.lock().unwrap().clone();
+        let Some(asks) = asks else {
+            return;
+        };
+        let by = Instant::now() + SETTLE;
+        let (done, heard) = oneshot::channel();
+        if asks.send(Settle { by, done }).is_ok() {
+            let _ = tokio::time::timeout_at(by, heard).await;
+        }
     }
 
     /// A reaped process may have unread stderr in its pipe. Background children can keep it open, so bound the drain.
@@ -237,19 +293,20 @@ impl Stderr {
     }
 
     /// Forget what a process kept between turns said in an earlier turn, so a failure carries only its own turn's.
+    /// The redactors lent stay: the process can still print an earlier turn's secret.
     pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
+        let mut lines = self.0.lock().unwrap();
+        lines.clear();
+        self.5.store(false, Ordering::SeqCst);
     }
 
     pub fn tail(&self) -> String {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
+        joined(&self.0.lock().unwrap())
     }
+}
+
+fn joined(lines: &VecDeque<String>) -> String {
+    lines.iter().cloned().collect::<Vec<_>>().join("\n")
 }
 
 pub fn process_reason(code: i32, stderr: &str) -> String {
@@ -488,5 +545,124 @@ mod tests {
             !shown.contains("synthetic-") && !shown.contains("its-tail"),
             "{shown:?}"
         );
+    }
+
+    /// A process that prints on its stderr what each line of its stdin says, `\n` in it as a line's end, and answers
+    /// `ok` on its stdout once it has.
+    struct Echo {
+        child: Child,
+        stdin: tokio::process::ChildStdin,
+        answers: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    }
+
+    impl Echo {
+        fn start() -> Echo {
+            use tokio::io::AsyncBufReadExt;
+            let mut child = tokio::process::Command::new("sh")
+                .args(["-c", "while read -r l; do printf \"$l\" >&2; echo ok; done"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let stdin = child.stdin.take().unwrap();
+            let answers = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+            Echo {
+                child,
+                stdin,
+                answers,
+            }
+        }
+
+        async fn print(&mut self, text: &str) {
+            use tokio::io::AsyncWriteExt;
+            self.stdin
+                .write_all(format!("{text}\n").as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(
+                self.answers.next_line().await.unwrap().as_deref(),
+                Some("ok")
+            );
+        }
+    }
+
+    fn sent(rx: &mut mpsc::UnboundedReceiver<serde_json::Value>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|ev| ev["stderr_tail"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Turns shorter than the reader's second: each one's lines are sent by the time it has settled, with none of the
+    /// turn before it, and the process is still read afterwards.
+    #[tokio::test]
+    async fn a_live_process_settles_each_turns_stderr_before_the_next_starts_its_own() {
+        let mut echo = Echo::start();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let tail = Stderr::capture(&mut echo.child, tx, &crate::env::Env::new());
+        for turn in ["first", "second", "third"] {
+            echo.print(&format!("{turn} complaint\\n")).await;
+            tail.settle().await;
+            assert_eq!(
+                sent(&mut rx).last().map(String::as_str),
+                Some(format!("{turn} complaint").as_str())
+            );
+            // Nothing new: nothing more is said.
+            tail.settle().await;
+            assert!(sent(&mut rx).is_empty());
+            tail.clear();
+        }
+        // An emptied page is not sent as one.
+        tail.settle().await;
+        assert!(sent(&mut rx).is_empty());
+    }
+
+    /// A secret whose line is not finished when a turn settles is never sent in part, and is masked whole once it is,
+    /// though the page it began on was cleared: the redactors lent stay with the process.
+    #[tokio::test]
+    async fn a_line_cut_by_a_settle_waits_for_its_end_and_stays_masked() {
+        let mut echo = Echo::start();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let tail = Stderr::capture(&mut echo.child, tx, &crate::env::Env::new());
+        tail.lend(Some(Arc::new(Redactor::new(&[
+            "synthetic-first-turn".to_string()
+        ]))));
+        echo.print("whole\\nsays synthetic-fi").await;
+        tail.settle().await;
+        assert_eq!(sent(&mut rx).last().map(String::as_str), Some("whole"));
+        assert_eq!(tail.tail(), "whole");
+        tail.clear();
+        tail.lend(Some(Arc::new(Redactor::new(&[
+            "synthetic-second-turn".to_string()
+        ]))));
+        echo.print("rst-turn\\nagain synthetic-first-turn synthetic-second-turn\\n")
+            .await;
+        tail.settle().await;
+        assert_eq!(
+            sent(&mut rx).last().map(String::as_str),
+            Some("says ••••\nagain •••• ••••")
+        );
+    }
+
+    /// A settle ends in its time while the process never stops writing, and at once when it has gone or never was.
+    #[tokio::test]
+    async fn a_settle_is_short_whatever_the_process_does() {
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "while :; do echo noise >&2; done"])
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let tail = Stderr::capture(&mut child, tx, &crate::env::Env::new());
+        let within = Duration::from_secs(5);
+        tokio::time::timeout(within, tail.settle()).await.unwrap();
+        child.kill().await.unwrap();
+        tail.drained().await;
+        tokio::time::timeout(within, tail.settle()).await.unwrap();
+        tokio::time::timeout(within, Stderr::default().settle())
+            .await
+            .unwrap();
     }
 }

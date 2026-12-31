@@ -1148,8 +1148,9 @@ struct Proc {
     lease: crate::warm::LeaseToken,
     /// The leased turn user it runs as, who alone (with this runner) reads its token file.
     identity: Option<(u32, u32)>,
-    /// The running turn's host's events, for the process's stderr.
+    /// The events of the host holding it, for the process's stderr; none while the pool holds it.
     sink: super::StderrSink,
+    stderr: crate::run_diagnostics::Stderr,
     /// How to know what its commands leave running, stopped once it has ended (`stop`). None for a leased turn user's:
     /// everything that user runs is ended when it is handed back (crate::turn_users).
     sweep: Mutex<Option<turn_sweep::Turn>>,
@@ -1449,7 +1450,6 @@ impl Proc {
     fn settle(&self, mut live: std::sync::MutexGuard<'_, Live>) {
         let run = live.run.take();
         drop(live);
-        self.sink.attach(None);
         if let Some(run) = run {
             run.host.clone().finish(run, None);
         }
@@ -1629,6 +1629,9 @@ impl PiHost {
     pub async fn release(&self, completed: bool, owner: &str, mut held: Held) -> Held {
         let procs: Vec<(String, Arc<Proc>)> = self.inner().procs.drain().collect();
         for (thread, p) in procs {
+            // From here what it says goes nowhere: what it wrote until now is this attempt's.
+            p.stderr.settle().await;
+            p.sink.attach(None);
             if completed
                 && p.alive()
                 && p.live().run.is_none()
@@ -1809,6 +1812,7 @@ impl PiHost {
             lease,
             identity: settings.identity,
             sink,
+            stderr: stderr.clone(),
             sweep: Mutex::new(sweep),
             live: Mutex::new(live),
         });
@@ -1846,6 +1850,11 @@ impl PiHost {
         if let Some(p) = held {
             if p.key == key && p.alive() {
                 self.0.allocation.mark();
+                if pooled {
+                    // What it said for an earlier attempt, or while the pool held it, is not this one's.
+                    p.stderr.settle().await;
+                    p.stderr.clear();
+                }
                 p.lease.lend(&token);
                 let up = {
                     let mut inner = self.inner();
@@ -2205,7 +2214,7 @@ pub mod testing {
     /// Plays its fixture for each `prompt` (`WAIT` takes one command, once a process; `DELIVER` hands pi the steered
     /// messages; `HANG` runs until an `abort`, then starts what is still queued, as pi before 0.86 does, logging it to
     /// after-abort.log; `LEAVE` starts a program that holds pi's output open, its pid in left.log; `DETACH` starts one in
-    /// a session of its own, its pid there too; `EXIT n` exits n),
+    /// a session of its own, its pid there too; `EXIT n` exits n; `ERR text` writes the text on stderr),
     /// then `agent_settled`; compacts unless `compact-fail` is in its folder. While a turn hangs, a `hold-clear` file in the folder leaves each `clear_queue` unanswered, and a `settle-on-clear`
     /// one settles the turn at its `clear_queue` and answers it once the next prompt has started. Logs there: starts.log (pid, HUB_TOKEN) and exits.log per process, in.jsonl (every command), args.log (the command
     /// line, per prompt or compact), prompt-N, steer.log.
@@ -2251,6 +2260,7 @@ def handle(c):
         for line in open(own if os.path.exists(own) else fixture).read().splitlines():
             word = line.split() or [""]
             if word[0] == "EXIT": os._exit(int(word[1]))
+            elif word[0] == "ERR": sys.stderr.write(line[4:] + "\n"); sys.stderr.flush()
             elif word[0] == "LEAVE":
                 import subprocess
                 log("left.log", "%d\n" % subprocess.Popen(["sleep", "120"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)
@@ -3280,6 +3290,48 @@ mod tests {
         )
     }
 
+    /// Turns that end within the stderr reader's second: each attempt has what pi said in it by the time it lets go of
+    /// the process, and nothing of the other's.
+    #[tokio::test]
+    async fn a_pooled_pis_short_turns_each_have_their_own_stderr() {
+        let (dir, host, mut rx) = rpc_host(&[REPLY], None);
+        let tails = |rx: &mut mpsc::UnboundedReceiver<Value>, got: Vec<Value>| -> Vec<String> {
+            got.into_iter()
+                .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+                .filter_map(|e| e["stderr_tail"].as_str().map(String::from))
+                .collect()
+        };
+        for (n, said) in ["nearly full", "one more thing"].iter().enumerate() {
+            std::fs::write(
+                dir.join(format!("fixture-{n}")),
+                format!("ERR {said}\n{REPLY}\n"),
+            )
+            .unwrap();
+        }
+        let settings = rpc_settings(&dir, &[]);
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "hello", None).await.unwrap();
+        let got = turn_events(&mut rx).await;
+        host.release(true, OWNER, Held::default()).await;
+        assert_eq!(
+            tails(&mut rx, got).last().map(String::as_str),
+            Some("nearly full")
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let next = PiHost::new("acme", host.0.cmd.clone(), tx, host.0.pool.clone());
+        next.start();
+        next.resume_thread(&thread, &settings);
+        next.start_turn(&thread, "again", None).await.unwrap();
+        assert!(next.warm());
+        let got = turn_events(&mut rx).await;
+        next.release(true, OWNER, Held::default()).await;
+        let said = tails(&mut rx, got);
+        assert_eq!(said.last().map(String::as_str), Some("one more thing"));
+        assert!(!said.iter().any(|t| t.contains("nearly full")), "{said:?}");
+        host.0.pool.prune(true).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn a_threads_turns_share_one_pi_that_waits_in_the_pool_between_attempts_with_its_token_blanked(
     ) {
@@ -3934,6 +3986,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(leased.clone(), Some((10100, 10002)), STOP_GRACE),
             identity: Some((10100, 10002)),
             sink: Default::default(),
+            stderr: Default::default(),
             sweep: Mutex::default(),
             live: Mutex::default(),
         };
@@ -4022,6 +4075,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(home.clone(), None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            stderr: Default::default(),
             sweep: Mutex::default(),
             live: Mutex::default(),
         };
@@ -4071,6 +4125,7 @@ mod tests {
             lease: crate::warm::LeaseToken::new(dir, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            stderr: Default::default(),
             sweep: Mutex::default(),
             live: Mutex::new(Live {
                 dead: true,
@@ -4271,6 +4326,7 @@ while True:
             lease: crate::warm::LeaseToken::new(home, None, STOP_GRACE),
             identity: None,
             sink: Default::default(),
+            stderr: Default::default(),
             sweep: Mutex::default(),
             live: Mutex::new(Live {
                 dead: true,

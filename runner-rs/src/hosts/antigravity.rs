@@ -2678,6 +2678,8 @@ impl AntigravityHost {
                 && agent.session == saved
                 && (pooled || agent.lend(token))
             {
+                // What it wrote while kept is read while it still goes nowhere.
+                agent.stderr.settle().await;
                 agent.stderr.clear();
                 agent.attach(Some(self.inner().tx.clone()));
                 // This turn is the one any wake asked for; a later keep is given its own attempt's wake.
@@ -2846,6 +2848,8 @@ impl AntigravityHost {
             // Gone, its group with it, before the turn ends: the next turn is never admitted beside it.
             agent.proc.reap().await;
             agent.stderr.drained().await;
+        } else {
+            agent.stderr.settle().await;
         }
         let stderr = agent.stderr.tail();
         if kept {
@@ -3950,6 +3954,8 @@ impl AntigravityHost {
         let Some(agent) = agent else { return };
         match (thread, agent.key.clone()) {
             (Some(thread), Some(key)) if keep && agent.alive() => {
+                // Once kept, what it says goes nowhere: what it wrote since the turn ended is this attempt's.
+                agent.stderr.settle().await;
                 self.0.keeper.put(&thread, key, agent, held).await
             }
             _ => agent.stop().await,

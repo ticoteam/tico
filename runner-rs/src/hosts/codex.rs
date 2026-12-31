@@ -10,9 +10,10 @@
 //! dies after its turn took it is that turn's crash. What it says while kept goes nowhere; its tool calls and subagents
 //! still running hold it (crate::keeper::MAX_PIN), each until it ends itself, except a command Codex never ended whose
 //! terminal is gone at its turn's end (`settle_commands`). A goal turn Codex starts by itself while it is kept is
-//! paused and interrupted (`stop_unrun_goal_turn`). Its stderr is the process's, not a
-//! turn's: a line an earlier turn caused may land in a later turn's diagnostics, the same thread and bot's, and is
-//! scrubbed of every secret lent to the process while it lives (run_diagnostics::Stderr::lend).
+//! paused and interrupted (`stop_unrun_goal_turn`). What a turn wrote on its stderr is sent before the process is
+//! kept (`release`), and the next turn starts its own page (`take_kept`). A line an earlier turn's work writes or ends
+//! only later still lands in a later turn's diagnostics, the same thread and bot's, and is scrubbed of every secret
+//! lent to the process while it lives (run_diagnostics::Stderr::lend).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -700,6 +701,11 @@ impl CodexHost {
         let holds_token = self.holds_token(settings);
         self.0.holds_token.store(holds_token, Ordering::SeqCst);
         let mut kept = keeper.take::<Kept>(previous?, &key, "").await?;
+        // What it wrote while kept is read while it still goes nowhere.
+        let stderr = kept.0.as_ref()?.stderr();
+        if let Some(stderr) = &stderr {
+            stderr.settle().await;
+        }
         let host = kept.0.take()?;
         // No longer parked, under the lock a turn start checks it and counts its pause under (`turn/started`,
         // `Kept::park`): no pause is counted after this. One counted before ends first: landing after this attempt
@@ -714,12 +720,14 @@ impl CodexHost {
             let by = Duration::from_secs(GOAL_PAUSE_TIMEOUT + 1);
             let _ = tokio::time::timeout(by, pausing.wait_for(|n| *n == 0)).await;
         }
-        // What it says from now on goes to this attempt. Its stderr is the process's, not a turn's: scrubbed of every
-        // attempt's secrets it was lent (run_diagnostics::Stderr::lend), so an earlier turn's line in this one's is
-        // still clean, and of this thread and bot.
+        // What it says from now on goes to this attempt, its stderr on a page of its own, still scrubbed of every
+        // attempt's secrets it was lent (run_diagnostics::Stderr::lend).
+        if let Some(stderr) = &stderr {
+            stderr.clear();
+        }
         *host.0.tx.lock().unwrap() = self.0.tx.lock().unwrap().clone();
         let redactor = self.0.sweep_redactor.lock().unwrap().clone();
-        if let Some(stderr) = host.0.stderr.lock().unwrap().as_ref() {
+        if let Some(stderr) = &stderr {
             stderr.lend(redactor.clone());
         }
         *host.0.capture.lock().unwrap() = self.capture();
@@ -838,6 +846,10 @@ impl CodexHost {
                 }
             }
         }
+        // Once kept, what it says goes nowhere: what the turn wrote on its stderr is this attempt's.
+        if let Some(stderr) = self.stderr() {
+            stderr.settle().await;
+        }
         // A lease already lost before handing off is stopped directly by the caller, never parked.
         if lost.load(Ordering::SeqCst) {
             return false;
@@ -871,6 +883,10 @@ impl CodexHost {
 
     fn emit(&self, ev: Value) {
         self.sent(ev);
+    }
+
+    fn stderr(&self) -> Option<crate::run_diagnostics::Stderr> {
+        self.0.stderr.lock().unwrap().clone()
     }
 
     /// Emits `ev`; false when no turn takes it (parked, or its turn gone).
@@ -6059,6 +6075,52 @@ for line in sys.stdin:
         }
         assert!(tails.iter().all(|t| !t.contains("synthetic-")), "{tails:?}");
         kept.finish_turn().await;
+        drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A turn that ends within the stderr reader's second still has what its app-server said, by the time the process
+    /// is kept; the next turn on it has only its own.
+    #[tokio::test]
+    async fn a_short_turns_stderr_is_sent_before_its_app_server_is_kept_and_never_again() {
+        let (dir, env) = kept_rig("codex-short-stderr");
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let tails = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| -> Vec<String> {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|ev| ev["stderr_tail"].as_str().map(String::from))
+                .collect()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let first = CodexHost::on_home(env.clone(), tx, None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let one = turn_settings("turn-1", "gpt-5.5");
+        let th = first_turn(&first, &one, "ERR:the disk is nearly full\n").await;
+        assert!(
+            first
+                .release(Some(&th), None, &AtomicBool::new(false))
+                .await
+        );
+        assert_eq!(
+            tails(&mut rx).last().map(String::as_str),
+            Some("the disk is nearly full")
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let next = CodexHost::on_home(env, tx, None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let two = turn_settings("turn-2", "gpt-5.5");
+        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+        let turn = kept
+            .start_turn(&th, "ERR:one more thing\n", None)
+            .await
+            .unwrap();
+        ended(&kept, &turn).await;
+        assert!(kept.release(Some(&th), None, &AtomicBool::new(false)).await);
+        let said = tails(&mut rx);
+        assert_eq!(said.last().map(String::as_str), Some("one more thing"));
+        assert!(!said.iter().any(|t| t.contains("nearly full")), "{said:?}");
+        keeper.release(&th).await;
         drop((first, next, kept));
         std::fs::remove_dir_all(dir).ok();
     }
