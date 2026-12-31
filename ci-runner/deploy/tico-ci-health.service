@@ -6,9 +6,12 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+# Not DynamicUser: the message bus refuses such a user, and systemctl then cannot say how a service is.
+User=tico-ci-health
 SupplementaryGroups=systemd-journal
 ExecStart=/opt/tico-ci/now/venv/bin/python /opt/tico-ci/now/health.py
 TimeoutStartSec=4min
 NoNewPrivileges=yes
 ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes

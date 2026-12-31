@@ -80,6 +80,7 @@ for folder in /etc/tico-ci/*/; do
   systemctl restart "tico-ci-compute@$name" "tico-ci-listener@$name"
 done
 if [ -e "$new/health.py" ]; then  # README.md, Watch it
+  id tico-ci-health >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin tico-ci-health
   systemctl enable -q --now tico-ci-health.timer
 elif systemctl cat tico-ci-health.timer >/dev/null 2>&1; then
   systemctl disable -q --now tico-ci-health.timer
