@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from backend import setup_brief, setup_brief_apply, start_jobs, usage, usage_limits
+from backend.observability import Observability
 from backend.store import H, Problem
 from backend.tests.helpers.goal_manager import BASE
 from backend.tests.helpers.onboarding import as_person, environment, machine, signed_in  # noqa: F401
@@ -137,10 +138,59 @@ def test_the_brief_cell_add_staged_is_kept_at_the_first_start_and_its_file_remov
     with api.app.state.store.transaction() as c:
         held = setup_brief_apply.held(c)
         assert held["brief"] == setup_brief.validate(BRIEF) and held["given_by"] == H.TICO_ACTOR
-        # A second file once one is kept is dropped unread.
+        # A second file cannot replace the first plan.
         staged.write_text(json.dumps({**BRIEF, "goal": "Something else"}))
         assert setup_brief_apply.ingest(c, staged) is False
-        assert not staged.exists() and setup_brief_apply.held(c)["brief"]["goal"] == BRIEF["goal"]
+        assert setup_brief_apply.held(c)["brief"]["goal"] == BRIEF["goal"]
+    assert not staged.exists()
+
+
+def test_a_read_error_keeps_the_staged_plan_until_the_owner_retries_finish(environment, tmp_path, monkeypatch):
+    staged = tmp_path / setup_brief_apply.STAGED
+    staged.write_text(json.dumps(BRIEF))
+    captured = []
+    read = Path.read_bytes
+
+    def unavailable(path):
+        if path == staged:
+            raise OSError("temporarily unavailable")
+        return read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", unavailable)
+        patch.setattr(Observability, "capture", lambda self, source, *args, **kwargs: captured.append(source))
+        api = with_manager(environment(seed={}, cards=BASE))
+        assert staged.exists()
+        assert "setup_brief" in captured
+        assert api.get("/healthz").status_code == 200
+        refused = api.post("/api/v2/setup/complete", json={"hand_off": True}, headers=signed_in())
+        assert refused.status_code == 503, refused.text
+        assert "could not read your saved team plan" in refused.text
+        assert not api.get("/api/v2/setup", headers=signed_in()).json()["completed"]
+        assert staged.exists()
+
+    assert finish(api)["brief"] == {"given": True, "applied": True}
+    assert "Wholesale" in bots(api)
+    assert not staged.exists()
+
+
+def test_a_rolled_back_import_keeps_the_staged_plan_for_the_next_start(environment, tmp_path):
+    api = environment(cards=BASE)
+    staged = tmp_path / setup_brief_apply.STAGED
+    staged.write_text(json.dumps(BRIEF))
+    store = api.app.state.store
+    with pytest.raises(RuntimeError, match="rollback"):
+        with store.transaction() as c:
+            assert setup_brief_apply.ingest(c, staged)
+            raise RuntimeError("rollback")
+    assert staged.exists()
+    with store.read() as c:
+        assert not setup_brief_apply.held(c)
+    with store.transaction() as c:
+        assert setup_brief_apply.ingest(c, staged)
+    assert not staged.exists()
+    with store.read() as c:
+        assert setup_brief_apply.held(c)["brief"] == setup_brief.validate(BRIEF)
 
 
 def test_setup_uses_the_staged_brief_before_background_jobs_run(environment, tmp_path, monkeypatch):
