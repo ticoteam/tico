@@ -213,3 +213,24 @@ def test_a_starter_whose_template_was_retired_is_set_up_from_the_base_files(tmp_
     request = {"bots": [{"bot": "seo2", "entry": other, "path": str(projects / "bot-seo2"), "action": "bootstrap"}]}
     assert catalog_job.handle({"projects_dir": str(projects)}, FakeClient(), request)["seo2"]["materialized"] == ""
     assert not (projects / "bot-seo2").exists()
+
+
+def test_a_planned_role_is_materialized_once_without_a_missing_template_warning(tmp_path, monkeypatch):
+    from runner_support import catalog_job
+
+    root = catalog(tmp_path / "catalog")
+    (root / "_base").mkdir()
+    monkeypatch.setenv("TICO_CATALOG_DIR", str(root))
+    client = ReportingClient()
+    path = tmp_path / "bot-ops"
+    config = entry("ops", "_base", materialize=True, display_name="Operations", description="Plan shifts.")
+    item = {"bot": "ops", "entry": config, "path": str(path), "action": "bootstrap"}
+    request = {"bots": [item]}
+    result = catalog_job.handle({"projects_dir": str(tmp_path)}, client, request)
+    assert result["ops"]["materialized"] == "materialized from catalog: _base"
+    assert (path / "AGENTS.md").read_text() == "# Operations\n\nPlan shifts.\n"
+    (path / "AGENTS.md").write_text("My own instructions")
+    item["action"] = "refresh"
+    assert catalog_job.handle({}, client, request)["ops"]["missing"] == ""
+    assert client.posts == []
+    assert (path / "AGENTS.md").read_text() == "My own instructions"
