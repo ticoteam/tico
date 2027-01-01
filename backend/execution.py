@@ -772,6 +772,10 @@ def finance_run_ended(c, job_id, turn_id):
 
 
 def assignment_name(config, bot, slug):
+    # Runners need a named template to start a checkout. A role from a setup plan uses only the
+    # base files. Keep this out of the saved settings so it stays a custom agent.
+    if config.get("materialize") is True and not config.get("template"):
+        config = {**config, "template": "_base"}
     return (
         {**config, "name": slug}
         if config.get("name") in (None, "", bot) and slug and slug != config.get("name")

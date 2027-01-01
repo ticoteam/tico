@@ -145,6 +145,33 @@ def test_the_brief_cell_add_staged_is_kept_at_the_first_start_and_its_file_remov
 # --- applying it ----------------------------------------------------------------------------------------------------
 
 
+def test_imported_roles_get_working_files_and_can_connect_ai_after_skip(environment):
+    from backend import bot_settings, execution, providers
+
+    api = with_manager(environment(seed={}, cards=BASE, enabled_providers=()))
+    give(api)
+    assert finish(api)["brief"]["applied"]
+    made = bots(api)
+    configs = []
+    with api.app.state.store.read() as c:
+        for name in ("Wholesale", "Café finder", "Quote drafter"):
+            bot = made[name]["id"]
+            saved = bot_settings.read(c, bot)
+            assert not saved.get("template") and not saved.get("model")
+            assigned = execution.assignment_name(saved, bot, saved["name"])
+            assert assigned["template"] == "_base" and assigned["materialize"] is True
+            assert assigned["description"] == made[name]["description"]
+            assert not saved.get("template")
+            configs.append(saved)
+    added = api.put("/api/v2/providers", headers=signed_in(), json={"enabled": ["openai"], "expected_revision": 0})
+    assert added.is_success
+    with api.app.state.store.read() as c:
+        for config in configs:
+            assert providers.bot_choice(c, api.app.state.store.settings, config)[0] == "codex"
+    # A custom bot created outside setup still waits for its own repository.
+    assert execution.assignment_name({"name": "custom"}, "custom", "custom") == {"name": "custom"}
+
+
 def test_finishing_setup_builds_the_whole_tree_once(environment):
     api = with_manager(environment(seed={}, cards=BASE))
     give(api)

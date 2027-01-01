@@ -216,6 +216,8 @@ class BotSetup:
         """(the template a bot follows, the template its config names that the catalog no longer has). A registration
         made before the catalog existed carries no template: the built-in bots are recognized by their own slugs."""
         named = _current(str((config or {}).get("template") or ""), cards)
+        if named == "_base":
+            return "", ""  # A custom role from setup has no catalog card to refresh.
         if named:
             return (named, "") if named in cards else ("", named)
         template = BOOTSTRAP_TEMPLATES.get(bot, "")

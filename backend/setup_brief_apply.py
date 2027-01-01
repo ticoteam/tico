@@ -35,6 +35,7 @@ import json
 import logging
 import re
 
+from . import bot_settings as BS
 from . import goals as G
 from . import groups as Groups
 from . import onboarding as O
@@ -344,6 +345,10 @@ class _Build:
             self.who,
             M.BotDefinitionCreate(display_name=name, description=description, reports_to=reports_to, status="active"),
         )
+        # This role was already defined in the plan. No Agent Ops task will create its working files.
+        BS.update(self.c, made["id"], {"materialize": True})
+        if not self.onboarding._runtime(self.c, {}):
+            self.onboarding._follow_default(self.c, made["id"])
         self.built["agents"] += 1
         return made["id"]
 
