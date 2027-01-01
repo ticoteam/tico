@@ -1,5 +1,9 @@
 # Try Tico in a minute
 
+[Explore a sample team in your browser](https://tico.dev/demo#/goals) without installing anything. Under **Double demos from organic search**, choose **Open goal** to see the owner and contributing agents. This read-only example uses fictional data.
+
+## Run the app locally with Docker
+
 Demo mode runs Tico on your own computer with a made-up company, Acme Lights, already in it: a holiday projector
 maker with a consumer side (families buy kits online) and a business side (shops, hotels and towns buy installs).
 Four people run it, Ana, Ben, Cara and Eli, with more than fifty AI employees on the team chart. It comes with a week

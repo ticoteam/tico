@@ -10,7 +10,7 @@ The open-source operating system for a team of humans and AI agents. Free foreve
 
 [Website](https://tico.dev) · [Download](https://tico.dev/download) · [Docs](docs/README.md) · [llms.txt](llms.txt) · [Tico Cloud](https://tico.dev) · [Discussions](https://github.com/ticoteam/tico/discussions)
 
-[Try the sample company](#just-looking) · [Run your own team](#self-host-on-this-computer) · [Use Tico Cloud](#tico-cloud)
+[Explore a sample team in your browser](https://tico.dev/demo#/goals) · [Run the Docker demo](#just-looking) · [Self-host](#self-host-on-this-computer) · [Use Tico Cloud](#tico-cloud)
 
 ![Tico Company overview in the Acme Lights demo](docs/images/company-overview.png)
 
@@ -77,7 +77,9 @@ Optional: an app for macOS (Apple Silicon), Windows and Linux at [tico.dev/downl
 
 ### Just looking?
 
-Launch a fictional Acme Lights demo on localhost with no setup (agents do not run and nothing leaves your computer):
+In the [read-only browser sample](https://tico.dev/demo#/goals), open **Double demos from organic search**. See why the goal is at risk, who owns it and which agents are helping. No account required.
+
+To try making decisions in the app, run the fictional Acme Lights company locally with Docker. No agents run or send messages.
 
 ```bash
 docker run --rm -p 127.0.0.1:8765:8765 ghcr.io/ticoteam/tico:latest demo
