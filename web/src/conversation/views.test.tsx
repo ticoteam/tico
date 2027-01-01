@@ -515,7 +515,7 @@ describe("a task's Comments box: whom it writes to", () => {
   });
 
   /** A row whose Request changes aims the box at approval `rid`'s note, its card's own send `send`. */
-  const changesOn = (rid: string, pin: string, send?: (note: string) => Promise<boolean>) => {
+  const changesOn = (rid: string, pin: string, send?: (note: string, files?: File[]) => Promise<boolean>) => {
     function Changes() {
       const aimAt = useAimBox();
       const aim: Aim = { key: `changes:${rid}`, who: 'bot:qa', words: `changes to ${rid}`, label: 'What should change?', changes: { requirement: rid, pin } };
@@ -530,14 +530,16 @@ describe("a task's Comments box: whom it writes to", () => {
 
   it('sends Request changes’ note from a box of its own as that answer, never as a comment, then goes back to its own aim', async () => {
     const notes: string[] = [];
+    const received: (File[] | undefined)[] = [];
     let take = false;
-    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }, [changesOn('r1', 'v1', async (note) => (notes.push(note), take))]), { wrapper });
+    render(box({ key: 'at:bot:build', who: 'bot:build', at: '@build' }, [changesOn('r1', 'v1', async (note, files) => (notes.push(note), received.push(files), take))]), { wrapper });
     fireEvent.click(await screen.findByRole('button', { name: 'Request changes r1' }));
     expect(chip()).toBe('↩ QA agent: changes to r1');
-    // the note takes no files, and the comment's box is out of sight meanwhile
     expect(screen.queryByRole('textbox', { name: 'Add a comment' })).toBeNull();
-    expect(within(document.querySelector('.chat-foot')!).queryByRole('button', { name: 'Attach a file' })).toBeNull();
-    // refused: the words stay for another try
+    const file = new File(['draft'], 'draft.txt', { type: 'text/plain' });
+    const picker = document.querySelector<HTMLInputElement>('.chat-foot .composer-drop:not([hidden]) input[type=file]')!;
+    fireEvent.change(picker, { target: { files: [file] } });
+    // Refused: the words and file stay for another try.
     await write('Shorter', 'What should change?');
     await waitFor(() => expect(notes).toEqual(['Shorter']));
     expect(screen.getByRole('textbox', { name: 'What should change?' })).toHaveProperty('value', 'Shorter');
@@ -545,6 +547,8 @@ describe("a task's Comments box: whom it writes to", () => {
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'What should change?' }), { key: 'Enter' });
     await waitFor(() => expect(chip()).toBe('@Build agent'));
     expect(notes).toEqual(['Shorter', 'Shorter']);
+    expect(received).toEqual([[file], [file]]);
+    expect(screen.queryByRole('button', { name: 'Remove draft.txt' })).toBeNull();
     expect(posts()).toEqual([]);
   });
 

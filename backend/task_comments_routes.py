@@ -25,7 +25,7 @@ from .api_contract import ASK_REFUSED, api_v2
 from .api_answers.tasks import CommentResult, HeldWrite, TaskComments
 from .deps import Deps, Injected
 from .hubdb_task_access import COMPANY_READERS_NOTE
-from .media import THREAD_MESSAGE_UPLOAD, message_rule_text, upload_contract, write_upload
+from .media import THREAD_MESSAGE_UPLOAD, message_rule_text, required_upload_contract, write_upload
 from .blobs import register
 
 
@@ -526,16 +526,6 @@ def _check_comment(auth, s, who, tid, body, judged=None):
     )
 
 
-def _session_upload_contract():
-    contract = upload_contract(TaskSessionUpload)
-    content = contract["requestBody"]["content"]
-    del content["application/json"]
-    schema = content["multipart/form-data"]["schema"]
-    schema["required"].append("files")
-    schema["properties"]["files"]["minItems"] = 1
-    return contract
-
-
 @router.post(
     "/api/v2/uploads/tasks/{tid}/comments",
     **api_v2(
@@ -543,7 +533,7 @@ def _session_upload_contract():
         "uploadTaskSessionComment",
         "Send files and optional text to an agent's session on a task",
         CommentResult | HeldWrite,
-        openapi_extra=_session_upload_contract(),
+        openapi_extra=required_upload_contract(TaskSessionUpload),
         responses={"422": ASK_REFUSED},
     ),
 )

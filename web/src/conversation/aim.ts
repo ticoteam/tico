@@ -79,6 +79,6 @@ export function writeAims(who: string, box: string, s: AimState): void {
 /** Inside a task's Comments: aims its box at a target (Request changes on an approval's row), with what sends it
     there and then (its card's own send, which holds the card through it). Null anywhere else, where a card keeps its
     own field. */
-export const AimContext = createContext<((aim: Aim, send?: (text: string) => Promise<boolean>) => void) | null>(null);
+export const AimContext = createContext<((aim: Aim, send?: (text: string, files?: File[]) => Promise<boolean>) => void) | null>(null);
 
 export const useAimBox = () => useContext(AimContext);

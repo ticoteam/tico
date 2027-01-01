@@ -572,6 +572,33 @@ def test_a_send_back_reaches_whoever_asked_and_a_rule_with_them_holds_it(ruled):
     assert sql(api, "SELECT 1 FROM answers WHERE requirement_id=?", (asked["requirement_id"],)) == []
 
 
+def test_held_review_files_reach_the_agent_only_with_the_released_note(ruled):
+    api, _ = ruled
+    tid = task_for_ops(api)["id"]
+    with api.app.state.store.transaction() as c:
+        rid = ok_ask(c, tid, "bot:ops", "cara", "Check the colors")["requirement_id"]
+    color_rule(api, who={"everyone": True}, if_broken="escalate", reviewer="ben")
+    response = api.post(
+        f"/api/v2/uploads/tasks/{tid}/asks/{rid}/answer",
+        data={"value": "no", "note": "Change the heading."},
+        files={"files": ("draft.txt", b"Our favorite color is red.", "text/plain")},
+        headers=headers("cara-test"),
+    )
+    assert response.status_code == 200 and response.json().get("held"), response.text
+    assert not sql(api, "SELECT 1 FROM task_assets WHERE task_id=?", (tid,))
+    held = response.json()["held"]["id"]
+    view = get(api, f"rule-holds/{held}", token="ben-test")
+    sent = post(api, f"rule-holds/{held}/send", {"nonce": view["nonce"]}, token="ben-test")
+    assert sent["hold"]["state"] == "sent"
+    [answer] = sql(api, "SELECT notes FROM answers WHERE requirement_id=?", (rid,))
+    assert "Change the heading." in answer["notes"] and "favorite color" not in answer["notes"]
+    [file] = get(api, f"tasks/{tid}/files")["files"]
+    link = f"/api/v2/files/{file['id']}?v=1"
+    assert link in answer["notes"]
+    assert api.get(link, headers=headers("ops-test")).content == b"Our favorite color is red."
+    assert sql(api, "SELECT 1 FROM messages WHERE wake_key IS NOT NULL AND body LIKE ?", (f"%{link}%",))
+
+
 def test_a_warned_send_back_carries_the_line_on_its_note_without_editing_the_task(ruled):
     api, _ = ruled
     task = task_for_ops(api)

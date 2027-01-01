@@ -1016,6 +1016,30 @@ test('phone: a case shows its page while it loads; Review in Comments opens the 
   clean(page);
 });
 
+test('phone: a reviewer can attach a screenshot and retrieve it from the change request', async ({ browser, hub }) => {
+  const at = taskLink(hub.facts.mail.number);
+  const page = await open(browser, hub, at, PHONE);
+  const chat = comments(modal(page));
+  await kind(chat, 'task-review').getByRole('button').tap();
+  const card = kind(preview(page), 'task-answer');
+  await card.getByRole('button', { name: 'Request changes' }).tap();
+  const png = await page.screenshot({ animations: 'disabled' });
+  const picking = page.waitForEvent('filechooser');
+  await card.getByRole('button', { name: 'Attach a file' }).tap();
+  await (await picking).setFiles({ name: 'heading.png', mimeType: 'image/png', buffer: png });
+  await card.getByRole('textbox').fill('Please fix the heading.');
+  const sent = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/answer'));
+  await card.getByRole('button', { name: 'Send', exact: true }).tap();
+  expect((await sent).ok()).toBeTruthy();
+  await page.goto(hub.url + at);
+  const link = chat.getByRole('link', { name: 'heading.png' });
+  await expect(link).toBeVisible();
+  const download = await page.request.get(new URL((await link.getAttribute('href'))!, hub.url).href);
+  expect(download.ok()).toBeTruthy();
+  expect((await download.body()).equals(png)).toBe(true);
+  clean(page);
+});
+
 test('phone: a task opens full screen over its board; its list pulls up from the bottom; Back or Close returns to the board', async ({ browser, hub }) => {
   const [draft, date] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/tasks/launch?view=list', PHONE);

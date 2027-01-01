@@ -2,7 +2,7 @@
 import './conversation.css';
 
 export { Conversation, SideHead, TicoDot, type ConversationProps } from './Conversation';
-export { Composer, type ComposerProps } from './Composer';
+export { Composer, withFiles, type ComposerProps } from './Composer';
 export { readDraft, writeDraft } from './drafts';
 export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
 export { mentionText } from './mentions';

@@ -112,7 +112,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
     const url = plainTaskUrl(String(sentUrl));
     const method = init?.method ?? 'GET';
-    if (method !== 'GET') sent.push({ url, body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
+    if (method !== 'GET') sent.push({ url, body: typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : init?.body instanceof FormData ? Object.fromEntries(init.body) : {} });
     if (method !== 'GET') keysSent.push(new Headers(init?.headers).get('Idempotency-Key'));
     const r = await (reply(url, method, String(sentUrl)) ?? base(url));
     if (r.text !== undefined) return new Response(r.text, { status: r.status ?? 200 });
@@ -633,6 +633,33 @@ describe('the decision', () => {
     fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
     fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent.at(-1)?.body).toEqual({ value: 'no', note: 'Shorter', page_version: 'f9@2', visit_id: 'v4' }));
+  });
+
+  it('Request changes sends only the remaining attachment with the original page and visit @approvals', async () => {
+    reply = (url, method) => {
+      if (url.endsWith('/oks/r1')) return { status: 404, body: { error: { code: 'not_found' } } };
+      if (method === 'POST' && url.endsWith('/asks/r1/answer')) return { body: { task: task({ to_leave: [req({ kind: 'page', met: true, may: [] })] }) } };
+      return null;
+    };
+    const page = { file_id: 'f9', version: 2, ref: 'page:f9@2' };
+    shown = task({ visit_id: 'v4', to_leave: [req({ kind: 'page', shows: [], line: 'Go live page', page } as Partial<TaskRequirement>)] } as Partial<TaskData>);
+    show(<TaskPage task="12" tab="file" />, '/tasks/p1/12/file');
+    const box = await decision();
+    fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+    const picker = box.querySelector<HTMLInputElement>('input[type=file]')!;
+    const shot = new File(['shot'], 'shot.png', { type: 'image/png' });
+    fireEvent.click(within(box).getByRole('button', { name: 'Attach a file' }));
+    fireEvent.change(picker, { target: { files: [shot] } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(box).getByRole('button', { name: 'Request changes' }));
+    expect(within(box).queryByRole('button', { name: 'Remove shot.png' })).toBeNull();
+    const line = within(box).getByRole('textbox', { name: 'What should change?' });
+    fireEvent.paste(line, { clipboardData: { files: [shot, new File(['other'], 'other.txt')] } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Remove other.txt' }));
+    expect(within(box).getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
+    fireEvent.change(within(box).getByRole('textbox', { name: 'What should change?' }), { target: { value: 'Shorter' } });
+    fireEvent.click(within(box).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/uploads/tasks/t1/asks/r1/answer', body: { value: 'no', note: 'Shorter', page_version: 'f9@2', visit_id: 'v4', files: shot } }));
   });
 
   it('a page’s Approve refused for a newer version says the server’s reason in the card @approvals', async () => {

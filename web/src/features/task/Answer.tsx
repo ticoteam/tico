@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { refusalFor, run, useAction } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
-import { clock, useAimBox } from '@/conversation';
+import { clock, useAimBox, withFiles } from '@/conversation';
 import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
@@ -158,6 +158,9 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   };
   const [snoozing, setSnoozing] = useState(false);
   const [note, setNote] = useState('');
+  const picker = useRef<HTMLInputElement>(null);
+  const [attachments, setAttachments] = useState<File[]>([]);
+  const addFiles = (picked: File[]) => setAttachments(withFiles(attachments, picked));
   const [askedOn, setAskedOn] = useState<AnswerKey | undefined>(undefined);
   const may = (v: 'ok' | 'no') => r.may.includes(v);
   const busy = approve.pending || request.pending || closing.pending || snoozing;
@@ -224,10 +227,10 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   };
 
   // the note, asked on the version and visit shown when Request changes was pressed (`on`): whether it was taken
-  const askChanges = async (text: string, on: AnswerKey | undefined): Promise<boolean> => {
+  const askChanges = async (text: string, on: AnswerKey | undefined, files?: File[]): Promise<boolean> => {
     start(t.id, r.requirement_id);
     hold?.(r, true);
-    const res = await request.run({ task: t.id, requirement: r.requirement_id, note: text, ...(on && { key: on }) });
+    const res = await request.run({ task: t.id, requirement: r.requirement_id, note: text, files, ...(on && { key: on }) });
     hold?.(res.ok ? null : r);
     if (!res.ok) {
       refused(res);
@@ -238,8 +241,9 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
   };
 
   const onSend = async () => {
-    if (!(await askChanges(note, askedOn))) return;
+    if (!(await askChanges(note, askedOn, attachments))) return;
     setAsking(false);
+    setAttachments([]);
     setNote('');
   };
 
@@ -302,7 +306,8 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
           </>
         ) : asking ? (
           <>
-            <Button disabled={request.pending} onClick={() => setAsking(false)}>
+            <IconButton icon="attach" label="Attach a file" className="askcard-icon" disabled={request.pending} onClick={() => picker.current?.click()} />
+            <Button disabled={request.pending} onClick={() => { setAttachments([]); setAsking(false); }}>
               Cancel
             </Button>
             <Button variant="primary" busy={request.pending} disabled={!note.trim() || request.pending} onClick={() => onSend()}>
@@ -355,7 +360,7 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
               <Button
                 disabled={busy}
                 onClick={() => {
-                  const on = answerKey(r, t.visit_id);
+                  const on = drawn;
                   if (aimBox)
                     return aimBox(
                       {
@@ -366,7 +371,7 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
                         // its note's draft is this approval's as shown now: a newer version or visit starts a new one
                         changes: { requirement: r.requirement_id, ...(on && { on }), pin: on ? `${on.page_version}/${on.visit_id ?? ''}` : (t.visit_id ?? '') },
                       },
-                      (text) => askChanges(text, on),
+                      (text, files) => askChanges(text, on, files),
                     );
                   setAskedOn(on);
                   setAsking(true);
@@ -416,10 +421,47 @@ export function Answer({ t, r, onAsking, hold, slim = false, preview: showMail =
         </span>
       )}
       {asking && (
-        <label className="askcard-field">
-          <span>What should change?</span>
-          <textarea rows={2} maxLength={4000} autoFocus value={note} onChange={(e) => setNote(e.target.value)} />
-        </label>
+        <>
+          <label className="askcard-field">
+            <span>What should change?</span>
+            <textarea
+              rows={2}
+              maxLength={4000}
+              autoFocus
+              readOnly={request.pending}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              onPaste={(e) => {
+                if (!request.pending && e.clipboardData.files.length) {
+                  e.preventDefault();
+                  addFiles([...e.clipboardData.files]);
+                }
+              }}
+            />
+          </label>
+          <input
+            ref={picker}
+            hidden
+            type="file"
+            multiple
+            disabled={request.pending}
+            onChange={(e) => {
+              addFiles([...(e.target.files ?? [])]);
+              e.target.value = '';
+            }}
+          />
+          {attachments.length > 0 && (
+            <div className="askcard-attachments">
+              {attachments.map((file, i) => (
+                <button type="button" key={i} disabled={request.pending} aria-label={`Remove ${file.name}`} onClick={() => setAttachments(attachments.filter((_, j) => j !== i))}>
+                  <Icon name="file" />
+                  <span>{file.name}</span>
+                  <Icon name="close" />
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
       {open === 'close' && (
         <label className="askcard-field">

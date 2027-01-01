@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
+import { FileChip } from './Rich';
 import { clock } from './dates';
 import type { StreamLine } from './types';
 
@@ -18,6 +19,13 @@ const Out = ({ href, children }: { href: string; children: ReactNode }) =>
   ) : (
     <Link href={href}>{children}</Link>
   );
+
+/** Only the attachment links appended to a review note become chips. Keep the reviewer's words literal. */
+function feedback(text: string) {
+  return text.split(/\[Attachment \d+\]\(\/api\/v2\/files\/([\w-]+)\?v=1\)/).map((part, i) =>
+    i % 2 === 0 ? part : <FileChip key={i} p={{ kind: 'file', file: part, version: 1 }} words={null} />,
+  );
+}
 
 /** R3: one muted line, its mark, who in bold (to whom after an arrow, a handoff), what happened, by whose hand ("via
     Slack") and when (faint). R4 (`items`): the same line as a button that opens what it holds in place, its chevron
@@ -55,7 +63,7 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
         </div>
         {line.detail && (
           <p className="stream-ev-detail" data-said={line.said || undefined} title={line.detail}>
-            {line.detail}
+            {line.said ? feedback(line.detail) : line.detail}
           </p>
         )}
       </>

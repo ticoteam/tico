@@ -147,7 +147,7 @@ export interface ConversationProps {
   aim?: Aim | null;
   /** With `aim`: Request changes' note sent from its box when no card's own send is at hand (the draft restored after a
       reload): whether it was taken. */
-  sendChanges?: (changes: AimChanges, note: string) => Promise<boolean>;
+  sendChanges?: (changes: AimChanges, note: string, files: File[]) => Promise<boolean>;
 }
 
 /** Whether the words already name `at` ("@ro"), so a send puts it first only once. */
@@ -593,7 +593,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     if (aiming && aims.changed && myId && aims.box === aimBox) writeAims(myId, boxId, aims.s);
   }, [aims, aiming, myId, aimBox, boxId]);
   // the card's own send for Request changes, while its card is drawn (it holds the card through the send)
-  const cardSends = useRef(new Map<string, (text: string) => Promise<boolean>>());
+  const cardSends = useRef(new Map<string, (text: string, files?: File[]) => Promise<boolean>>());
   const commentAim = !aiming ? null : (held.picked ?? (held.plain ? null : held.typed !== undefined ? held.typed : (aim ?? null)));
   const changes = aiming ? held.changes : null;
   const changesBox = changes?.changes ? `${boxId}:changes:${changes.changes.requirement}:${changes.changes.pin}` : null;
@@ -656,7 +656,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     focusing.current = false;
     footRef.current?.querySelector<HTMLTextAreaElement>(':scope > .composer-drop:not([hidden]) .composer-text')?.focus();
   });
-  const aimAt = (a: Aim, send?: (text: string) => Promise<boolean>) => {
+  const aimAt = (a: Aim, send?: (text: string, files?: File[]) => Promise<boolean>) => {
     focusing.current = true;
     if (!a.changes) return keepAims((h) => ({ ...h, picked: a, changes: null }));
     if (send) cardSends.current.set(a.key, send);
@@ -669,11 +669,11 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     if (!comments) footRef.current?.querySelector('textarea')?.focus();
   };
   // Request changes' note: its card's send while the card is drawn, else the page's (a draft restored)
-  const sendNote = (text: string): Promise<boolean> => {
+  const sendNote = (text: string, files: File[]): Promise<boolean> => {
     const c = changes;
-    const go = c && (cardSends.current.get(c.key) ?? (c.changes && sendChanges ? (note: string) => sendChanges(c.changes!, note) : null));
+    const go = c && (cardSends.current.get(c.key) ?? (c.changes && sendChanges ? (note: string) => sendChanges(c.changes!, note, files) : null));
     if (!c || !go) return Promise.resolve(false);
-    return go(text).then((ok) => {
+    return go(text, files).then((ok) => {
       if (ok) {
         cardSends.current.delete(c.key);
         keepAims((h) => ({ ...h, changes: null }));
@@ -1071,8 +1071,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       )}
       {myId && canPost && <Composer key={boxId} id={boxId} me={myId} to={name} label={compose} fill={fill} canSend={canSend && !!data} mentions={mentions && variant !== 'tico'} mentionFirst={mentionFirst} mentionOnly={mentionOnly} chip={hide || !laid ? undefined : commentChip} waits={aiming && !laid && !hide} onText={aiming ? onText : undefined} hidden={!hide && !!changesBox} onSend={(text, files) => send(text, files)} />}
       {/* Request changes' note: a box and a draft of its own per approval and version, over the comment's (kept, with its
-          files, for after); words only */}
-      {!hide && myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} attach={false} needsText mentions={false} chip={changesChip} onSend={(text) => sendNote(text)} />}
+          files, for after) */}
+      {!hide && myId && canPost && changes && changesBox && <Composer key={changesBox} id={changesBox} me={myId} to={name} label={changes.label} canSend={canSend} needsText mentions={false} chip={changesChip} onSend={sendNote} />}
     </footer>
   );
 
