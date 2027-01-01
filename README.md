@@ -1,6 +1,6 @@
 # Tico
 
-**Tico runs your agents and keeps the shared record of work. Build just the screen you need, or plug in your own runner.**
+**Tico helps you align a swarm of agents around one goal. You can see who owns each task, follow the work and decide what needs your approval.**
 
 The open-source operating system for a team of humans and AI agents. Free forever under Apache-2.0, on your own computers, with your own AI subscriptions or keys.
 
@@ -9,6 +9,8 @@ The open-source operating system for a team of humans and AI agents. Free foreve
 [![Discussions](https://img.shields.io/github/discussions/ticoteam/tico)](https://github.com/ticoteam/tico/discussions)
 
 [Website](https://tico.dev) · [Download](https://tico.dev/download) · [Docs](docs/README.md) · [llms.txt](llms.txt) · [Tico Cloud](https://tico.dev) · [Discussions](https://github.com/ticoteam/tico/discussions)
+
+[Explore a sample team in your browser](https://tico.dev/demo#/goals) · [Run the Docker demo](#just-looking) · [Self-host](#self-host-on-this-computer) · [Use Tico Cloud](#tico-cloud)
 
 ![Tico Company overview in the Acme Lights demo](docs/images/company-overview.png)
 
@@ -20,7 +22,7 @@ Tico is not an agent harness — it is a **company harness**.
 
 I built Tico to run AI agents across several real companies where we use them every day. It includes features for building software factories, but its primary focus is **go-to-market and the rest of the business** — sales, marketing, support, operations, inbox, meetings, finance, and research.
 
-Today, Tico runs in production across **7 companies representing over $100M in combined revenue**. We are sharing it under Apache-2.0 to see what is helpful to the community. Everything is free to self-host; the same team running Tico in production also offers optional services to make implementation easier, including Tico Cloud, Support, Advisory, and full implementation services ([read more](docs/about.md) · [pricing](https://tico.dev/pricing)).
+Today, Tico runs in production across **8 companies representing over $100M in combined revenue**. We are sharing it under Apache-2.0 to see what is helpful to the community. Everything is free to self-host; the same team running Tico in production also offers optional services to make implementation easier, including Tico Cloud, Support, Advisory, and full implementation services ([read more](docs/about.md) · [pricing](https://tico.dev/pricing)).
 
 ## A backend with two open edges
 
@@ -45,16 +47,21 @@ Tico is a server that holds tasks, threads, docs, approvals and files, and decid
 
 ### Self-host on this computer
 
-One command on a Mac (with Docker running) or Linux. No Tico account, no credit card, no domain:
+On a Mac with Docker running or on Linux, replace `you@example.com` with your email. You don’t need a Tico account, credit card or domain.
 
 ```bash
 curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
 ```
 
-It starts **both the server and a computer that runs your agents**. Open the sign-in link it prints (`http://127.0.0.1:8765`) and the setup chat connects your Claude, ChatGPT or Gemini subscription, or an API key.
+The installer starts the server and a runner on your computer. Open the private owner link it prints. Keep the link to yourself.
 
+1. In **Connect your AI**, connect a Claude, ChatGPT or Gemini subscription or an OpenRouter, OpenAI or Anthropic key. Choose **Continue**. You can skip Gmail and the tools questions.
+2. Ask the **Assistant** for a small draft. Try “Draft a three-item checklist for opening a café. Reply here. Don’t send anything or use external tools.”
+3. Check the reply. If the agent is waiting, check [the computer and AI connection](docs/install.md#first-result-recovery). Choosing **Skip** on the AI card lets you look around. Agents need your AI to work.
+
+- **Using OpenRouter?** Your first key goes to the Assistant. To share it, open **Library → Apps → OpenRouter**. Follow the arrow beside the connection and use **+** under **Who may use it** to choose an agent.
 - **Have your AI agent do it:** give Claude Code, Codex or another agent [Install Tico with an agent](docs/install-with-an-agent.md).
-- **Free help:** the **?** chat in the app reaches Tico Support for setup and configuration help.
+- For free setup help, open **Help** in the app. To request a 30-minute call, [email Chris](mailto:chris@tico.team?subject=Tico%20setup%20call) with two times and your time zone.
 - **Send Tico nothing:** add `--offline`, here or on a [team install](#self-host-for-a-team), to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
 - **Server only:** add `--no-runner`, then add computers later.
 
@@ -62,21 +69,23 @@ The script comes from the latest GitHub release and verifies checksums ([pin a v
 
 ### Tico Cloud
 
-Optional: we host the same open-source release for you. Start at [tico.dev](https://tico.dev) with **$5 free credit** and **no subscription**, then pay as you go ($20 top-ups or optional auto-recharge). Bring your own Claude or ChatGPT subscription.
+Optional: we host the same open-source release for you. Start at [tico.dev](https://tico.dev) with **$5 free credit** and **no subscription**, then pay as you go ($20 top-ups or optional auto-recharge). Connect your own AI subscription or API key. If you planned your team on the website, download a copy before signup and look for “Your team is ready” when you sign in.
 
 ### Desktop app
 
-Optional: a signed app for macOS (Apple Silicon), Windows and Linux at [tico.dev/download](https://tico.dev/download). It connects to your own server or Tico Cloud ([docs/desktop.md](docs/desktop.md)).
+Optional: an app for macOS (Apple Silicon), Windows and Linux at [tico.dev/download](https://tico.dev/download). It connects to your own server or Tico Cloud ([docs/desktop.md](docs/desktop.md)).
 
 ### Just looking?
 
-Launch a fictional Acme Lights demo on localhost with no setup (agents do not run and nothing leaves your computer):
+In the [read-only browser sample](https://tico.dev/demo#/goals), open **Double demos from organic search**. See why the goal is at risk, who owns it and which agents are helping. No account required.
+
+To try making decisions in the app, run the fictional Acme Lights company locally with Docker. No agents run or send messages.
 
 ```bash
 docker run --rm -p 127.0.0.1:8765:8765 ghcr.io/ticoteam/tico:latest demo
 ```
 
-See [docs/demo.md](docs/demo.md).
+Open [localhost:8765](http://localhost:8765). In **Alignment**, pick a goal. Check **Tasks** for work in progress and **Inbox** for a decision waiting on you. Stop the container with Ctrl+C before starting a real install on the same port. [Demo details](docs/demo.md).
 
 ## 100% free open-source core, optional paid services
 
