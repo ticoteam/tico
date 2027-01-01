@@ -61,7 +61,7 @@ The installer starts the server and a runner on your computer. Open the private 
 
 - **Using OpenRouter?** Your first key goes to the Assistant. To share it, open **Library → Apps → OpenRouter**. Follow the arrow beside the connection and use **+** under **Who may use it** to choose an agent.
 - **Have your AI agent do it:** give Claude Code, Codex or another agent [Install Tico with an agent](docs/install-with-an-agent.md).
-- **Free help:** open **Help** in the app or [book 30 minutes with Chris](https://calendar.app.google/UD6AeApJgbtTxZ8cA).
+- For free setup help, open **Help** in the app. To request a 30-minute call, [email Chris](mailto:chris@tico.team?subject=Tico%20setup%20call) with two times and your time zone.
 - **Send Tico nothing:** add `--offline`, here or on a [team install](#self-host-for-a-team), to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
 - **Server only:** add `--no-runner`, then add computers later.
 
