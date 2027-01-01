@@ -47,11 +47,27 @@ def test_demo_refuses_existing_unrecognized_data_without_writing(tmp_path):
     assert list(tmp_path.iterdir()) == [database]
 
 
+def test_demo_bookmark_opens_the_selected_page_and_keeps_its_query(tmp_path):
+    settings = demo.build(tmp_path, now=NOW)
+    settings.web_dir = tmp_path / "web"
+    settings.web_dir.mkdir()
+    (settings.web_dir / "index.html").write_text("<title>Acme Lights</title>")
+    browser = {"Accept": "text/html"}
+    with TestClient(create_app(settings), base_url="http://localhost:8765") as client:
+        assert client.get("/api/v2/me", headers=browser).status_code == 401
+        assert client.get("/inbox").status_code == 401
+        page = client.get("/inbox?tab=asks&filter=a%26b", headers=browser)
+        assert page.status_code == 200 and page.text == "<title>Acme Lights</title>"
+        assert page.url.path == "/inbox" and dict(page.url.params) == {"tab": "asks", "filter": "a&b"}
+        assert client.get("/api/v2/me").status_code == 200
+        assert not client.get("/task/1", headers=browser).history
+
+
 def test_a_public_demo_is_read_only(tmp_path):
     settings = demo.build(tmp_path, now=NOW, url="https://demo.example.com", public=True)
     with signed_in(settings) as api:
         api.headers["Host"] = "demo.example.com"
-        assert api.get("/api/v2/config").json()["demo_public"] is True  # the strip at the top says "Read only demo"
+        assert api.get("/api/v2/config").json()["demo_public"] is True
         # A link preview or monitor asks with HEAD and is sent to the same sign-in as a browser.
         first = TestClient(create_app(settings), base_url="https://demo.example.com", follow_redirects=False)
         assert first.head("/").status_code == 302 and first.head("/").headers["location"].startswith(

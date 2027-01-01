@@ -595,9 +595,13 @@ test('a sign-out while sign-in is being prepared stays on the page', async (t) =
   const restart = tico.handleCallback();
   await until(() => digests === 3, 'the restart');
   await tico.signOut();
+  // Either operation can finish first once the shared gate opens.
+  const rejected = Promise.all([
+    assert.rejects(login, { code: 'session_changed' }),
+    assert.rejects(restart, { code: 'session_changed' }),
+  ]);
   slow.resolve();
-  await assert.rejects(login, { code: 'session_changed' });
-  await assert.rejects(restart, { code: 'session_changed' });
+  await rejected;
   assert.equal(page.went.length, 1);
   assert.equal([...page.kept.keys()].some((key) => key.includes('verifier')), false);
 });
