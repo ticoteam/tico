@@ -16,6 +16,14 @@ gone. (Use a version tag instead of `latest` to pin one.) Docker is the simplest
 already holds everything; there is nothing to configure, so no compose file is needed. Without Docker,
 from a checkout with `pip install -r backend/requirements.txt`: `python3 -m backend.demo`.
 
+With the demo running on the default port, try these two links on the same computer.
+
+1. Open [Goals & Plans](http://localhost:8765/#/goals) to see who owns the goal of shipping 6,000 units and
+   completing 40 business installs.
+2. Open [the firmware rollout](http://localhost:8765/#/task/1). Eli asks whether to add a follow-up from a
+   meeting. Read the rule about stopping if crashes rise, then choose **Request changes** or **Approve**.
+   The decision stays in the sample company. Nothing is deployed.
+
 To publish it on another port, pass the browser address with `demo --url`:
 
 ```bash
@@ -28,9 +36,9 @@ published port. Ordinary local installs still check their configured port.
 
 ![Updates](images/updates-desktop-light.png)
 
-## It cannot be mistaken for a real install
+## What happens in the demo
 
-- A **Demo — sample data** strip stays across the top of every page and cannot be closed.
+- Look for **Acme Lights** in the company menu. Ana Rivera is its owner.
 - Everything is fictional: humans are `@acme.example`, and dates are relative to when the demo is built, so its
   week ends on the day it starts.
 - Nothing leaves the computer. The update check is off, there is no telemetry, and the process
@@ -40,7 +48,7 @@ published port. Ordinary local installs still check their configured port.
 - It listens on loopback only. Started with `--host 0.0.0.0` it exits with an explanation. In the container it binds
   inside, and answers only requests addressed to `localhost`, so publish the port on `127.0.0.1` as above.
 - `--public-demo --url https://demo.example.com` serves other humans on purpose. Everyone is Ana, so a public
-  demo is read-only, and its strip reads **Read only demo**.
+  demo is read-only.
 
 Poking around is safe: changes go to a temporary database.
 

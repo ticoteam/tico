@@ -1,9 +1,9 @@
 """Demo mode: `python -m backend.demo` (or `docker run ... ghcr.io/ticoteam/tico demo`).
 
 A whole fictional team, Acme, in a throwaway database, so someone can click through Tico in a
-minute with no domain, DNS, sign-in or model account. It cannot be mistaken for an install:
+minute with no domain, DNS, sign-in or model account.
 
-- the page carries a "Demo - sample data" banner that cannot be closed;
+- the client config identifies demo mode and whether the demo is read-only;
 - nothing leaves the computer: the update check is off, no telemetry is configured, and this process
   refuses every connection to a non-loopback address (`block_network`);
 - bots never run: there is no scheduler, "run now" explains itself, and a message to a bot gets a
@@ -28,6 +28,7 @@ import socket
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -36,6 +37,7 @@ from . import demo_clock  # first: with TICO_DEMO_NOW set it freezes datetime.no
 from backend.auth import LOCAL_SIGNIN_PATH
 from backend.config import LOOPBACK, Settings
 from backend.store import H, Problem
+from backend.web_routes import SERVER
 
 log = logging.getLogger("tico.demo")
 
@@ -263,11 +265,18 @@ def install(app, auth, settings):
         photo = AVATAR.match(path)
         if photo and request.method == "GET":
             return avatar(photo.group(1))
-        if request.method in ("GET", "HEAD") and path in ("/", "/index.html"):
-            # Nobody types a secret to try a demo: the first page visit is the sign-in.
-            if not auth.local_session(request.cookies):
-                token = auth.local_token()
-                return RedirectResponse(LOCAL_SIGNIN_PATH + "?token=" + token + "&next=/", status_code=302)
+        # A restored tab can start on any app page. Keep API calls and the build's files out of the browser flow.
+        start = path in ("/", "/index.html")
+        page = (
+            "text/html" in request.headers.get("accept", "")
+            and "authorization" not in request.headers
+            and path.lstrip("/").partition("/")[0] not in SERVER
+            and path != "/sw.js"
+        )
+        if request.method in ("GET", "HEAD") and (start or page) and not auth.local_session(request.cookies):
+            target = "/" if start else quote(path) + ("?" + request.url.query if request.url.query else "")
+            query = urlencode({"token": auth.local_token(), "next": target})
+            return RedirectResponse(LOCAL_SIGNIN_PATH + "?" + query, status_code=302)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             if RUNS.match(path):
                 return problem(409, "demo", EXPLAIN)
