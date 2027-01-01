@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { Message, MessageBones, type ChatMessage } from '@/conversation';
@@ -248,19 +248,27 @@ function asMessages(lines: Line[]): ChatMessage[] {
 
 /* ---------------------------------------------------------------- the cards */
 
-/** Whether a sign-in has nothing to run on: no computer is online, and this is not a Tico Cloud company, whose machine
-    a Connect starts. Looks again until one is (nothing live says a computer came online). While either answer is
-    unknown the sign-ins stay open, as a refused one says why. */
-function useNoComputer(): boolean {
-  const cloud = useQuery({ ...cloudMachinesQuery, retry: false });
-  const selfHosted = cloud.isSuccess && !cloud.data.offered;
+/** A new Cloud company can be waiting for its first list of machines. Once offered, Connect can start one.
+    A local computer coming online also enables sign-in. Unknown status leaves Connect open to explain a refusal. */
+function useComputerWait(): 'hosted' | 'local' | null {
+  const client = useQueryClient();
+  const cloud = useQuery({
+    ...cloudMachinesQuery,
+    retry: false,
+    refetchInterval: ({ state }) => {
+      if (state.status !== 'success' || state.data?.hybrid?.mode !== 'hosted' || state.data.offered) return false;
+      return client.getQueryData(computersQuery.queryKey)?.some((c) => c.online) ? false : COMPUTER_POLL_MS;
+    },
+  });
+  const needsComputer = cloud.isSuccess && !cloud.data.offered;
   const online = useQuery({
     ...computersQuery,
     select: (all) => all.some((c) => c.online),
     refetchInterval: ({ state }) =>
-      selfHosted && state.status === 'success' && !state.data?.some((c) => c.online) ? COMPUTER_POLL_MS : false,
+      needsComputer && state.status === 'success' && !state.data?.some((c) => c.online) ? COMPUTER_POLL_MS : false,
   });
-  return selfHosted && online.isSuccess && !online.data;
+  if (!needsComputer || !online.isSuccess || online.data) return null;
+  return cloud.data.hybrid?.mode === 'hosted' ? 'hosted' : 'local';
 }
 
 /** Every way to connect an AI, a row each: a subscription signed in on a computer (ConnectPlan: retry, or paste its token,
@@ -268,7 +276,7 @@ function useNoComputer(): boolean {
     card stays until Continue, so more than one can be connected. */
 function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: boolean; ready: readonly string[]; openRouter: boolean; any: boolean; onNext: () => void }) {
   const { data } = useQuery(subscriptionsQuery);
-  const noComputer = useNoComputer();
+  const waiting = useComputerWait();
   const [open, setOpen] = useState<SignInKind | KeyKind | null>(null);
   const has = (kind: string) => (kind === 'openrouter_key' ? openRouter : ready.includes(kind));
   // A plan that is there but not ready says why, so the person knows to reconnect or switch.
@@ -291,7 +299,7 @@ function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: bool
     <div className="setup-card kcard">
       {PLANS.map((plan) => (
         <div className="setup-way" key={plan.kind}>
-          {row(plan.kind, `${plan.name} subscription`, noComputer)}
+          {row(plan.kind, `${plan.name} subscription`, waiting !== null)}
           {open === plan.kind && !has(plan.kind) && (
             <Suspense fallback={null}>
               <ConnectPlan kind={plan.kind} inline onClose={() => setOpen(null)} />
@@ -308,7 +316,12 @@ function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: bool
           {open === key.kind && !has(key.kind) && <KeyForm {...key} onCancel={() => setOpen(null)} />}
         </div>
       ))}
-      {noComputer && !open && (
+      {waiting === 'hosted' && !open && (
+        <span className="setup-hint" role="status">
+          Waiting for Tico Cloud. You can connect a subscription when it’s ready or paste an API key now.
+        </span>
+      )}
+      {waiting === 'local' && !open && (
         <span className="setup-hint" role="status">
           Starting your local computer… Subscription sign-in unlocks as soon as it connects, or paste an API key now. Installed without one?{' '}
           <Link href="/settings/computers">Add a computer</Link>

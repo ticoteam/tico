@@ -258,6 +258,32 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(sent('POST', '/api/v2/model-subscriptions/connect')).toHaveLength(0);
   });
 
+  it('opens subscription sign-in when Cloud first offers machines, without asking the owner to add a computer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve(FRESH, NONE);
+      let offered = false;
+      answers['GET /api/v2/operations'] = { body: { computers: [] } };
+      answers['GET /api/v2/cloud-machines'] = () => ({ body: { offered, shared: null, hybrid: { mode: 'hosted' } } });
+      answers['POST /api/v2/model-subscriptions/connect'] = { body: { id: '', runner_id: '', state: 'requested', waking: true, message: 'Starting your computer' } };
+      show();
+      const waiting = await screen.findByText(/Waiting for Tico Cloud/);
+      expect(screen.queryByRole('link', { name: 'Add a computer' })).toBeNull();
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Connect Claude subscription' });
+      expect(button.disabled).toBe(true);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Connect OpenRouter key' }).disabled).toBe(false);
+      offered = true;
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(sent('GET', '/api/v2/cloud-machines')).toHaveLength(2);
+      expect(waiting.isConnected).toBe(false);
+      expect(button.disabled).toBe(false);
+      fireEvent.click(button);
+      expect(await screen.findByText('Starting your computer')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('on Tico Cloud a sign-in with no computer online still starts, as it starts the company’s machine', async () => {
     serve(FRESH, NONE);
     answers['GET /api/v2/operations'] = { body: { computers: [] } };
@@ -274,6 +300,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
   it.each([
     ['waits for a computer on a self-hosted install', true, { body: { offered: false, shared: null, cluster: null } }, { body: { computers: [] } }],
     ['waits for none on Tico Cloud', false, { body: { offered: true, shared: null, cluster: null } }, { body: { computers: [] } }],
+    ['uses an online computer while Cloud is loading', false, { body: { offered: false, shared: null, hybrid: { mode: 'hosted' } } }, { body: { computers: [COMPUTER] } }],
     ['waits for none when Tico Cloud cannot be read', false, refusal(500, 'internal', 'Try again'), { body: { computers: [] } }],
     ['waits for none when the computers cannot be read', false, { body: { offered: false, shared: null, cluster: null } }, refusal(500, 'internal', 'Try again')],
   ])('%s, and closes the sign-ins only while it waits', async (_, waits, cloud, computers) => {
