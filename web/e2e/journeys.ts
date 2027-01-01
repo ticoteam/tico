@@ -1023,7 +1023,7 @@ test('phone: a reviewer can attach a screenshot and retrieve it from the change 
   await kind(chat, 'task-review').getByRole('button').tap();
   const card = kind(preview(page), 'task-answer');
   await card.getByRole('button', { name: 'Request changes' }).tap();
-  const png = await page.screenshot();
+  const png = await page.screenshot({ animations: 'disabled' });
   const picking = page.waitForEvent('filechooser');
   await card.getByRole('button', { name: 'Attach a file' }).tap();
   await (await picking).setFiles({ name: 'heading.png', mimeType: 'image/png', buffer: png });
