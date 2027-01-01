@@ -499,6 +499,8 @@ export interface MessageProps {
   quote?: ReplyQuote | null;
   /** Go to the message a quote names. */
   onQuote?: (id: string) => void;
+  /** Only the visible line is shorter. Copy, links and replies still refer to the full notice. */
+  briefDone?: boolean;
   /** It asks the person something still open (R2): the amber dot before the name. */
   turn?: boolean;
   /** Under its words, whoever wrote it: what answering its ask takes (R2). */
@@ -657,7 +659,7 @@ export function ApprovalLine({ m }: { m: ChatMessage }) {
   );
 }
 
-export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, ask }: MessageProps) {
+export function Message({ m, variant, me, cont, onRetry, card, below, onReply, quote, onQuote, turn = false, briefDone = false, ask }: MessageProps) {
   const [reading, setReading] = useState(false);
   const [full, setFull] = useState(false);
   const sender = useActorIdentity(m.sender_id);
@@ -683,7 +685,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   // In a task's chat ↩ is beside the time, never only on hover: the corner keeps Read alone.
   const inline = variant === 'task';
   const acts = inline ? null : reply;
-  const md = <Markdown text={richText(named)} compact link={m.pending ? undefined : linkRender} />;
+  const md = <Markdown text={briefDone ? 'Done.' : richText(named)} compact link={m.pending ? undefined : linkRender} />;
   // What opens over the page stays outside the long-pressed row: a press inside it is not a press on the message.
   const over = (
     <>

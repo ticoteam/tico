@@ -1446,6 +1446,37 @@ describe("a task's Comments (R1 to R4)", () => {
     queryClient.setQueryData(key, { pages: [{ messages, next_cursor: more ? 1 : null, read_marks: { [T]: 9 } }], pageParams: [null] }, { updatedAt: Date.parse(readAt) });
   const texts = () => [...document.querySelectorAll('.vl-item')].map((el) => el.textContent ?? '');
 
+  it('keeps the completion notice but shows the repeated result once under its author', () => {
+    serve(() => ({ status: 200, body: {} }));
+    const notice = msg(1, 'keeper', 'Done: Check the till', { kind: 'notice', refs: { told: 'done' } });
+    seedMore([notice, msg(2, 'bot:qa', 'Check the till')], false);
+    comments({ actor: 'bot:qa' });
+    expect(texts().filter((line) => line.includes('Check the till'))).toHaveLength(1);
+    expect(document.querySelector('[data-target="message:m1"]')?.textContent).toContain('Done.');
+    expect(document.querySelector('[data-target="message:m2"]')?.textContent).toContain('Check the till');
+    expect(notice.body).toBe('Done: Check the till');
+  });
+
+  it.each([
+    ['different', msg(2, 'bot:qa', 'Checked the till')],
+    ['deleted', msg(2, 'bot:qa', 'Check the till', { deleted: true })],
+    ['hidden', msg(2, 'bot:qa', 'Check the till', { hidden: true })],
+    ['another author', msg(2, 'bot:else', 'Check the till')],
+    ['another thread', msg(2, 'bot:qa', 'Check the till', { thread_id: 'other' })],
+  ] as const)('keeps the full notice when the answer is %s', (_why, reply) => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'keeper', 'Done: Check the till', { kind: 'notice', refs: { told: 'done' } }), reply], false);
+    comments({ actor: 'bot:qa' });
+    expect(document.querySelector('[data-target="message:m1"]')?.textContent).toContain('Done: Check the till');
+  });
+
+  it('leaves the notice intact outside the task, even when the same reply follows', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'keeper', 'Done: Check the till', { kind: 'notice', refs: { told: 'done' } }), msg(2, 'bot:qa', 'Check the till')], false);
+    render(<Conversation id={T} variant="side" title="Builder" actor="bot:qa" />, { wrapper });
+    expect(document.querySelector('[data-target="message:m1"]')?.textContent).toContain('Done: Check the till');
+  });
+
   it('draws event lines among the messages by time, only inside the time the loaded messages cover', () => {
     serve(() => ({ status: 200, body: {} }));
     // the oldest loaded message to the newest, or to when the newest page was read

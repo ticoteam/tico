@@ -29,7 +29,7 @@ import { Face, LeftRunningLine, LiveRow, Message, ReplyLine, whoOf } from './Mes
 import { RevealRuleCheck } from './RuleBreaks';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
-import { unnamedWords } from '@/lib/actors';
+import { isTico, unnamedWords } from '@/lib/actors';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
 import { installConversationLive, markRead, placeOf, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
@@ -220,6 +220,16 @@ const didsOf = (m: ChatMessage): string[] => {
 };
 
 /** A message drawn as one: its words, its files or a card, or a tombstone. */
+/** A task's Done notice also goes to Inbox. Keep the full notice there, and in the task when the
+    next row doesn't show the owner's exact answer (including when the answer isn't loaded yet). */
+function repeatedResult(m: ChatMessage, next: Item | undefined, owner: string | undefined): boolean {
+  if (m.kind !== 'notice' || !isTico(m.sender_id) || m.refs?.told !== 'done' || m.deleted) return false;
+  if (!owner?.startsWith('bot:') || isTico(owner) || next?.k !== 'msg') return false;
+  const reply = next.m;
+  return reply.sender_id === owner && reply.thread_id === m.thread_id && !reply.deleted && !reply.pending &&
+    !reply.rule_breaks?.length && !!reply.body && m.body === `Done: ${reply.body}`;
+}
+
 const saysSomething = (m: ChatMessage) => !!m.deleted || !!(m.body ?? '').trim() || !!m.refs?.attachments?.length || !!m.refs?.action;
 
 /** Whether a row draws anything in the list: a message that says something, or what Tico did. */
@@ -924,7 +934,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           // next one is read by the effect above, which a second ask would cancel and start again
           if (!blank && !isFetchNextPageError && timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
         }}
-        renderItem={(it) => {
+        renderItem={(it, index) => {
           if (it.k === 'day')
             return (
               <div className={it.isNew ? 'day is-new' : 'day'}>
@@ -983,6 +993,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           const message = (
             <Message
               m={it.m}
+              briefDone={variant === 'task' && !!pageReads && repeatedResult(it.m, items[index + 1], actor)}
               turn={!!it.ask}
               variant={variant}
               me={myId}
