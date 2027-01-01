@@ -566,7 +566,7 @@ export const connectOpenRouter = defineAction({
   input: z.strictObject({ secret: z.string().check(z.minLength(8), z.maxLength(4096), z.describe('the key')) }),
   tico: false,
   run: (_ctx, { secret }) => saveOpenRouter(secret),
-  did: () => 'OpenRouter connected',
+  did: () => 'OpenRouter key saved',
   target: () => setting('openrouter'),
 });
 

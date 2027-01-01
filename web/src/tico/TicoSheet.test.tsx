@@ -21,6 +21,7 @@ import { archive } from './threads/act';
 import { NEW } from './threads/model';
 import { newThreadTitleNow, setNewThreadTitle, setOpenNow } from './threads/state';
 import { TicoSheet } from './TicoSheet';
+import { TicoOff } from './TicoOff';
 import { NewThread } from './TicoChat';
 
 it('starts an Assistant thread with a pasted transcript and no accompanying text', async () => {
@@ -753,6 +754,22 @@ describe("Tico's sheet when its read fails", () => {
     const before = asked;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(asked).toBeGreaterThan(before));
+  });
+
+  it('offers a way back to Providers only to the owner who skipped AI', () => {
+    const view = render(<TicoOff canTurnOn skippedAI />);
+    expect(screen.getByRole('link', { name: 'Connect your AI' }).getAttribute('href')).toBe('/settings/providers');
+    expect(screen.getByRole('button', { name: 'Turn on Assistant' })).toBeTruthy();
+    view.rerender(<TicoOff canTurnOn skippedAI={false} />);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy();
+  });
+
+  it.each([true, false])('gives an invited teammate the task list without owner actions (skipped AI: %s)', (skippedAI) => {
+    render(<TicoOff canTurnOn={false} skippedAI={skippedAI} />);
+    expect(screen.getByRole('link', { name: 'Open Tasks' }).getAttribute('href')).toBe('/tasks');
+    expect(screen.queryByRole('link', { name: 'Connect your AI' })).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('reads the power again with the room, so a Tico that is off shows Turn on, not an empty chat', async () => {

@@ -1,8 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { Message, MessageBones, type ChatMessage } from '@/conversation';
-import { meQuery } from '@/data';
+import { configQuery, meQuery, selfHosted } from '@/data';
 import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
@@ -16,6 +16,7 @@ import { Link } from '@/kit/Link';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { ReadFault } from '@/pagekinds';
 import { setupQuery, type KeyKind, type SetupRecord } from './queries';
+import { PlanImport } from './PlanImport';
 import { ToolsPick } from './ToolsPick';
 import { keepTranscript } from './transcript';
 import './start.css';
@@ -34,9 +35,9 @@ const ConnectPlan = lazyRetry(() => import('@/features/settings/exports').then((
 const ConnectGoogle = lazyRetry(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
 
 const TICO = 'bot:tico';
-const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
+const WELCOME = "Hi, I'm Tico. Give me a goal and I’ll help split the work among your agents. You can see who owns each task and what needs your approval.";
 const FAILED = 'That did not go through. Try again.';
-const PLANQ = 'Connect your AI. We recommend a subscription, plus an OpenRouter key for quick decisions and other models.';
+const PLANQ = 'Connect your AI. Choose one subscription or API key to start. You can add more later.';
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
 const GUIDES = 'https://github.com/ticoteam/tico/blob/main/docs';
@@ -45,7 +46,7 @@ const LATERQ = [
   '- **A plan or key:** a Claude, ChatGPT or Gemini plan, or an Anthropic, OpenAI or OpenRouter API key, in [Settings › Providers](/settings/providers).',
   `- **A local model:** run it in an OpenClaw or Hermes agent on your computer, then pair that agent with Tico ([OpenClaw](${GUIDES}/openclaw-agents.md), [Hermes](${GUIDES}/hermes-agents.md)). Your Tico address is in [Settings › Computers](/settings/computers), under Add computer.`,
 ].join('\n');
-const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
+const BRIEFQ = 'Your team is ready. Connect your AI.';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
 const PLANS = [
@@ -70,7 +71,7 @@ interface Line {
   text: string;
   card?: ReactNode;
 }
-type Me = { id: string; email?: string };
+type Me = { id: string; email?: string; role?: string };
 
 export function SetupChat() {
   const record = useQuery(setupQuery);
@@ -117,6 +118,7 @@ function useTouchLine(): string {
 }
 
 function Chat({ me, record }: { me: Me; record: SetupRecord }) {
+  const config = useQuery(configQuery);
   const subs = useQuery(subscriptionsQuery);
   const providers = useQuery(providersQuery);
   const openRouter = !!providers.data?.openrouter_connected;
@@ -137,13 +139,14 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   // Set up without any AI: the questions after it are for agents that can run, so Tico goes live at once.
   const known = !subs.isPending && !providers.isPending;
   const later = passed && known && !names.length;
+  const canImport = me.role === 'owner' && selfHosted(config.data) && record.needed && !record.completed && !briefed;
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
     card: !passed ? (
-      <AiCard ready={ready.map((s) => rowOf(s.kind))} openRouter={openRouter} any={names.length > 0} onNext={() => skip('plan')} />
+      <AiCard canImport={canImport} ready={ready.map((s) => rowOf(s.kind))} openRouter={openRouter} any={names.length > 0} onNext={() => skip('plan')} />
     ) : known ? (
-      <Done title={names.join(', ') || 'Your AI'} sub="Connected" skipped={!names.length} />
+      <Done title={names.join(', ') || 'Your AI'} sub={openRouter ? 'Saved' : 'Connected'} skipped={!names.length} />
     ) : null,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
@@ -245,27 +248,35 @@ function asMessages(lines: Line[]): ChatMessage[] {
 
 /* ---------------------------------------------------------------- the cards */
 
-/** Whether a sign-in has nothing to run on: no computer is online, and this is not a Tico Cloud company, whose machine
-    a Connect starts. Looks again until one is (nothing live says a computer came online). While either answer is
-    unknown the sign-ins stay open, as a refused one says why. */
-function useNoComputer(): boolean {
-  const cloud = useQuery({ ...cloudMachinesQuery, retry: false });
-  const selfHosted = cloud.isSuccess && !cloud.data.offered;
+/** A new Cloud company can be waiting for its first list of machines. Once offered, Connect can start one.
+    A local computer coming online also enables sign-in. Unknown status leaves Connect open to explain a refusal. */
+function useComputerWait(): 'hosted' | 'local' | null {
+  const client = useQueryClient();
+  const cloud = useQuery({
+    ...cloudMachinesQuery,
+    retry: false,
+    refetchInterval: ({ state }) => {
+      if (state.status !== 'success' || state.data?.hybrid?.mode !== 'hosted' || state.data.offered) return false;
+      return client.getQueryData(computersQuery.queryKey)?.some((c) => c.online) ? false : COMPUTER_POLL_MS;
+    },
+  });
+  const needsComputer = cloud.isSuccess && !cloud.data.offered;
   const online = useQuery({
     ...computersQuery,
     select: (all) => all.some((c) => c.online),
     refetchInterval: ({ state }) =>
-      selfHosted && state.status === 'success' && !state.data?.some((c) => c.online) ? COMPUTER_POLL_MS : false,
+      needsComputer && state.status === 'success' && !state.data?.some((c) => c.online) ? COMPUTER_POLL_MS : false,
   });
-  return selfHosted && online.isSuccess && !online.data;
+  if (!needsComputer || !online.isSuccess || online.data) return null;
+  return cloud.data.hybrid?.mode === 'hosted' ? 'hosted' : 'local';
 }
 
 /** Every way to connect an AI, a row each: a subscription signed in on a computer (ConnectPlan: retry, or paste its token,
     when that fails), or an API key, which needs no computer. A row is done once the server says it is ready, and the
     card stays until Continue, so more than one can be connected. */
-function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; openRouter: boolean; any: boolean; onNext: () => void }) {
+function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: boolean; ready: readonly string[]; openRouter: boolean; any: boolean; onNext: () => void }) {
   const { data } = useQuery(subscriptionsQuery);
-  const noComputer = useNoComputer();
+  const waiting = useComputerWait();
   const [open, setOpen] = useState<SignInKind | KeyKind | null>(null);
   const has = (kind: string) => (kind === 'openrouter_key' ? openRouter : ready.includes(kind));
   // A plan that is there but not ready says why, so the person knows to reconnect or switch.
@@ -274,7 +285,7 @@ function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; 
     <div className="setup-row">
       <b>{name}</b>
       {has(kind) ? (
-        <span className="setup-mark" role="img" aria-label={`${name} connected`}>
+        <span className="setup-mark" role="img" aria-label={`${name} ${kind === 'openrouter_key' ? 'saved' : 'connected'}`}>
           <Icon name="check" />
         </span>
       ) : open === kind && KEYS.some((key) => key.kind === kind) ? null : (
@@ -288,7 +299,7 @@ function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; 
     <div className="setup-card kcard">
       {PLANS.map((plan) => (
         <div className="setup-way" key={plan.kind}>
-          {row(plan.kind, `${plan.name} subscription`, noComputer)}
+          {row(plan.kind, `${plan.name} subscription`, waiting !== null)}
           {open === plan.kind && !has(plan.kind) && (
             <Suspense fallback={null}>
               <ConnectPlan kind={plan.kind} inline onClose={() => setOpen(null)} />
@@ -299,10 +310,18 @@ function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; 
       {KEYS.map((key) => (
         <div className="setup-way" key={key.kind}>
           {row(key.kind, key.name)}
+          {key.kind === 'openrouter_key' && (open === key.kind || openRouter) && (
+            <span className="setup-hint">Tico gets this key. OpenRouter checks it on first use. To share it with another agent after setup, open Library › Apps › OpenRouter.</span>
+          )}
           {open === key.kind && !has(key.kind) && <KeyForm {...key} onCancel={() => setOpen(null)} />}
         </div>
       ))}
-      {noComputer && !open && (
+      {waiting === 'hosted' && !open && (
+        <span className="setup-hint" role="status">
+          Waiting for Tico Cloud. You can connect a subscription when it’s ready or paste an API key now.
+        </span>
+      )}
+      {waiting === 'local' && !open && (
         <span className="setup-hint" role="status">
           Starting your local computer… Subscription sign-in unlocks as soon as it connects, or paste an API key now. Installed without one?{' '}
           <Link href="/settings/computers">Add a computer</Link>
@@ -314,6 +333,7 @@ function AiCard({ ready, openRouter, any, onNext }: { ready: readonly string[]; 
         </span>
       )}
       <div className="setup-acts">
+        <PlanImport allowed={canImport && (!open || has(open))} />
         <Button variant={any ? 'primary' : undefined} onClick={onNext}>
           {any ? 'Continue' : 'Skip'}
         </Button>

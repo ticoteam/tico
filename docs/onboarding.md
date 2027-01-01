@@ -4,14 +4,12 @@ The first time the owner opens a new company, Tico sets it up with them in its o
 computer, Tico's card on a phone (`web/src/features/start/SetupChat.tsx`). Nothing runs before a plan is connected, so Tico's first lines are the app's own, each with its card
 in the chat:
 
-1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your AI.** One card lists every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
-   Anthropic key. **Connect** beside a subscription starts its sign-in; beside a key it takes the key. Connect as many as
-   you like, then **Continue**. A subscription is what we recommend: it runs your agents' model calls, which leaves your
-   credit for cloud compute and optional Tico services. An OpenRouter key runs the models no subscription covers and
-   answers Decide's questions when no Agent Tools key, TypeSafe key, `TICO_DECIDE_*` setting or company Anthropic or OpenAI
-   key does ([configuration](configuration.md)). With nothing connected the button is **Skip**: it opens Tico right
-   away, without the email and tools steps, and says how to [connect a model later](#connecting-a-model-after-skip).
+1. **Welcome.** "Hi, I'm Tico. Give me a goal and I’ll help split the work among your agents. You can see who owns each task and what needs your approval."
+2. **Connect your AI.** Choose one subscription or API key to start. You can add more later.
+   Press **Connect** beside your Claude, ChatGPT or Gemini subscription to sign in, or beside OpenRouter,
+   OpenAI or Anthropic to enter a key. Press **Continue** when you’re ready. An OpenRouter key can also
+   cover other models and quick decisions ([configuration](configuration.md)). Choose **Skip** to open Tico
+   without the email and tools steps and [connect a model later](#connecting-a-model-after-skip).
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
    still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
    A sign-in that fails offers Try again or its token pasted instead, and every other way stays offered.
@@ -42,9 +40,10 @@ Tico starts setting the company up as soon as one of these is done:
   it. That turns OpenRouter on and gives the key to Tico, the Assistant; one with no model yet, or on Tico models by
   default, then runs on its recommended model. In a company that already chose another provider, pick a `pi` model for
   the Assistant (**Settings > Agents**). **Change** and **Remove** are in the same place.
-  Every other agent that should run on OpenRouter needs the key too: open the OpenRouter app in **Library > Apps** and add
-  the agent to who can use it. Its runs get the key itself, not one behind Tico's proxy, so **Everyone can read** never
-  gives it out. From a terminal, the same is
+  To give another agent the key, open **Library > Apps > OpenRouter**. If you see the overview, click the arrow
+  beside the OpenRouter connection. Under **Who may use it**, choose **+** (Add someone) and pick the agent.
+  Its runs receive the key itself. **Everyone can read** does not grant model access.
+  From a terminal, you can set up the Assistant with
   `tico credential add OPENROUTER_API_KEY --env OPENROUTER_API_KEY --from-env OPENROUTER_API_KEY`, then
   `tico credential grant OPENROUTER_API_KEY --to assistant`.
 - **A local model:** Tico runs none itself; an [OpenClaw](openclaw-agents.md) or [Hermes](hermes-agents.md) agent on your
@@ -55,7 +54,17 @@ Tico starts setting the company up as soon as one of these is done:
 
 ### From a brief
 
-A company started from the site arrives with a brief: its goal, plan, people, owners (each with a goal, plan, agents
+On a new self-hosted server you can bring your plan from [tico.dev](https://tico.dev).
+
+1. On the site, choose **Go live** and **Download JSON**. Keep the file private.
+2. Sign in as the owner. On the **Connect your AI** card, choose **Import plan** before **Continue** or **Skip**.
+3. Choose `tico-company.json` and review the company, goal and team. **Cancel** keeps the file on your device.
+   **Import** saves it to your server. Only import a plan you trust. Once saved, it can’t be replaced.
+4. When you see **Your team is ready**, connect your AI to run the agents. You can also skip and connect later.
+
+A reference-only `tico-draft.json` or a legacy YAML file won’t import. A Tico Cloud plan arrives through signup.
+
+The brief includes the goal, plan, people, owners (each with a goal, plan, agents
 and a first draft), rules, limits and tools (`backend/setup_brief.py` checks it; unknown keys are refused). The cell
 stages it at `add` (`--brief`, [cell](cell.md#companies)), or the owner gives it once with `POST /api/v2/setup/brief`
 before setup is finished (the same brief again is a no-op; a different one, or any after the finish, is a 409). It
@@ -88,8 +97,7 @@ setup record until the owner's finish clears it; that finish only says they are 
 is owed, nothing asks Tico (Search's Ask Tico opens setup instead). The pages stay usable beside it. Once it is done,
 **Set up** on the Company page asks Tico to set up the rest in its chat. GitHub is connected from Library › Apps › GitHub.
 
-Tico no longer drafts or imports a whole chart: the company file, the team builder and its suggestions, and the starter
-charts are gone. An install upgraded from a release that had them keeps every bot, seat and group it made, and a bot
+Tico retired the old company file, team builder and starter charts. An install upgraded from a release that had them keeps every bot, seat and group it made, and a bot
 whose template the catalog no longer ships keeps working from the card it was built from.
 
 The implementation is `backend/onboarding.py` (the record, creating the built-ins), `web/src/features/start/` (the

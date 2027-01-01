@@ -26,6 +26,8 @@ import './desktop.css';
 export interface FrameProps {
   /* Tico's open sheet; folded, the frame draws its strip */
   tico: ReactNode;
+  /* While the owner is setting up, each newly mounted layout starts in Tico. */
+  setupOwed?: boolean;
   /* the menu */
   menu: ReactNode;
   /* the stretching sheet: the page, a call's stage, or an agent's own chat */
@@ -144,6 +146,10 @@ const holdFold = (fn: ((id: string, folded?: boolean) => void) | null) => {
 
 function Sheets(p: FrameProps & { arr: Arrangement }) {
   const win = useWindowMode();
+  // The desk and the phone each register their own fold control. Open setup after that layout mounts.
+  useEffect(() => {
+    if (p.setupOwed) foldSheet('tico', false);
+  }, [p.setupOwed, win.mode]);
   if (p.desk && win.mode === 'sheets')
     return (
       <Desk

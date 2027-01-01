@@ -21,6 +21,5 @@ const subscribe = (fn: () => void) => {
 /** The first run's lines, once it finished on this page; none otherwise. */
 export const useSetupTranscript = (): ChatMessage[] => useSyncExternalStore(subscribe, () => lines);
 
-const LIVE_ID = 'tmp:setup:live';
-/** The kept lines say live: a company a setup file made went live and lands on Tasks. */
-export const wentLive = (kept: ChatMessage[]): boolean => kept.some((m) => m.id === LIVE_ID);
+/** Skip without a model leaves the owner free to explore. With a connected model the conversation continues. */
+export const skippedSetupAI = (kept: ChatMessage[]): boolean => kept.some((m) => m.id === 'tmp:setup:later');

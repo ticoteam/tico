@@ -141,7 +141,7 @@ function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void 
     <Section name="OpenRouter" target="setting:openrouter">
       <Facts label="OpenRouter">
         <Line label="API key">
-          Connected
+          Saved
           {admin && <> <button type="button" className="verb" onClick={onChange}>Change</button> <button type="button" className="verb" onClick={() => setRemoving(true)}>Remove</button></>}
         </Line>
         <Line label="Used by">Tico. Give it to other agents in <Link className="verb" to="/library/tools">Library › Apps</Link></Line>

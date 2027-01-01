@@ -149,12 +149,18 @@ installer's environment, and the installer never prints them:
 
 ### The setup chat
 
-The first run is a short chat with Tico, the same on every install ([First-run setup](onboarding.md)):
+Already planned your team on [tico.dev](https://tico.dev)? Choose **Go live** and **Download JSON** on the site.
+On a new self-hosted server, the owner can [import the plan](onboarding.md#from-a-brief) on the **Connect your AI**
+card before choosing **Continue** or **Skip**.
 
-1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your AI.** One card with every way: a Claude, ChatGPT or Gemini subscription, or an OpenRouter, OpenAI or
-   Anthropic key. We recommend a subscription, plus an OpenRouter key for quick decisions (Decide) and models your
-   subscription doesn't cover. Connect what you have, then **Continue**; or **Skip** to open Tico right away and connect
+The first run is a short chat with Tico ([First-run setup](onboarding.md)).
+
+1. **Welcome.** "Hi, I'm Tico. Give me a goal and I’ll help split the work among your agents. You can see who owns each task and what needs your approval."
+2. **Connect your AI.** Choose one subscription or API key to start. You can add more later.
+   Press **Connect** beside Claude, ChatGPT or Gemini, or use an OpenRouter, OpenAI or Anthropic key.
+   With OpenRouter, try your first request in the Assistant chat. To let another agent use the key,
+   [give it access in Library > Apps](onboarding.md#connecting-a-model-after-skip).
+   Press **Continue** when you’re ready. You can also choose **Skip** to open Tico right away and connect
    a model later: a plan or key in **Settings > Providers**, or a local model through an OpenClaw or Hermes agent
    ([how to do each](onboarding.md#connecting-a-model-after-skip)). A sign-in needs an online computer: the quick
    start has one (*Server computer*), and the card waits for it while it starts. After `--no-runner`, add one first under

@@ -332,6 +332,21 @@ describe('Menu', () => {
     localStorage.clear();
   });
 
+  it('uncovers Settings after choosing it in the company menu on a phone', async () => {
+    const root = createRootRoute({
+      component: () => <PhoneCards page={<h1>Page</h1>} tico={<p>Chat</p>} menu={<Menu {...PROPS} {...PICK} />} />,
+    });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    const card = screen.getByRole('dialog', { name: 'Menu' });
+    fireEvent.click(within(card).getByRole('button', { name: 'Fernhill, Maya' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Fernhill settings' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/settings'));
+    expect(screen.queryByRole('dialog', { name: 'Menu' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Page' }).closest('[inert]')).toBeNull();
+  });
+
   /* Dec 5 (tico-chat-first-t1.html): on a phone the menu is ≡'s sheet: every page, Team opening in place, Help, then
      the pick at its foot; threads are the Inbox's. PhoneCards puts Search over it. */
   it('on a phone, ≡ is the rail: Home, Inbox, Tasks and the sections (each lit on its pages), then Team and Help, the pick at its foot', async () => {

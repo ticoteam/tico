@@ -10,7 +10,7 @@ import '@/features/settings/exports';
 import { useSetupOwed } from './gate';
 import type { SetupRecord } from './queries';
 import { SetupChat } from './SetupChat';
-import { keepTranscript, useSetupTranscript, wentLive } from './transcript';
+import { keepTranscript, useSetupTranscript, skippedSetupAI } from './transcript';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -154,7 +154,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(sent('POST', '/api/v2/assistant/messages')).toHaveLength(0);
     // no seat starts on a guess: Tico asks what winning looks like, then hires
     expect(sent('PUT', '/api/v2/setup')[0]!.body).toMatchObject({ selected: {} });
-    expect(wentLive(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
+    expect(skippedSetupAI(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
   });
 
   it('with no plan to connect, Skip goes live at once and says where a model is connected later', async () => {
@@ -164,10 +164,12 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     skipIn(await waitFor(() => cardUnder(/^Connect your AI/)));
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
     expect(sent('POST', '/api/v2/setup/complete')[0]!.body).toEqual({ hand_off: true });
-    // a finish that fails is not a dead end either
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(skippedSetupAI(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
     answers['POST /api/v2/setup/complete'] = { body: { ...FRESH, completed: 'now', needed: false } };
-    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    fireEvent.click(retry);
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(2));
+    expect(skippedSetupAI(renderHook(() => useSetupTranscript()).result.current)).toBe(true);
     const later = cardUnder(/once I have a model/);
     const links = within(later).getAllByRole('link').map((a) => a.getAttribute('href'));
     expect(links.filter((href) => href?.startsWith('/'))).toEqual(['/settings/providers', '/settings/computers']);
@@ -209,7 +211,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(within(card).queryByRole('checkbox', { name: /Company key/ })).toBeNull();
     expect((await within(card).findByRole('alert')).textContent).toBe('It starts with sk-or-');
     await pasteKey(card, 'OpenRouter key', 'sk-or-made-up');
-    expect(await within(card).findByRole('img', { name: 'OpenRouter key connected' })).toBeTruthy();
+    expect(await within(card).findByRole('img', { name: 'OpenRouter key saved' })).toBeTruthy();
     expect(log().queryByText(/Connect Gmail/)).toBeNull();
     press1(card, 'Continue');
     expect(await log().findByText(/Connect Gmail/)).toBeTruthy();
@@ -258,6 +260,32 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(sent('POST', '/api/v2/model-subscriptions/connect')).toHaveLength(0);
   });
 
+  it('opens subscription sign-in when Cloud first offers machines, without asking the owner to add a computer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve(FRESH, NONE);
+      let offered = false;
+      answers['GET /api/v2/operations'] = { body: { computers: [] } };
+      answers['GET /api/v2/cloud-machines'] = () => ({ body: { offered, shared: null, hybrid: { mode: 'hosted' } } });
+      answers['POST /api/v2/model-subscriptions/connect'] = { body: { id: '', runner_id: '', state: 'requested', waking: true, message: 'Starting your computer' } };
+      show();
+      const waiting = await screen.findByText(/Waiting for Tico Cloud/);
+      expect(screen.queryByRole('link', { name: 'Add a computer' })).toBeNull();
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Connect Claude subscription' });
+      expect(button.disabled).toBe(true);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Connect OpenRouter key' }).disabled).toBe(false);
+      offered = true;
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(sent('GET', '/api/v2/cloud-machines')).toHaveLength(2);
+      expect(waiting.isConnected).toBe(false);
+      expect(button.disabled).toBe(false);
+      fireEvent.click(button);
+      expect(await screen.findByText('Starting your computer')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('on Tico Cloud a sign-in with no computer online still starts, as it starts the company’s machine', async () => {
     serve(FRESH, NONE);
     answers['GET /api/v2/operations'] = { body: { computers: [] } };
@@ -274,6 +302,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
   it.each([
     ['waits for a computer on a self-hosted install', true, { body: { offered: false, shared: null, cluster: null } }, { body: { computers: [] } }],
     ['waits for none on Tico Cloud', false, { body: { offered: true, shared: null, cluster: null } }, { body: { computers: [] } }],
+    ['uses an online computer while Cloud is loading', false, { body: { offered: false, shared: null, hybrid: { mode: 'hosted' } } }, { body: { computers: [COMPUTER] } }],
     ['waits for none when Tico Cloud cannot be read', false, refusal(500, 'internal', 'Try again'), { body: { computers: [] } }],
     ['waits for none when the computers cannot be read', false, { body: { offered: false, shared: null, cluster: null } }, refusal(500, 'internal', 'Try again')],
   ])('%s, and closes the sign-ins only while it waits', async (_, waits, cloud, computers) => {
@@ -337,6 +366,86 @@ describe('Setup in Tico’s chat, for a company started here', () => {
   });
 });
 
+describe('Import a website plan', () => {
+  const path = '/api/v2/setup/brief';
+  const plan = {
+    version: 1, company: { name: 'Acme Lights', about: '', site: null }, goal: 'Win three orders',
+    plan: { source: 'draft', file: null, text: null, bets: [{ name: 'Catering', why: '' }] },
+    owners: [{ bet: 0, title: 'Account Manager', goal: 'Grow', who: 'agent', approver: 'you', plan: [], agents: [{ name: 'Writer', job: 'Draft' }], draft: null }],
+    limits: [], tools: ['Email'], people: [], rules: ['Only drafts'], ai: null,
+  };
+  async function choose(data: unknown) {
+    const file = new File([JSON.stringify(data)], 'tico-company.json', { type: 'application/json' });
+    fireEvent.change(await screen.findByLabelText('Plan from tico.dev'), { target: { files: [file] } });
+  }
+
+  it('previews locally, cancels, and saves only on confirmation without starting agents or losing the plan on reload', async () => {
+    serve(FRESH, NONE);
+    answers['POST ' + path] = () => {
+      held = { ...held, brief: { given: true, applied: false } };
+      return { body: held };
+    };
+    const view = show();
+    await choose(plan);
+    await screen.findByText('Acme Lights');
+    expect(screen.getByText(/Account Manager/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent('POST', path)).toHaveLength(0);
+    await choose(plan);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+    await screen.findByText(/^Your team is ready/);
+    expect(sent('POST', path).map((c) => c.body)).toEqual([{ brief: plan }]);
+    expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(0);
+    expect(JSON.stringify(localStorage)).not.toContain('Win three orders');
+    view.unmount();
+    queryClient.removeQueries({ queryKey: ['setup'] });
+    show();
+    await screen.findByText(/^Your team is ready/);
+    expect(screen.queryByLabelText('Plan from tico.dev')).toBeNull();
+  });
+
+  it('keeps reference drafts and other files local and recovers from a server refusal', async () => {
+    serve(FRESH, NONE);
+    answers['POST ' + path] = refusal(422, 'validation', 'private-file-contents');
+    show();
+    await choose({ ...plan, version: undefined, extra: 'private-file-contents' });
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent('POST', path)).toHaveLength(0);
+    await choose(plan);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText(/private-file-contents/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByRole('button', { name: 'Import plan' })).toBeTruthy();
+    expect(sent('POST', path)).toHaveLength(1);
+  });
+
+  it('rereads a concurrent import without overwriting the other plan', async () => {
+    serve(FRESH, NONE);
+    answers['POST ' + path] = () => {
+      held = { ...held, brief: { given: true, applied: false } };
+      return refusal(409, 'conflict', 'already set');
+    };
+    show();
+    await choose(plan);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
+    await screen.findByRole('alert');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Import' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await screen.findByText(/^Your team is ready/);
+    expect(sent('POST', path)).toHaveLength(1);
+  });
+
+  it.each(['invited', 'own'])('leaves the hosted plan alone on %s servers', async (hosted) => {
+    serve(FRESH, NONE);
+    queryClient.setQueryData(configQuery.queryKey, { company_name: 'Acme', hosted, onboarding_needed: true } as never);
+    show();
+    await screen.findByRole('button', { name: 'Skip' });
+    expect(screen.queryByLabelText('Plan from tico.dev')).toBeNull();
+  });
+});
+
 describe('Setup for a company given a brief', () => {
   it('opens on connecting its AI, never asks for tools, and goes live after Gmail', async () => {
     let saved = false;
@@ -348,7 +457,7 @@ describe('Setup for a company given a brief', () => {
     };
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
-    expect(await log().findByText('Your team is ready. Connect your AI so it can start.')).toBeTruthy();
+    expect(await log().findByText('Your team is ready. Connect your AI.')).toBeTruthy();
     expect(log().queryByText(/^Hi, I'm Tico\./)).toBeNull();
     const card = await waitFor(() => cardUnder(/^Your team is ready/));
     for (const name of ['Claude subscription', 'ChatGPT subscription', 'Gemini subscription', 'OpenRouter key', 'OpenAI key', 'Anthropic key']) expect(within(card).getByRole('button', { name: `Connect ${name}` })).toBeTruthy();
