@@ -24,11 +24,15 @@ def identity(api, token):
 
 
 @pytest.fixture
-def archive(api):
+def archive(api, monkeypatch):
     store = api.app.state.store
     _, _, attempt = setup_attempt(api)
     bot = attempt["token"]
-    fixture.seed(store, 2 * len(fixture.CASES) + 3, bot=identity(api, bot).actor.removeprefix("bot:"))
+    bot_id = identity(api, bot).actor.removeprefix("bot:")
+    # A meeting without a start time is searched by creation date. Keep those in the 2026 archive too.
+    with monkeypatch.context() as clock:
+        clock.setattr(meetings.H, "now", lambda: "2026-04-02T12:00:00.000000Z")
+        fixture.seed(store, 2 * len(fixture.CASES) + 3, bot=bot_id)
     return store, bot
 
 
