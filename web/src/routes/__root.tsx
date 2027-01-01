@@ -317,19 +317,7 @@ function App() {
   // a task open over the page (`?task=`, lib/taskAddress): the task modal, over whatever page is under it
   const taskOpen = useLocation({ select: (l) => !!openOf(l.search as Record<string, unknown>) });
 
-  // The first run is Tico's (SetupChat, in its sheet): while it is owed, Tico's sheet opens on it (on a phone its card
-  // comes up). The sheets are drawn by now: this runs after the frame's own effects.
   const setupOwed = useSetupOwed();
-  // Crossing the breakpoint mounts a new frame with its own closed sheet. Open it once per layout.
-  const phoneLayout = useCards();
-  useEffect(() => {
-    if (!setupOwed) return;
-    try {
-      foldSheet('tico', false);
-    } catch {
-      // nothing drawn to fold yet
-    }
-  }, [setupOwed, phoneLayout]);
 
   // One stream, once the person is known and Tico's room is drawn (its follow then rides the first connection).
   const room = useQuery(ticoRoomQuery);
@@ -423,6 +411,7 @@ function App() {
         </Later>
         <TrailWaits value={waits}>
         <Frame
+          setupOwed={setupOwed}
           arrangement={callChat ? 'chat' : arrangement}
           tico={
             <MateLive.Provider value={useWorking}>

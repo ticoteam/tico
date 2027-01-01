@@ -428,7 +428,7 @@ describe('Setup for a company given a brief', () => {
     };
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
-    expect(await log().findByText('Your team is ready. Connect your AI so it can start.')).toBeTruthy();
+    expect(await log().findByText('Your team is ready. Connect your AI.')).toBeTruthy();
     expect(log().queryByText(/^Hi, I'm Tico\./)).toBeNull();
     const card = await waitFor(() => cardUnder(/^Your team is ready/));
     for (const name of ['Claude subscription', 'ChatGPT subscription', 'Gemini subscription', 'OpenRouter key', 'OpenAI key', 'Anthropic key']) expect(within(card).getByRole('button', { name: `Connect ${name}` })).toBeTruthy();

@@ -46,7 +46,7 @@ const LATERQ = [
   '- **A plan or key:** a Claude, ChatGPT or Gemini plan, or an Anthropic, OpenAI or OpenRouter API key, in [Settings › Providers](/settings/providers).',
   `- **A local model:** run it in an OpenClaw or Hermes agent on your computer, then pair that agent with Tico ([OpenClaw](${GUIDES}/openclaw-agents.md), [Hermes](${GUIDES}/hermes-agents.md)). Your Tico address is in [Settings › Computers](/settings/computers), under Add computer.`,
 ].join('\n');
-const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
+const BRIEFQ = 'Your team is ready. Connect your AI.';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
 const PLANS = [

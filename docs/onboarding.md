@@ -40,9 +40,10 @@ Tico starts setting the company up as soon as one of these is done:
   it. That turns OpenRouter on and gives the key to Tico, the Assistant; one with no model yet, or on Tico models by
   default, then runs on its recommended model. In a company that already chose another provider, pick a `pi` model for
   the Assistant (**Settings > Agents**). **Change** and **Remove** are in the same place.
-  Every other agent that should run on OpenRouter needs the key too: open the OpenRouter app in **Library > Apps** and add
-  the agent to who can use it. Its runs get the key itself, not one behind Tico's proxy, so **Everyone can read** never
-  gives it out. From a terminal, the same is
+  To give another agent the key, open **Library > Apps > OpenRouter**. If you see the overview, click the arrow
+  beside the OpenRouter connection. Under **Who may use it**, choose **+** (Add someone) and pick the agent.
+  Its runs receive the key itself. **Everyone can read** does not grant model access.
+  From a terminal, you can set up the Assistant with
   `tico credential add OPENROUTER_API_KEY --env OPENROUTER_API_KEY --from-env OPENROUTER_API_KEY`, then
   `tico credential grant OPENROUTER_API_KEY --to assistant`.
 - **A local model:** Tico runs none itself; an [OpenClaw](openclaw-agents.md) or [Hermes](hermes-agents.md) agent on your

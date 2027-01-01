@@ -1228,10 +1228,13 @@ describe('the landing address', () => {
 
   it('keeps the first run visible when the owner switches from the desktop layout to a phone', async () => {
     gate.setup = true;
-    land('/');
+    const router = land('/');
     await waitFor(() => expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false));
     phone(390);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('tico'));
+    phone(1440);
+    await waitFor(() => expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false));
   });
 
   it('on a phone, while setup is owed, lands on Tasks with the first run in Tico’s sheet, not the address @s1154', async () => {
