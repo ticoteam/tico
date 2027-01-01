@@ -1171,6 +1171,38 @@ def core(
 router = api_routing.router()
 
 
+def _first_task_hint(c, settings, task):
+    """The missing connection for a queued owner's ordinary task. This is display only. The claim
+    still decides when the agent can run and what it can use."""
+    from . import openrouter_key, providers, shared_bots, task_models, task_run_models
+
+    turn = task.get("turn") or {}
+    owner = task.get("owner_id")
+    if (
+        not H.is_bot(owner)
+        or turn.get("who") != owner
+        or turn.get("state") != "bot"
+        or turn.get("href")
+        or task.get("pipeline_id") not in (None, H.GENERAL_PIPELINE)
+    ):
+        return
+    bot = H.actor_id(owner)
+    config = shared_bots.follow(c, bot, BS.read(c, bot) or {})
+    if task_models.stored(config) or task_run_models.of(c, task["id"]):
+        return  # An explicit task model can run even if the agent's usual model can't.
+    company = providers.load(c, settings)
+    runtime, model = providers.bot_choice(c, settings, config, company)
+    if not runtime and providers.never_gateway(company) and not providers.own_providers(company):
+        task["turn"] = {**turn, "line": "Connect your AI", "href": "#/settings/providers"}
+    elif (
+        runtime == "pi"
+        and not providers.gateway_model(model)
+        and openrouter_key.connected(c, settings.assistant_bot)
+        and not openrouter_key.connected(c, bot)
+    ):
+        task["turn"] = {**turn, "line": "Check OpenRouter access", "href": "#/library/tools"}
+
+
 @router.get(
     "/api/v2/tasks/{tid}",
     **api_v2(
@@ -1270,6 +1302,8 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             room = [dict(message) for message in stored]
         parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
         shown_task = s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts, has_children=has_children)
+        if slim and shown_task.get("status_line") == "up_next" and who.is_person_self() and auth.bot_admin(who):
+            _first_task_hint(c, settings, shown_task)
         # The parent ticket, when there is one the reader's rule lists. Its title is given only when the reader may read
         # it: auth.task, which also audits a read up the org chart, refuses the rest, and then the parent is null.
         parent = None
