@@ -299,7 +299,7 @@ export const setTaskNotifyDone = (id: string, on: boolean): Promise<TaskFollower
 /** The id an answer shows under while it is sent: the server's own takes its place (answeringOf). */
 export const PENDING_ANSWER = 'pending';
 
-export function answerAsk(id: string, rid: string, value: 'ok' | 'no', note?: string, shown?: string | null, key?: AnswerKey): Promise<TaskResult> {
+export function answerAsk(id: string, rid: string, value: 'ok' | 'no', note?: string, shown?: string | null, key?: AnswerKey, files?: File[]): Promise<TaskResult> {
   const me = queryClient.getQueryData(meQuery.queryKey)?.id ?? '';
   const answered = (t: TaskData): Fields => ({
     to_leave: (t.to_leave ?? []).map((r) =>
@@ -316,7 +316,7 @@ export function answerAsk(id: string, rid: string, value: 'ok' | 'no', note?: st
     send: (idem) =>
       value === 'ok' && shown
         ? operation('POST /api/v2/tasks/{tid}/asks/{requirement_id}/ok', { path: { tid: id, requirement_id: rid }, body: { shown_hash: shown } }, { idempotencyKey: idem })
-        : sendAnswer(id, rid, value, note, idem, key),
+        : sendAnswer(id, rid, value, note, idem, key, files),
     settle: settled(id),
   });
   void answer.then(
@@ -355,9 +355,18 @@ export const askKey = (t: TaskData, rid: string): AnswerKey | undefined =>
 /* A plain answer: a stage's own OK (no grant) with the page version it was asked on, or changes asked with a note. A page
  * several people approve settles on its first answer, so a send back names the version the person saw (`key`, kept
  * when its form opened). */
-function sendAnswer(id: string, rid: string, value: 'ok' | 'no', note: string | undefined, idem: string, key?: AnswerKey): Promise<TaskResult> {
+function sendAnswer(id: string, rid: string, value: 'ok' | 'no', note: string | undefined, idem: string, key?: AnswerKey, files?: File[]): Promise<TaskResult> {
   const held = queryClient.getQueryData<TaskData>(keys.tasks.detail(id));
   const on = key ?? (value === 'no' ? answerKey(held?.to_leave?.find((r) => r.requirement_id === rid), held?.visit_id) : undefined);
+  if (value === 'no' && files?.length) {
+    const form = new FormData();
+    form.set('value', value);
+    form.set('note', note ?? '');
+    if (on) form.set('page_version', on.page_version);
+    if (on?.visit_id) form.set('visit_id', on.visit_id);
+    for (const file of files) form.append('files', file);
+    return operation('POST /api/v2/uploads/tasks/{tid}/asks/{requirement_id}/answer', { path: { tid: id, requirement_id: rid }, body: form }, { idempotencyKey: idem });
+  }
   return operation(
     'POST /api/v2/tasks/{tid}/asks/{requirement_id}/answer',
     { path: { tid: id, requirement_id: rid }, body: { value, ...(note && { note }), ...on } },
@@ -440,7 +449,7 @@ export const decisionShownQuery = (task: string, rid: string, version: number, s
 /** Request changes (plan/approvals.html): the request is answered `no` with the person's words, which marks it Changes
     asked and takes it out of Needs you until a new version. The server posts the words in the task's chat ("<Name> sent
     this back: <note>"), so the agent hears them once. */
-export const requestChanges = (id: string, rid: string, note: string, key?: AnswerKey): Promise<TaskResult> => answerAsk(id, rid, 'no', note, undefined, key);
+export const requestChanges = (id: string, rid: string, note: string, key?: AnswerKey, files?: File[]): Promise<TaskResult> => answerAsk(id, rid, 'no', note, undefined, key, files);
 
 /** Take an answer back (POST /api/v2/answers/{aid}/undo): the task is read again, and Needs you with it. */
 export async function undoAnswer(id: string, answer: string): Promise<TaskResult> {

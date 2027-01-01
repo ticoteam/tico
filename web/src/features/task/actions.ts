@@ -251,6 +251,9 @@ export const approve = defineAction({
   target: (i) => ({ kind: 'task-answer', id: i.task }),
 });
 
+/** A file from the person's disk: only a click or a drop has one. */
+const picked = z.custom<File>((v) => typeof File !== 'undefined' && v instanceof File, 'expected a file');
+
 /* The person's words to the agent, in its chat, and the request marked Changes asked: their own press. */
 export const askChanges = defineAction({
   id: 'task.requestChanges',
@@ -260,11 +263,12 @@ export const askChanges = defineAction({
     task,
     requirement: z.string().check(z.minLength(1), z.maxLength(100)),
     note: z.string().check(z.minLength(1), z.maxLength(4000)),
+    files: z.optional(z.array(picked)),
     // The page version the person saw when they opened the form: an answer to it never settles a newer one.
     key: z.optional(answerKeyInput),
   }),
   tico: false,
-  run: (_ctx, i) => said(requestChanges(i.task, i.requirement, i.note.trim(), i.key)),
+  run: (_ctx, i) => said(requestChanges(i.task, i.requirement, i.note.trim(), i.key, i.files)),
   did: () => 'Asked for changes',
   target: (i) => ({ kind: 'task-answer', id: i.task }),
 });
@@ -476,9 +480,6 @@ export const remove = defineAction({
 import { archivePage, archiveTaskFile, deletePage, linkTaskPage, uploadTaskFile } from './queries';
 
 const fileId = z.string().check(z.minLength(1), z.maxLength(100));
-
-/** A file from the person's disk: only a click or a drop has one. */
-const picked = z.custom<File>((v) => typeof File !== 'undefined' && v instanceof File, 'expected a file');
 
 /* The file comes from the person's own disk, so only their press adds it. */
 export const upload = defineAction({

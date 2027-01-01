@@ -205,6 +205,16 @@ def upload_contract(model, *, request_max_bytes=MULTIPART_MAX_BYTES):
     }
 
 
+def required_upload_contract(model):
+    contract = upload_contract(model)
+    content = contract["requestBody"]["content"]
+    del content["application/json"]
+    schema = content["multipart/form-data"]["schema"]
+    schema["required"].append("files")
+    schema["properties"]["files"]["minItems"] = 1
+    return contract
+
+
 def calendar(value):
     if value is None:
         return None
@@ -1014,6 +1024,46 @@ async def task_upload(request: Request, deps: Injected):
         return result
 
     return await asyncio.to_thread(_write, request, body, uploads, work)
+
+
+class AnswerWrite(M.TaskAskAnswer):
+    """Internal receipt and held-write replay. Only the multipart parser supplies file metadata."""
+
+    uploads: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda value: not value)
+    judged: str | None = Field(default=None, exclude=True)
+
+
+async def change_request(request, deps, tid):
+    from .task_reads import comment_rights
+
+    who = request.state.identity
+    human_only(who)
+    judged = None
+
+    def admit(body, files):
+        nonlocal judged
+        if body.value != "no" or not (body.note or "").strip() or not files or body.on_behalf_of:
+            raise Problem("validation", "Request changes with your own note and at least one file", 422)
+        with deps.store.read() as c:
+            comment_rights(c, deps.auth, who, deps.auth.resolve_task(c, who, tid))
+        judged = message_rule_text(body.note, files)
+
+    body, uploads = await request.app.state.uploads.form(request, M.TaskAskAnswer, admit)
+    return AnswerWrite(**body.model_dump(), uploads=uploads, judged=judged)
+
+
+def attach_feedback(c, deps, who, task_id, uploads):
+    """Register independent files inside the answer write. A screenshot never revises a namesake under review."""
+    from .task_reads import comment_rights
+
+    comment_rights(c, deps.auth, who, task_id)
+    links = []
+    for upload in uploads:
+        item = register(c, who, **upload)
+        c.execute("INSERT INTO task_assets VALUES(?,?)", (task_id, item["id"]))
+        links.append(f"[Attachment {len(links) + 1}]({item['url']}?v=1)")
+    file_library.adopt_attachments(c, deps.store.settings, task_id=task_id)
+    return "\n\n" + "\n\n".join(links)
 
 
 @router.get(

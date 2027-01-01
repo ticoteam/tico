@@ -25,6 +25,11 @@
 .askcard-field>span:first-child{display:block;font-size:var(--t-xs);color:var(--muted)}
 .askcard-field :is(textarea,input){display:block;width:100%;margin-top:var(--s-0);padding:0;border:0;background:none;color:var(--ink);font:inherit;line-height:var(--lh-read);resize:none;outline:none}
 .askcard.is-asking .an-row{margin-top:var(--s-2)}
+.askcard-attachments{display:flex;gap:var(--s-1h);min-width:0;overflow-x:auto;margin-top:var(--s-1h)}
+.askcard-attachments button{display:flex;align-items:center;gap:var(--s-1h);flex:none;max-width:100%;min-height:36px;padding:0 var(--s-2h);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-sm)}
+.askcard-attachments button span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.askcard-attachments .ico{flex:none;width:16px;height:16px}
+:where(html[data-layout="cards"]) .askcard.is-asking .askcard-icon{width:44px;height:44px}
 
 /* a request (Requests.tsx), on Needs you and Tools: who asks, for what and at which level read whole above Grant; the
    top line and the buttons' row wrap rather than cut a word */

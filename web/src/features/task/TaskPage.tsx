@@ -676,9 +676,9 @@ function TaskComments({ t, onAsking, canPost, approvals }: { t: TaskData; onAski
   const { drawn, pending, ...comments } = useCommentRows(t, t.conversation_id, onAsking);
   const changes = useAction('task.requestChanges');
   // Request changes' note restored with its draft (no card's send at hand): the request as it was pinned
-  const sendChanges = async (c: AimChanges, note: string) => {
+  const sendChanges = async (c: AimChanges, note: string, files: File[]) => {
     answeringNow(t.id, c.requirement);
-    const res = await changes.run({ task: t.id, requirement: c.requirement, note, ...(c.on && { key: c.on }) });
+    const res = await changes.run({ task: t.id, requirement: c.requirement, note, files, ...(c.on && { key: c.on }) });
     if (!res.ok) {
       toast(failedToast(res));
       return false;

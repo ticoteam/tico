@@ -85,7 +85,7 @@ const isPage = (mime: string | null | undefined, kind?: string) => fileKind(mime
 const preview = (file: string, version?: number, held?: { url: string; mime: string; name: string; filename?: string; size?: number }) =>
   void run('files.preview', held ? { file, held } : version ? { file, version } : { file }, { via: 'click' });
 
-function FileChip({ p, words }: { p: Extract<Pointer, { kind: 'file' }>; words: ReactNode | null }) {
+export function FileChip({ p, words }: { p: Extract<Pointer, { kind: 'file' }>; words: ReactNode | null }) {
   const facts = useQuery(fileFactsQuery(p.file)).data;
   const href = fileHrefOf(p.file, p.version);
   const open = (e: MouseEvent) => {

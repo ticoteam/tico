@@ -223,6 +223,12 @@ def _upload_refused(api, path, data):
     assert KEY not in r.text
 
 
+def test_review_note_with_files_is_checked_like_a_plain_answer(api):
+    tid = _task(api)["id"]
+    _upload_refused(api, f"uploads/tasks/{tid}/asks/r1/answer", {"value": "no", "note": KEY})
+    assert len(_rows(api, tid)) == 1
+
+
 def test_a_comment_or_a_new_task_sent_with_a_file_is_refused_too(api):
     task = _task(api)
     _upload_refused(api, f"uploads/threads/{task['conversation_id']}/messages", {"text": "deploy key: " + KEY})

@@ -7,6 +7,7 @@ JSON. None of them writes a task's status, stage or owner: the engine does. A re
 (`task_not_met`, `task_changed`, ...), with what is missing, the commands allowed next and the version.
 """
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -23,6 +24,7 @@ from . import comment_lend
 from . import api_routing
 from . import approval_asks
 from . import flight as _flight
+from . import media as _media
 from . import models as M
 from . import org_rule_check as _org_rule_check
 from . import person_asks
@@ -47,6 +49,7 @@ from .deps import Deps, Injected
 from .task_rule_gate import Row, TaskRules
 
 # Untyped modules, reached through Any in this strict module.
+media: Any = _media
 H: Any = _H
 flight: Any = _flight
 org_rule_check: Any = _org_rule_check
@@ -1293,7 +1296,7 @@ def task_withdraw_ask(request: Request, tid: str, requirement_id: str, deps: Inj
 
 
 def _answer_said(body: Any) -> list[tuple[str, Any]]:
-    return [("Note", body.note)]
+    return [("Note", getattr(body, "judged", None) or body.note)]
 
 
 def _answer_first(
@@ -1343,6 +1346,8 @@ def _answer_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any
         H.durable_commit(c)
         c.after_commit.extend(ctx.after)
         return {"answer_id": answer_id}
+    if uploads := getattr(body, "uploads", None):
+        note += media.attach_feedback(c, m.deps, who, task_id, uploads)
     done = H.task_answer(
         c,
         who.actor,
@@ -1377,7 +1382,7 @@ def _answer_unchecked(m: _Moves, who: Any, params: Any) -> bool:
 
 _says(
     "task_ask_answer",
-    M.TaskAskAnswer,
+    media.AnswerWrite,
     _answer_said,
     _answer_call,
     also=_asker,
@@ -1398,6 +1403,24 @@ _says(
 def task_answer(request: Request, tid: str, requirement_id: str, body: M.TaskAskAnswer, deps: Injected):
     """OK, or send back (`no` with a note). A requirement of the stage is answered here too."""
     return _checked(_moves(request, deps), request, tid, body, "task_ask_answer", {"requirement_id": requirement_id})
+
+
+@late_router.post(
+    "/api/v2/uploads/tasks/{tid}/asks/{requirement_id}/answer",
+    **api_v2(
+        "Tasks",
+        "uploadChangeRequest",
+        "Request changes (value no) with a note and files",
+        TaskResult,
+        openapi_extra=media.required_upload_contract(M.TaskAskAnswer),
+    ),
+)
+@api_routing.guarded(body_limit=media.PERSON_ATTACHMENT_UPLOAD)
+async def task_answer_upload(request: Request, tid: str, requirement_id: str, deps: Injected):
+    body = await media.change_request(request, deps, tid)
+    result = await asyncio.to_thread(task_answer, request, tid, requirement_id, body, deps)
+    request.app.state.file_metadata.wake.set()
+    return result
 
 
 @late_router.post(

@@ -177,6 +177,38 @@ def test_status_all_lists_snoozed_tasks_with_the_rest(api):
     assert ids("status=all&snoozed=hide") == {done["id"], other["id"]}
 
 
+def test_request_changes_files_follow_the_answer_once_and_refusals_leave_none(api):
+    tid = task(api, owner="ana")["id"]
+    ask = api.post(
+        f"/api/v2/tasks/{tid}/asks",
+        json={"to": "ben", "line": "Ready to ship?", "kind": "ok"},
+        headers=headers(),
+    ).json()["requirement_id"]
+    path = f"/api/v2/uploads/tasks/{tid}/asks/{ask}/answer"
+    files = [("files", ("shot.png", b"first", "image/png")), ("files", ("shot.png", b"second", "image/png"))]
+    data = {"value": "no", "note": "The title overlaps."}
+    wrong = api.post(path, data=data, files=files, headers=headers("cara-test"))
+    assert wrong.status_code >= 400, wrong.text
+    assert not get(api, f"tasks/{tid}/files")["files"]
+    h = headers("ben-test")
+    sent = api.post(path, data=data, files=files, headers=h)
+    assert sent.status_code == 200, sent.text
+    again = api.post(path, data=data, files=files, headers=h)
+    assert again.json()["answer_id"] == sent.json()["answer_id"]
+    changed = api.post(path, data=data, files=files[:1], headers=h)
+    assert changed.status_code == 409
+    note = next(r["answer"]["note"] for r in show(api, tid)["to_leave"] if r["requirement_id"] == ask)
+    assert note.startswith(data["note"])
+    stored = get(api, f"tasks/{tid}/files")["files"]
+    assert len(stored) == 2
+    for item in stored:
+        link = f"/api/v2/files/{item['id']}?v=1"
+        assert link in note
+        response = api.get(link, headers=headers())
+        assert response.status_code == 200, response.text
+        assert response.content in (b"first", b"second")
+
+
 def test_an_ask_is_answered_given_and_withdrawn_on_the_task(api):
     made = task(api, owner="ana")
     asked = api.post(
