@@ -760,12 +760,16 @@ describe("Tico's sheet when its read fails", () => {
     const view = render(<TicoOff canTurnOn skippedAI />);
     expect(screen.getByRole('link', { name: 'Connect your AI' }).getAttribute('href')).toBe('/settings/providers');
     expect(screen.getByRole('button', { name: 'Turn on Assistant' })).toBeTruthy();
-    view.rerender(<TicoOff canTurnOn={false} skippedAI />);
-    expect(screen.queryByRole('link')).toBeNull();
-    expect(screen.queryByRole('button')).toBeNull();
     view.rerender(<TicoOff canTurnOn skippedAI={false} />);
     expect(screen.queryByRole('link')).toBeNull();
     expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy();
+  });
+
+  it.each([true, false])('gives an invited teammate the task list without owner actions (skipped AI: %s)', (skippedAI) => {
+    render(<TicoOff canTurnOn={false} skippedAI={skippedAI} />);
+    expect(screen.getByRole('link', { name: 'Open Tasks' }).getAttribute('href')).toBe('/tasks');
+    expect(screen.queryByRole('link', { name: 'Connect your AI' })).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('reads the power again with the room, so a Tico that is off shows Turn on, not an empty chat', async () => {
