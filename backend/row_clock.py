@@ -457,6 +457,27 @@ def _refs_rows(conn, _statement):
     return (frozenset(row[0] for row in conn.execute(TASK_IDS)), MappingProxyType(dict(conn.execute(ROOM_TASKS))))
 
 
+def refs_kept(c: Any) -> bool:
+    """Whether `refs` answers from memory in this snapshot, reading neither table. A kept entry is pinned to the
+    snapshot, so a newer one that replaces it cannot turn the `refs` that follows into a read."""
+    values = _read_cache().cache(c)
+    key = ("row_clock_val", "refs")
+    if values is not None and key in values:
+        return True
+    cache = getattr(c, "row_cache", None)
+    if cache is None or values is None:
+        return False
+    with cache.lock:
+        hit = cache.values.get("refs")
+    try:
+        if hit is None or hit[0] != _clock(c, "refs"):
+            return False
+    except (sqlite3.OperationalError, TypeError, KeyError):
+        return False
+    values[key] = hit[1]
+    return True
+
+
 def refs(c):
     """(task ids, {room: task}), as read-only values the caller must not change."""
     return _shared(c, "refs", TASK_IDS + " | " + ROOM_TASKS, _refs_rows, writer_reads=True)

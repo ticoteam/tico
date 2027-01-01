@@ -134,6 +134,43 @@ def test_a_cold_file_privacy_check_reads_tasks_at_most_once_and_a_warm_one_never
         assert check(tasks) == (private, 0), tasks
 
 
+def test_a_cold_privacy_check_of_a_file_many_runs_wrote_reads_tasks_once(api):
+    store = api.app.state.store
+    _, attempt = turn(api)
+    with store.transaction() as c:
+        kept, *shown = [tagged_task(c, f"Plan {i}") for i in range(7)]
+        secret = tagged_task(c, "Secret plan", private=True)
+    fid = publish(api, attempt, "numbers.md", task=kept).json()["file"]["id"]
+
+    def version(c, n, worked, told):
+        """Version `n` of the file, by another run that worked on one task and was sent a message about another."""
+        for table, where, new in (
+            ("attempts", ("id", attempt["id"]), {"id": f"run-{n}", "token_hash": f"hash-{n}", "task_id": worked}),
+            ("bot_file_versions", ("file_id", fid), {"version": n, "attempt_id": f"run-{n}"}),
+        ):
+            old = c.execute(f"SELECT * FROM {table} WHERE {where[0]}=? LIMIT 1", where[1:]).fetchone()
+            row = {**dict(old), **new, **({"state": "completed"} if table == "attempts" else {})}
+            c.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+        note = H.task_comment(c, BEN.actor, told, "Use these numbers", wake=False)["id"]
+        c.execute("INSERT INTO attempt_inputs(attempt_id,message_id) VALUES(?,?)", (f"run-{n}", note))
+
+    def check():
+        with store.read_transaction() as c, statements(c) as seen:
+            return Files.private_source(c, fid, [kept]), sum("FROM tasks" in s for s in seen)
+
+    with store.transaction() as c:
+        for n in range(3):
+            version(c, n + 2, shown[n], shown[n + 3])
+    assert check() == (False, 1)
+    with store.transaction() as c:
+        version(c, 5, shown[0], secret)
+    assert check() == (True, 1)
+    with store.read_transaction() as c:
+        row_clock.refs(c)
+        row_clock.parties(c)
+    assert check() == (True, 0)
+
+
 def test_a_run_that_carries_a_private_task_makes_no_file_bot_wide(api):
     store, files = api.app.state.store, api.app.state.files
     _, attempt = turn(api)

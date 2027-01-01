@@ -135,7 +135,30 @@ def _candidates(value, out):
     return out
 
 
+# The task ids a `bounded_task_reads` block was given, in the snapshot's read_cache while the block runs.
+_BOUNDED = ("task_privacy_bounded",)
+
+
+@contextmanager
+def bounded_task_reads(c, ids) -> Iterator[bool]:
+    """For one file's check: while the shared task ids are out of date, look tasks up by id, not through the two shared
+    indexes, which each read the tasks table again. The first lookup in the block reads `ids` too, so a check that
+    names its tasks here reads them once. Yields whether lookups are by id. With the ids in memory nothing changes."""
+    snapshot(c)
+    values = read_cache.cache(c)
+    if values is None or row_clock.refs_kept(c):
+        yield False
+        return
+    values[_BOUNDED] = frozenset(ids)
+    try:
+        yield True
+    finally:
+        values.pop(_BOUNDED, None)
+
+
 def _task_ids(c):
+    if _BOUNDED in (read_cache.cache(c) or ()):
+        return None
     # A writer can read its own clock, but a miss there rebuilds both indexes on every lookup. Keep its
     # bounded SQL reads, also for connections without a Store's shared cache.
     if getattr(c, "row_cache", None) is not None and not row_clock._written(c):
@@ -173,6 +196,8 @@ def _task_rows(c, ids, *, public_flags_only=False, prefetch=False):
                 if public_flags_only:
                     return {tid: known[tid] if tid in known else {"id": tid, "private": 0} for tid in ids}
                 missing = {tid for tid in missing if tid not in known}
+    if missing and values is not None:
+        missing |= values.get(_BOUNDED, frozenset()) - known.keys()
     missing = sorted(missing)
     for start in range(0, len(missing), 500):
         chunk = missing[start : start + 500]
