@@ -311,7 +311,7 @@ function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: bool
         <div className="setup-way" key={key.kind}>
           {row(key.kind, key.name)}
           {key.kind === 'openrouter_key' && (open === key.kind || openRouter) && (
-            <span className="setup-hint">The Assistant gets this key. OpenRouter checks it on use. To share it with another agent after setup, open Library › Apps › OpenRouter.</span>
+            <span className="setup-hint">Tico gets this key. OpenRouter checks it on first use. To share it with another agent after setup, open Library › Apps › OpenRouter.</span>
           )}
           {open === key.kind && !has(key.kind) && <KeyForm {...key} onCancel={() => setOpen(null)} />}
         </div>
