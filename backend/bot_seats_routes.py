@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import api_routing
+from . import bot_settings
+from .harnesses import EXTERNAL_HARNESSES
 from . import person_asks
 from . import rooms
 from .store import Problem
@@ -90,6 +92,15 @@ def create_bot(request: Request, body: M.BotDefinitionCreate, deps: Injected):
                     body.instructions,
                 )
             )
+        elif (
+            who.role in ("owner", "human")
+            and created["status"] == "active"
+            and not (body.slug or body.repo or body.moved_from)
+            and created["harness"] not in EXTERNAL_HARNESSES
+        ):
+            # The Add agent form supplies a name and role only. With no template or existing
+            # project, there is no Agent Ops setup task to prepare the first working files.
+            bot_settings.update(c, created["id"], {"materialize": True})
         return created
 
     return _report_mutate(deps, request, body, work)
