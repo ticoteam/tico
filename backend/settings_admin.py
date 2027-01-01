@@ -537,6 +537,35 @@ class SettingsAdmin:
             logging.getLogger(__name__).exception("private pipelines")
         c.execute("RELEASE private_pipelines")
 
+    def _initial_model(self, c, body):
+        default = providers.load(c, self.settings) if not body.model else {}
+        model = body.model or default.get("model")
+        if not model and providers.never_gateway(default):
+            # Leave the agent unpinned so it follows the company's first provider after a skipped setup.
+            if body.harness or body.effort:
+                raise Problem("model", "Choose a model before setting a harness or reasoning effort", 422)
+            return {}
+        choice = providers.accepted(c).get(model or gateway_tiers.default_model())
+        if not choice:
+            raise Problem(
+                "model",
+                "Choose a company default in Settings > Agents > Defaults"
+                if not body.model
+                else "Choose one of the supported models",
+                422,
+            )
+        if body.model:
+            # A Team default saved before its model retired still makes bots: only a fresh pick is refused.
+            self.refuse_retired(choice)
+        effort = self._effort(choice, body.effort or default.get("effort") or None)
+        harness = self._harness(choice, getattr(body, "harness", None))
+        return {
+            "runtime": runtime_of(harness) or choice["runtime"],
+            "model": choice["id"],
+            "harness": harness,
+            "reasoning_effort": effort,
+        }
+
     def create_bot(self, c, who, body):
         self.validate_template(body.template)
         if body.template == H.AGENT_OPS_SLUG:  # one Agent Ops: never a second under -2
@@ -575,22 +604,9 @@ class SettingsAdmin:
         body = body.model_copy(
             update={"reports_to": (H.resolve_bot(c, body.reports_to) or {}).get("id", body.reports_to)}
         )
-        default = providers.load(c, self.settings) if not body.model else {}
-        # No model named and no Team default: the Gateway's default (General, Medium), so a bot is never refused for it.
-        choice = providers.accepted(c).get(body.model or default.get("model") or gateway_tiers.default_model())
-        if not choice:
-            raise Problem(
-                "model",
-                "Choose a company default in Settings > Agents > Defaults"
-                if not body.model
-                else "Choose one of the supported models",
-                422,
-            )
-        if body.model:
-            # A Team default saved before its model retired still makes bots: only a fresh pick is refused.
-            self.refuse_retired(choice)
-        effort = self._effort(choice, body.effort or default.get("effort") or None)
-        harness = self._harness(choice, getattr(body, "harness", None))
+        model_settings = self._initial_model(c, body)
+        harness = model_settings.get("harness", "")
+        effort = model_settings.get("reasoning_effort", "")
         self._parent(c, bot_id, body.reports_to)
         runner = None
         if body.runner_id and harness in EXTERNAL_HARNESSES:
@@ -658,10 +674,7 @@ class SettingsAdmin:
             "repo": repo,
             "host": "keeper",
             "tasks": "hub",
-            "runtime": runtime_of(harness) or choice["runtime"],
-            "model": choice["id"],
-            "harness": harness,
-            "reasoning_effort": effort,
+            **model_settings,
             "thread_mode": body.thread_mode,
             "shared": body.shared,
             "private_tasks_default": (
@@ -843,11 +856,13 @@ class SettingsAdmin:
             if named in ("openclaw", "openclaw-own")
             else body.model
         )
-        choice = providers.accepted(c).get(wanted or company.get("model")) or next(
-            (m for m in providers.accepted(c).values() if not m.get("deprecated")), None
-        )
-        if not choice:
-            raise Problem("model", "Choose the company's AI provider first (Settings > Providers)", 422)
+        # Pass an empty choice through to create_bot when the company is waiting for its own AI.
+        model = wanted or company.get("model")
+        choice = providers.accepted(c).get(model)
+        if not choice and (model or not providers.never_gateway(company)):
+            choice = next((m for m in providers.accepted(c).values() if not m.get("deprecated")), None)
+            if not choice:
+                raise Problem("model", "Choose the company's AI provider first (Settings > Providers)", 422)
         payload = M.BotDefinitionCreate(
             slug=body.slug,
             display_name=body.display_name or body.slug.replace("-", " ").title(),
@@ -855,8 +870,8 @@ class SettingsAdmin:
             reports_to=body.reports_to or who.actor,
             status="planned",
             repo="",
-            model=choice["id"],
-            effort=self._effort(choice, None),
+            model=choice["id"] if choice else "",
+            effort=self._effort(choice, None) if choice else "",
             harness=None,
             owners=[],
             template=body.template,
