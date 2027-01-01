@@ -581,11 +581,13 @@ test('a sign-out while sign-in is being prepared stays on the page', async (t) =
   const page = browser(t);
   const { tico } = client(() => refusal(400, 'invalid_grant'), { personalToken: undefined });
   const real = crypto.subtle.digest.bind(crypto.subtle);
-  const slow = deferred();
+  const releaseDigest = deferred();
+  const restartStarted = deferred();
   let digests = 0;
   t.mock.method(crypto.subtle, 'digest', async (...args) => {
     digests += 1;
-    if (digests !== 2) await slow.promise; // the second is the first login of the restart below
+    if (digests === 3) restartStarted.resolve();
+    if (digests !== 2) await releaseDigest.promise; // the second sign-in supplies the code verifier for the callback
     return real(...args);
   });
   const login = tico.login();
@@ -593,14 +595,14 @@ test('a sign-out while sign-in is being prepared stays on the page', async (t) =
   await tico.login();
   page.hash = '#tico_code=spent';
   const restart = tico.handleCallback();
-  await until(() => digests === 3, 'the restart');
+  await restartStarted.promise;
   await tico.signOut();
   // Either operation can finish first once the shared gate opens.
   const rejected = Promise.all([
     assert.rejects(login, { code: 'session_changed' }),
     assert.rejects(restart, { code: 'session_changed' }),
   ]);
-  slow.resolve();
+  releaseDigest.resolve();
   await rejected;
   assert.equal(page.went.length, 1);
   assert.equal([...page.kept.keys()].some((key) => key.includes('verifier')), false);
