@@ -56,9 +56,10 @@ curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --
 The installer starts the server and a runner on your computer. Open the private owner link it prints. Keep the link to yourself.
 
 1. In **Connect your AI**, connect a Claude, ChatGPT or Gemini subscription or an OpenRouter, OpenAI or Anthropic key. Choose **Continue**. You can skip Gmail and the tools questions.
-2. Open **Agent Ops** and ask for a small draft. Try “Draft a three-item checklist for opening a café. Reply here. Don’t send anything or use external tools.”
+2. Ask the **Assistant** for a small draft. Try “Draft a three-item checklist for opening a café. Reply here. Don’t send anything or use external tools.”
 3. Check the reply. If the agent is waiting, check [the computer and AI connection](docs/install.md#first-result-recovery). Choosing **Skip** on the AI card lets you look around. Agents need your AI to work.
 
+- **Using OpenRouter?** Your first key goes to the Assistant. To give another agent access, open **Library → Apps → OpenRouter → Who may use it** and choose **Add someone**.
 - **Have your AI agent do it:** give Claude Code, Codex or another agent [Install Tico with an agent](docs/install-with-an-agent.md).
 - **Free help:** open **Help** in the app or [book 30 minutes with Chris](https://calendar.app.google/UD6AeApJgbtTxZ8cA).
 - **Send Tico nothing:** add `--offline`, here or on a [team install](#self-host-for-a-team), to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
