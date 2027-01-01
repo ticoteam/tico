@@ -120,6 +120,25 @@ describe('Tico support', () => {
     await waitFor(() => expect(posts().map((c) => c.url)).toContain('/api/v2/support/tickets/t1/read'));
   });
 
+  it('keeps a fast answer below the opening question while interleaving other tickets', async () => {
+    const question = new Date(Date.parse(at(1)) + 750).toISOString();
+    list = {
+      ...OPEN,
+      unread: 0,
+      tickets: [
+        { ...CLOSED.tickets[0]!, id: 't2', message: 'Another question', created_at: at(2), messages: [] },
+        { ...CLOSED.tickets[0]!, message: 'Where is my plan?', created_at: question, messages: [
+          { id: 1, from: 'staff', body: 'Open Tasks', created_at: at(1) },
+          { id: 2, from: 'person', body: 'Found it', created_at: at(3) },
+        ] },
+      ],
+    };
+    show();
+    await screen.findByText('Found it');
+    const log = screen.getByRole('log').textContent!;
+    expect(log).toMatch(/Where is my plan\?[\s\S]*Open Tasks[\s\S]*Another question[\s\S]*Found it/);
+  });
+
   it('names who wrote each reply: Tico AI, a person on the team, or the team when support did not say', async () => {
     list = {
       ...OPEN,

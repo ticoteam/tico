@@ -117,11 +117,14 @@ function PicsOnly({ row }: { row: Row }) {
 
 /** Every ticket's messages as one conversation, oldest first; a ticket's first message is the person's. */
 function linesOf(list: SupportList): Item[] {
-  const rows: (Row & { i: number })[] = [];
+  const rows: (Row & { order: number })[] = [];
   for (const t of list.tickets) {
     const open = isOpen(t);
+    // The server stores the opener with subsecond precision. HQ replies use whole seconds.
+    // Keep each ticket in delivery order while merging tickets, without changing the displayed timestamps.
+    let order = Date.parse(t.created_at) || 0;
     rows.push({
-      i: rows.length,
+      order,
       m: { id: `t:${t.id}`, sender_id: YOU, body: t.message, created_at: t.created_at, ...(t.pending && { pending: t.pending }) },
       diag: !!t.sent?.diagnostics,
       pics: picsOf(t.id, t.images, t.retry, !!t.pending),
@@ -130,8 +133,9 @@ function linesOf(list: SupportList): Item[] {
     });
     for (const m of t.messages ?? []) {
       const mine = m.from !== 'staff';
+      order = Math.max(order, Date.parse(m.created_at) || 0);
       rows.push({
-        i: rows.length,
+        order,
         m: { id: `m:${t.id}:${m.id}`, ...(mine ? { sender_id: YOU, sender_name: NAME } : STAFF[m.by ?? 'unknown']), body: m.body, created_at: m.created_at, ...(m.pending && { pending: m.pending }) },
         diag: mine && !!m.has_diagnostics,
         pics: picsOf(t.id, m.images, m.retry, !!m.pending),
@@ -140,7 +144,7 @@ function linesOf(list: SupportList): Item[] {
       });
     }
   }
-  rows.sort((a, b) => (Date.parse(a.m.created_at ?? '') || 0) - (Date.parse(b.m.created_at ?? '') || 0) || a.i - b.i);
+  rows.sort((a, b) => a.order - b.order);
   const out: Item[] = [];
   let day = '';
   let who = '';
