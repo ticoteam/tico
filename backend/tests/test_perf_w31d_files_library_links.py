@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from backend import file_library, page_links, row_clock
+from backend import task_privacy as privacy
 from backend.auth import Identity
 from backend.blobs import register
 from backend.files import Files
@@ -197,6 +198,23 @@ def test_a_task_only_a_messages_room_names_is_read_with_the_others(written):
     assert check() == (True, 1)
     warm(store)
     assert check() == (True, 0)
+
+
+@pytest.mark.parametrize("route", ["reply", "moved input"])
+def test_a_private_task_a_run_reached_indirectly_holds_its_file(written, route):
+    store, add, check = written
+    with store.transaction() as c:
+        add(c, room=tagged_task(c, "Open room"))
+        run, note = c.execute("SELECT attempt_id,message_id FROM attempt_inputs WHERE attempt_id='run-2'").fetchone()
+        secret = tagged_task(c, "Secret plan", private=True)
+        source = H.task_comment(c, BEN.actor, secret, "The terms", wake=False)
+    assert check() == (False, 1)
+    with store.transaction() as c:
+        if route == "reply":
+            c.execute("UPDATE messages SET in_reply_to=? WHERE id=?", (source["id"], note))
+        else:
+            privacy.record_moved_input(c, run, "run-later", H.message(c, source["id"]))
+    assert check() == (True, 1)
 
 
 def test_hundreds_of_runs_and_references_still_read_tasks_once(written):

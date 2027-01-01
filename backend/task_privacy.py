@@ -10,7 +10,7 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import replace
-from collections.abc import Generator, Iterator
+from collections.abc import Iterator
 from itertools import islice
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
@@ -135,30 +135,7 @@ def _candidates(value, out):
     return out
 
 
-# The task ids a `bounded_task_reads` block was given, in the snapshot's read_cache while the block runs.
-_BOUNDED = ("task_privacy_bounded",)
-
-
-@contextmanager
-def bounded_task_reads(c, ids) -> Generator[bool]:
-    """For one file's check: while the shared task ids are out of date, look tasks up by id, not through the two shared
-    indexes, which each read the tasks table again. The first lookup in the block reads `ids` too, so a check that
-    names its tasks here reads them once. Yields whether lookups are by id. With the ids in memory nothing changes."""
-    snapshot(c)
-    values = read_cache.cache(c)
-    if values is None or row_clock.refs_kept(c):
-        yield False
-        return
-    values[_BOUNDED] = frozenset(ids)
-    try:
-        yield True
-    finally:
-        values.pop(_BOUNDED, None)
-
-
 def _task_ids(c):
-    if _BOUNDED in (read_cache.cache(c) or ()):
-        return None
     # A writer can read its own clock, but a miss there rebuilds both indexes on every lookup. Keep its
     # bounded SQL reads, also for connections without a Store's shared cache.
     if getattr(c, "row_cache", None) is not None and not row_clock._written(c):
@@ -196,8 +173,6 @@ def _task_rows(c, ids, *, public_flags_only=False, prefetch=False):
                 if public_flags_only:
                     return {tid: known[tid] if tid in known else {"id": tid, "private": 0} for tid in ids}
                 missing = {tid for tid in missing if tid not in known}
-    if missing and values is not None:
-        missing |= values.get(_BOUNDED, frozenset()) - known.keys()
     missing = sorted(missing)
     for start in range(0, len(missing), 500):
         chunk = missing[start : start + 500]
@@ -217,6 +192,36 @@ def _task_rows(c, ids, *, public_flags_only=False, prefetch=False):
 def private_tasks(c, ids):
     """Those of `ids` that H.task_private holds private (a private task, or no task by that id), read together."""
     return {tid for tid, row in _task_rows(c, ids, public_flags_only=True).items() if H.task_private(c, row)}
+
+
+def any_private(c, tasks, runs):
+    """Whether any of `tasks`, or of the tasks `runs` worked on (as attempt_tasks finds them), is private or missing.
+    Every id is gathered before the first is looked up, so the tasks table is read at most once however many runs and
+    references there are. A string in a reference that is no task's id is not one of their tasks."""
+    snapshot(c)
+    sure, named = set(tasks), set()
+    for part in H.chunks(sorted(runs)):
+        marks = ",".join("?" * len(part))
+        inputs = [dict(row) for row in c.execute(attempts_messages_sql(marks), part * 2)]
+        rows = H.prime_message_rows(c, inputs)
+        H.prime_conversations(c, {row["conversation_id"] for row in rows})
+        for row in inputs:
+            sure |= _message_tasks(c, row, set(), include_run=False, current=True, named=named)
+        worked = f"SELECT task_id FROM attempts WHERE task_id IS NOT NULL AND id IN ({marks})"
+        sure.update(row[0] for row in c.execute(worked, part))
+        carried = f"SELECT detail FROM events WHERE action IN ({RUN_TASK_EVENTS_SQL}) AND target IN ({marks})"
+        for row in c.execute(carried, part):
+            _candidates(H._json(row[0], {}) or {}, named)
+    named -= {None, ""}
+    ids = sure | named
+    if not ids:
+        return False
+    if row_clock.refs_kept(c) and _task_ids(c) is not None:
+        found = _task_rows(c, ids, public_flags_only=True)  # from memory, but for the private parties if they moved
+    else:
+        by_id = "SELECT id,private FROM tasks WHERE id IN (SELECT value FROM json_each(?))"
+        found = {row["id"]: row for row in c.execute(by_id, (json.dumps(sorted(ids)),))}
+    return any(H.task_private(c, found.get(tid)) for tid in ids if tid in sure or found.get(tid))
 
 
 def about(refs):
@@ -258,10 +263,10 @@ def prime_references(c, values, tasks=()):
     prime_page_references(c, values)  # and the pages they name (files.page_ref_denials)
 
 
-def message_tasks(c, message, seen=None, include_run=True, current=False):
+def message_tasks(c, message, seen=None, include_run=True, current=False, named=None):
     snapshot(c)
     if not message or seen is not None:
-        return _message_tasks(c, message, seen, include_run, current)
+        return _message_tasks(c, message, seen, include_run, current, named)
     from . import provenance_clock
 
     row = dict(message)
@@ -283,8 +288,10 @@ def message_tasks(c, message, seen=None, include_run=True, current=False):
     return provenance_clock.cached(c, key, lambda: _message_tasks(c, row, None, include_run, True))
 
 
-def _message_tasks(c, message, seen=None, include_run=True, current=False):
-    """`current`: `message` is its row as stored, read in this snapshot, so it is not read again."""
+def _message_tasks(c, message, seen=None, include_run=True, current=False, named=None):
+    """`current`: `message` is its row as stored, read in this snapshot, so it is not read again. `named`: a set that
+    takes what the references could name, left out of the answer for the caller to look up (any_private). It goes with
+    a `seen`, so no answer without them is kept."""
     snapshot(c)
     if not message:
         return set()
@@ -326,18 +333,26 @@ def _message_tasks(c, message, seen=None, include_run=True, current=False):
     refs = H._json(message.get("refs"), {}) or {}
     if not isinstance(refs, dict):
         raise Problem("privacy", "Message provenance cannot be authorized", 403)
-    ids = references(c, about(refs))
+    if named is None:
+        ids = references(c, about(refs))
+    else:
+        ids = set()
+        _candidates(about(refs), named)
     for key in ("answers", "inputs"):
         for mid in refs.get(key, []) if isinstance(refs.get(key), list) else []:
             if isinstance(mid, str):
-                ids.update(message_tasks(c, H.message(c, mid, include_deleted=True), seen, include_run=False))
+                ids.update(
+                    message_tasks(c, H.message(c, mid, include_deleted=True), seen, include_run=False, named=named)
+                )
     # `refs` as parsed here: a row as stored has only `refs`, and its `refs.task` still decides.
     tid = H.message_task_id({**message, "refs": refs}, conv)
     if tid:
         ids.add(tid)
     if message.get("in_reply_to"):
         ids.update(
-            message_tasks(c, H.message(c, message["in_reply_to"], include_deleted=True), seen, include_run=False)
+            message_tasks(
+                c, H.message(c, message["in_reply_to"], include_deleted=True), seen, include_run=False, named=named
+            )
         )
     run = refs.get("run")
     run_id = refs.get("turn_id") or (run.get("attempt_id") if isinstance(run, dict) else None)

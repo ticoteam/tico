@@ -3038,18 +3038,10 @@ class Files:
     def private_source(c, fid, tasks):
         """Whether the file is on a private task (its task now, or the one an edit moves it to) or any of its versions
         was written by a run that worked on one: such a file stays on its task and is never made bot-wide."""
-        found = {task for task in tasks if task}
-        sql = (
-            "SELECT DISTINCT v.attempt_id,a.task_id FROM bot_file_versions v LEFT JOIN attempts a ON a.id=v.attempt_id "
-            "WHERE v.file_id=? AND v.attempt_id IS NOT NULL"
-        )
-        runs = {v["attempt_id"]: v["task_id"] for v in c.execute(sql, (fid,))}
-        with privacy.bounded_task_reads(c, found.union(filter(None, runs.values()))) as by_id:
-            if by_id:
-                privacy.prime_attempts(c, runs)  # every run's messages together, not a task lookup per run
-            for attempt in runs:
-                found |= privacy.attempt_tasks(c, attempt)
-            return bool(privacy.private_tasks(c, found))
+        sql = "SELECT DISTINCT attempt_id FROM bot_file_versions WHERE file_id=? AND attempt_id IS NOT NULL"
+        privacy.snapshot(c)
+        runs = [v["attempt_id"] for v in c.execute(sql, (fid,))]
+        return privacy.any_private(c, {task for task in tasks if task}, runs)
 
     def require_manager(self, who):
         if not (who.role in ("owner", "human") and self.auth.bot_admin(who)):
