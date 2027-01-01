@@ -9,8 +9,9 @@ import { queryClient } from '@/data';
 import { FileFrame, posterOf } from '@/features/library/exports';
 import { openTasksOver } from '@/lib';
 import { fakePdf } from '@/test/fakePdf';
-import { wordQuery, type TaskData } from './queries';
+import { pageShownQuery, wordQuery, type TaskData } from './queries';
 import { tabLabel } from './model';
+import { DocFrame } from './FileView';
 import { TaskPage } from './TaskPage';
 import { asksRange, ranged } from '@/test/ranged';
 import { plainTaskUrl } from '@/test/taskReads';
@@ -237,6 +238,32 @@ describe('a task’s tabs: pages and plain files', () => {
   it('draws a page as today, from its page read', async () => {
     show(<TaskPage task="12" tab="reply" />, '/tasks/p1/12/reply');
     await waitFor(() => expect(screen.getByTitle('Reply').getAttribute('src')).toBe('https://pages.example.test/pg1'));
+  });
+
+  it('keeps a hosted report in place on address renewal and loads a new version', async () => {
+    const doc = task().documents![1]!;
+    const report = (title: string) => (
+      <QueryClientProvider client={queryClient}>
+        <DocFrame task="t1" doc={{ ...doc, title }} />
+      </QueryClientProvider>
+    );
+    const key = pageShownQuery('t1', 'pg1').queryKey;
+    const read = (version: number, token: string) => ({ page: { file_id: 'pg1', src: 'https://pages.example.test/visuals/' + token, version, archived: false }, can_manage: true });
+    reply = (url) => (url.endsWith('/api/v2/pages/pg1') ? { body: read(1, 'first') } : null);
+    try {
+      const view = render(report('QA'));
+      const frame = await screen.findByTitle('QA');
+      expect(frame.getAttribute('src')).toBe('https://pages.example.test/visuals/first');
+      queryClient.setQueryData([...key], read(1, 'renewed'));
+      view.rerender(report('Review'));
+      expect(screen.getByTitle('Review')).toBe(frame);
+      expect(frame.getAttribute('src')).toBe('https://pages.example.test/visuals/first');
+      queryClient.setQueryData([...key], read(2, 'updated'));
+      view.rerender(report('Revised'));
+      expect(screen.getByTitle('Revised').getAttribute('src')).toBe('https://pages.example.test/visuals/updated');
+    } finally {
+      reply = () => null;
+    }
   });
 
   it('draws a page with no address (no page hosting) from its own text at its version, in the page sandbox', async () => {

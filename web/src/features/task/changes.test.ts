@@ -59,6 +59,14 @@ describe('a page against an older version', () => {
     expect(html).not.toContain('<script');
   });
 
+  it('defers sized screenshots but keeps explicit loading choices and unsized images intact', () => {
+    const doc = parsePage(
+      '<img width="1179" height="2556" loading="eager"><img width="1179" height="2556"><img width="1179"><img>',
+    );
+    const report = parsePage(frameDoc(doc));
+    expect([...report.images].map((img) => img.getAttribute('loading'))).toEqual(['eager', 'lazy', null, null]);
+  });
+
   it('reads a Markdown version as its text', () => {
     const doc = parsePage('# Title\n\n<b>not markup</b>', true);
     expect(doc.querySelector('pre')?.textContent).toBe('# Title\n\n<b>not markup</b>');
