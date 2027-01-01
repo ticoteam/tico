@@ -81,5 +81,14 @@ export function StatusLine({ t, me, waits }: { t: Shown; me: string | undefined;
 export function TaskStatus({ t }: { t: Shown & { id: string } }) {
   const me = useQuery(meQuery).data?.id;
   const needs = useNeedsYouRead();
+  // A task detail can name a missing connection without changing the agent's turn or the board.
+  const href = t.turn?.href;
+  if (t.status_line === 'up_next' && !needs?.has(t.id) && (href === '#/settings/providers' || href === '#/library/tools')) {
+    return (
+      <span className="status-line">
+        <Link className="status-fix" href={href.slice(1)}>{t.turn?.line}</Link>
+      </span>
+    );
+  }
   return <StatusLine t={t} me={me} waits={!!needs?.has(t.id)} />;
 }

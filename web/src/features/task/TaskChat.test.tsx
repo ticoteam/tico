@@ -144,6 +144,17 @@ function serveRoom(room: Record<string, unknown>) {
 }
 
 describe('a task’s chat', () => {
+  it.each([
+    ['Connect your AI', '/settings/providers'],
+    ['Check OpenRouter access', '/library/tools'],
+  ])('links the missing connection from the task and drops it once work starts (%s)', async (line, href) => {
+    detail = { ...task, turn: { state: 'bot', who: task.owner_id, line, href: '#' + href } };
+    show(<TaskChat task="12" />, '/tasks/p1?task=12');
+    expect((await screen.findByRole('link', { name: line })).getAttribute('href')).toBe(href);
+    act(() => dispatch('tasks', [{ seq: 2, id: 't1', kind: 'run', kinds: ['run'], task: { ...detail, version: 2, status_line: 'working' } }]));
+    await waitFor(() => expect(screen.queryByRole('link', { name: line })).toBeNull());
+  });
+
   it('names who has the task and opens their conversation on it @s53', async () => {
     show(<TaskChat task="12" />, '/tasks/p1?task=12');
     const chat = await screen.findByRole('region', { name: 'Chat with Birch Builder' });
