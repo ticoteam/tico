@@ -139,17 +139,22 @@ def _named(record, brief):
 def ingest(c, path):
     """The brief `cell add --brief` staged (`path`), kept once before setup is complete, then the file removed. A
     company that already has one, or finished setup, keeps what it has. True when it was taken in."""
-    if not path.is_file():
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise Problem("unavailable", "Tico could not read your saved team plan. Try again shortly.", 503) from exc
     taken = False
     try:
-        brief = setup_brief.parse(path.read_bytes())
+        brief = setup_brief.parse(raw)
         if not held(c) and not O.load(c)["completed"]:
             give(c, H.TICO_ACTOR, brief)
             taken = True
-    except (setup_brief.BriefError, Problem, OSError) as exc:
+    except (setup_brief.BriefError, Problem) as exc:
         log.warning("The staged setup brief was not taken in: %s", exc)
-    path.unlink(missing_ok=True)
+    # A failed commit must leave the file for the next start or the owner's retry.
+    c.after_commit.append(lambda: path.unlink(missing_ok=True))
     return taken
 
 

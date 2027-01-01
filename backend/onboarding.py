@@ -885,8 +885,17 @@ class Onboarding:
         their Assistant, kept in this write and said once the Assistant runs (`hand_off`), so a reload, a lost answer or
         a company with no computer yet never leaves it live with Tico not asked; Tico's set-up-the-company skill takes
         it from there."""
+        from . import setup_brief_apply
+
         self._owner(who)
         record = load(c)
+        # If startup could not read or commit a staged plan, retry before marking setup complete.
+        if (
+            not record["completed"]
+            and not setup_brief_apply.held(c)
+            and setup_brief_apply.ingest(c, self.settings.db_path.parent / setup_brief_apply.STAGED)
+        ):
+            record = load(c)
         if record["completed"] and record["live_owed"]:
             # A setup file already made the team: the owner's finish only says they are live; nothing is laid out again.
             record["live_owed"] = False
