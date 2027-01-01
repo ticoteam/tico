@@ -302,7 +302,10 @@ describe('An open mail @s159', () => {
   });
 
   it('heads with the sender, their address, the agent and Archive; letters show the full date and their files', async () => {
-    openMail({ epoch: Date.UTC(2026, 10, 18, 17, 21) / 1000 });
+    // The stamp omits the year for mail received this year. Both dates are local.
+    vi.setSystemTime(new Date(2026, 10, 19, 10));
+    onTestFinished(() => void vi.useRealTimers());
+    openMail({ epoch: new Date(2026, 10, 18, 17, 21).getTime() / 1000 });
     queryClient.setQueryData(mailboxesQuery.queryKey, [box]);
     show(<MailPage box="help@example.test" open="th1" />, '/threads/mail?box=help%40example.test&open=th1');
     expect(await screen.findByText('Can I change the size?')).toBeTruthy();
