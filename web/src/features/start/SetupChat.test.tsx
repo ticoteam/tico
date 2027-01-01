@@ -10,7 +10,7 @@ import '@/features/settings/exports';
 import { useSetupOwed } from './gate';
 import type { SetupRecord } from './queries';
 import { SetupChat } from './SetupChat';
-import { keepTranscript, useSetupTranscript, wentLive } from './transcript';
+import { keepTranscript, useSetupTranscript, skippedSetupAI } from './transcript';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -154,7 +154,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(sent('POST', '/api/v2/assistant/messages')).toHaveLength(0);
     // no seat starts on a guess: Tico asks what winning looks like, then hires
     expect(sent('PUT', '/api/v2/setup')[0]!.body).toMatchObject({ selected: {} });
-    expect(wentLive(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
+    expect(skippedSetupAI(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
   });
 
   it('with no plan to connect, Skip goes live at once and says where a model is connected later', async () => {
@@ -164,10 +164,12 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     skipIn(await waitFor(() => cardUnder(/^Connect your AI/)));
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
     expect(sent('POST', '/api/v2/setup/complete')[0]!.body).toEqual({ hand_off: true });
-    // a finish that fails is not a dead end either
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(skippedSetupAI(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
     answers['POST /api/v2/setup/complete'] = { body: { ...FRESH, completed: 'now', needed: false } };
-    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    fireEvent.click(retry);
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(2));
+    expect(skippedSetupAI(renderHook(() => useSetupTranscript()).result.current)).toBe(true);
     const later = cardUnder(/once I have a model/);
     const links = within(later).getAllByRole('link').map((a) => a.getAttribute('href'));
     expect(links.filter((href) => href?.startsWith('/'))).toEqual(['/settings/providers', '/settings/computers']);

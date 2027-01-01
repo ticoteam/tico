@@ -11,7 +11,7 @@ import { meQuery } from '@/data';
 import { flowQuery } from '@/features/tasks/routing';
 import { AssistantCall } from '@/features/calls/exports';
 import { reportError } from '@/features/support/routing';
-import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
+import { useSetupOwed, useSetupTranscript, skippedSetupAI } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
@@ -152,13 +152,13 @@ function TicoSheetBody() {
   const fault = useReadFault('Tico', failed, room.isSuccess);
   // Try again only when reading again by itself would not fix it (a refusal, a stopped company)
   const stuck = failed.some((r) => !passing(r.error));
-  // On a phone, going live from a setup file puts Tico's card down so Tasks shows (the shell brings it up for setup).
-  const tuck = phone?.tuck;
+  // After Skip without an AI, reveal the workspace instead of the inactive Assistant.
+  // Leave the menu or another chat alone if the owner already moved on while setup saved.
   const wasOwed = useRef(owed);
   useEffect(() => {
-    if (wasOwed.current && !owed && wentLive(setupLines)) tuck?.();
+    if (wasOwed.current && !owed && phone?.card === 'tico' && skippedSetupAI(setupLines)) phone.tuck();
     wasOwed.current = owed;
-  }, [owed, setupLines, tuck]);
+  }, [owed, setupLines, phone]);
   // which of the person's threads with Tico shows: Main (the room) unless another is picked
   // read while the sheet is open; folded, it keeps what it had
   const sheetUp = useThreadSheet();
