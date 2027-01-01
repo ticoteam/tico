@@ -10,7 +10,7 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import replace
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from itertools import islice
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any
@@ -140,7 +140,7 @@ _BOUNDED = ("task_privacy_bounded",)
 
 
 @contextmanager
-def bounded_task_reads(c, ids) -> Iterator[bool]:
+def bounded_task_reads(c, ids) -> Generator[bool]:
     """For one file's check: while the shared task ids are out of date, look tasks up by id, not through the two shared
     indexes, which each read the tasks table again. The first lookup in the block reads `ids` too, so a check that
     names its tasks here reads them once. Yields whether lookups are by id. With the ids in memory nothing changes."""
