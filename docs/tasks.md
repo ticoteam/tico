@@ -353,7 +353,7 @@ who asks (their face and name, which opens their view), then the ask; the task's
 sheet's foot is one row: what puts the card aside at its start, the card's own answers at its end; on a phone the row
 sits at the thumb above the reply box, Snooze, Push back and Close as icons. An approval shows what it approves (an
 email's subject and words, a rule, an action) with **Snooze**, **Push back** (changes asked in set words: not enough
-context to act), **Request changes** (a note) and **Approve**; a document's approval is given where the document is read, so its card opens the task's tab
+context to act), **Request changes** (a note with optional files) and **Approve**. A document's approval is given where the document is read, so its card opens the task's tab
 with the ask (**Review the document ↗**). A held write shows what was held and the rule it broke, with **Keep blocked**
 and **Send anyway** (**Review** where it waits when its review task is not there); a request (access, a key, a key
 proposal, a paused agent) is its own card; a task waiting on you to share it has **Snooze** and **Open task ↗**, where
@@ -534,7 +534,10 @@ hidden row. What waits on you shows where it was asked: each approval, email to 
 own. The comment box shows whom it writes to as a chip, removed with ×: the newest comment that asks you, while you
 have not posted since ("↩ QA: Which DSN should…", sent as a Reply to it), else @ the task's owner, else its assignee,
 never you, else nothing. ↩ on a message aims the box there, and Request changes on an approval opens a box of its own
-for the note (the comment's words and files wait under it). With the chip removed the comment is plain. Where the box
+for the note (the comment's words and files wait under it). To show what needs fixing, use the paperclip or paste a
+screenshot. Remove a file with × before sending. The files appear with the feedback in Comments and are visible to
+people and agents who can read the task. A file with the same name as the one under review leaves that original alone.
+With the chip removed the comment is plain. Where the box
 was aimed is kept with its draft. The
 task's history shows as quiet lines among the messages (a stage move from where to where and by whom, "by Tico" when it
 moved on by itself; done, closed, reopened, a handoff, an approval given) and an agent's files, links and sub-tasks
@@ -825,6 +828,7 @@ refusal never counts toward a bot's quarantine.
 | `POST /api/v2/tasks/{id}/asks` | `to, line, kind?, show?, version` | ask a person |
 | `DELETE /api/v2/tasks/{id}/asks/{requirement_id}` | `why?` | withdraw |
 | `POST /api/v2/tasks/{id}/asks/{requirement_id}/answer` | `value, note?, version` | ok or no |
+| `POST /api/v2/uploads/tasks/{id}/asks/{requirement_id}/answer` | multipart `value=no`, `note`, repeated `files`, `page_version?`, `visit_id?` | a person requests changes with files |
 | `POST /api/v2/tasks/{id}/asks/{requirement_id}/give` | `to, version` | give it to another person |
 | `POST /api/v2/answers/{id}/undo` | | take an answer back |
 | `POST /api/v2/task-bulk` | `filter, action, ...` | people only |
