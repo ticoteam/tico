@@ -146,7 +146,7 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
     card: !passed ? (
       <AiCard canImport={canImport} ready={ready.map((s) => rowOf(s.kind))} openRouter={openRouter} any={names.length > 0} onNext={() => skip('plan')} />
     ) : known ? (
-      <Done title={names.join(', ') || 'Your AI'} sub="Connected" skipped={!names.length} />
+      <Done title={names.join(', ') || 'Your AI'} sub={openRouter ? 'Saved' : 'Connected'} skipped={!names.length} />
     ) : null,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
@@ -285,7 +285,7 @@ function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: bool
     <div className="setup-row">
       <b>{name}</b>
       {has(kind) ? (
-        <span className="setup-mark" role="img" aria-label={`${name} connected`}>
+        <span className="setup-mark" role="img" aria-label={`${name} ${kind === 'openrouter_key' ? 'saved' : 'connected'}`}>
           <Icon name="check" />
         </span>
       ) : open === kind && KEYS.some((key) => key.kind === kind) ? null : (
@@ -311,7 +311,7 @@ function AiCard({ canImport, ready, openRouter, any, onNext }: { canImport: bool
         <div className="setup-way" key={key.kind}>
           {row(key.kind, key.name)}
           {key.kind === 'openrouter_key' && (open === key.kind || openRouter) && (
-            <span className="setup-hint">Your Assistant can use this key. To give another agent access after setup, open Library › Apps › OpenRouter.</span>
+            <span className="setup-hint">The Assistant gets this key. OpenRouter checks it on use. To share it with another agent after setup, open Library › Apps › OpenRouter.</span>
           )}
           {open === key.kind && !has(key.kind) && <KeyForm {...key} onCancel={() => setOpen(null)} />}
         </div>

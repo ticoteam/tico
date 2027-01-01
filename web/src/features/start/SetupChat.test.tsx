@@ -209,7 +209,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(within(card).queryByRole('checkbox', { name: /Company key/ })).toBeNull();
     expect((await within(card).findByRole('alert')).textContent).toBe('It starts with sk-or-');
     await pasteKey(card, 'OpenRouter key', 'sk-or-made-up');
-    expect(await within(card).findByRole('img', { name: 'OpenRouter key connected' })).toBeTruthy();
+    expect(await within(card).findByRole('img', { name: 'OpenRouter key saved' })).toBeTruthy();
     expect(log().queryByText(/Connect Gmail/)).toBeNull();
     press1(card, 'Continue');
     expect(await log().findByText(/Connect Gmail/)).toBeTruthy();

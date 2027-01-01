@@ -292,7 +292,7 @@ describe('Settings › Providers', () => {
     serve((url) => (url === '/api/v2/providers' ? ok({ enabled: [], default: {}, revision: 1, openrouter_connected: true }) : undefined));
     show(<SettingsPage section="providers" />, '/settings/providers');
     const section = within(await screen.findByRole('region', { name: 'OpenRouter' }));
-    expect(section.getByText(/Connected/)).toBeTruthy();
+    expect(section.getByText(/Saved/)).toBeTruthy();
     expect(section.queryByRole('button', { name: 'Change' })).toBeNull();
     expect(section.queryByRole('button', { name: 'Remove' })).toBeNull();
   });
