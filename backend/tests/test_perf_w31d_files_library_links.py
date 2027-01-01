@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import file_library, page_links
+from backend import file_library, page_links, row_clock
 from backend.auth import Identity
 from backend.blobs import register
 from backend.files import Files
@@ -105,24 +105,33 @@ def test_a_search_decides_each_results_write_right_once(api, shelf, monkeypatch)
     assert tag_reads(seen) == []
 
 
-def test_file_privacy_reuses_task_indexes_across_snapshots(api):
+def test_a_cold_file_privacy_check_reads_tasks_at_most_once_and_a_warm_one_never(api):
     store = api.app.state.store
     with store.transaction() as c:
         first, second = tagged_task(c, "First plan"), tagged_task(c, "Second plan")
         secret = tagged_task(c, "Secret plan", private=True)
-    # Only the first snapshot may need to load task IDs and private parties. Three tasks exceed that budget.
-    for tasks, private, max_reads in (
-        ([first, secret, second], True, 2),
-        ([first, None, second], False, 0),
-        ([first, secret, second], True, 0),
-        ([first, "no-such-task"], True, 0),  # a task nobody can find is held private
-        ([None], False, 0),
-    ):
+
+    def check(tasks):
         with store.read_transaction() as c, statements(c) as seen:
-            assert Files.private_source(c, "no-such-file", tasks) is private, tasks
-        task_reads = [s for s in seen if "FROM tasks" in s]
-        assert len(task_reads) <= max_reads, (tasks, task_reads)
+            found = Files.private_source(c, "no-such-file", tasks)
         assert tag_reads(seen) == []
+        return found, sum("FROM tasks" in s for s in seen)
+
+    cases = (
+        ([first, None, second], False),
+        ([first, secret, second], True),
+        ([first, "no-such-task"], True),  # a task nobody can find is held private
+        ([None], False),
+    )
+    for n, (tasks, private) in enumerate(cases):
+        with store.transaction() as c:
+            tagged_task(c, f"Another secret {n}", private=True)  # the shared task ids and parties are now out of date
+        assert check(tasks) == (private, int(any(tasks))), tasks
+    with store.read_transaction() as c:
+        row_clock.refs(c)
+        row_clock.parties(c)
+    for tasks, private in cases:
+        assert check(tasks) == (private, 0), tasks
 
 
 def test_a_run_that_carries_a_private_task_makes_no_file_bot_wide(api):
