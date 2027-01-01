@@ -192,7 +192,8 @@ a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No 
    Runs on a ChatGPT or Claude sign-in count toward a limit too, unless you turn off **Count subscription runs**.
 2. **Add Content Writer.** **Team → + → New agent**: name it **Content Writer**, role "Drafts the team's blog posts", and
    pick the joined computer. For OpenRouter, pick a `pi` model. After saving, open **Library → Apps → OpenRouter**,
-   choose **Add someone** under **Who may use it** and select **Content Writer** to give it access to your key.
+   follow the arrow beside the connection, then choose **+** (Add someone) under **Who may use it**.
+   Select **Content Writer** to give it access to your key.
    Open its DM and paste the [sample brief](#sample-brief-for-content-writer). Outbound sending
    stays off until you turn it on for that bot.
 3. **Give it one task.** On **Tasks**, press **+** (New task) and assign Content Writer: “Draft a 200-word blog post introducing our example app to project teams from these facts:
