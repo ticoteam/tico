@@ -1226,6 +1226,14 @@ describe('the landing address', () => {
     expect(router.state.location.search).toEqual({});
   });
 
+  it('keeps the first run visible when the owner switches from the desktop layout to a phone', async () => {
+    gate.setup = true;
+    land('/');
+    await waitFor(() => expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(false));
+    phone(390);
+    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('tico'));
+  });
+
   it('on a phone, while setup is owed, lands on Tasks with the first run in Tico’s sheet, not the address @s1154', async () => {
     phone(390);
     queryClient.setQueryData(['pipelines'], [{ id: 'eng', name: 'Engineering', stages: [] }]);

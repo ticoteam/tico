@@ -320,6 +320,8 @@ function App() {
   // The first run is Tico's (SetupChat, in its sheet): while it is owed, Tico's sheet opens on it (on a phone its card
   // comes up). The sheets are drawn by now: this runs after the frame's own effects.
   const setupOwed = useSetupOwed();
+  // Crossing the breakpoint mounts a new frame with its own closed sheet. Open it once per layout.
+  const phoneLayout = useCards();
   useEffect(() => {
     if (!setupOwed) return;
     try {
@@ -327,7 +329,7 @@ function App() {
     } catch {
       // nothing drawn to fold yet
     }
-  }, [setupOwed]);
+  }, [setupOwed, phoneLayout]);
 
   // One stream, once the person is known and Tico's room is drawn (its follow then rides the first connection).
   const room = useQuery(ticoRoomQuery);
