@@ -249,7 +249,7 @@ function TicoSheetBody() {
             <SetupChat />
           </Suspense>
         ) : power?.available === false ? (
-          <TicoOff canTurnOn={power.can_turn_on} />
+          <TicoOff canTurnOn={power.can_turn_on} skippedAI={skippedSetupAI(setupLines)} />
         ) : room.data && !opened ? (
           <TicoDot id={room.data} />
         ) : room.data && chatMod && pick === NEW ? (

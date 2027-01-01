@@ -223,7 +223,15 @@ export function Menu(p: MenuProps) {
   const navigate = useNavigate();
   // the pick's one menu: the companies, this one's settings (a person who may open them), then you and Sign out
   const settings = can('settings') ? (
-    <MenuItem label={`${p.company.name} settings`} icon="gear" onSelect={() => void navigate({ to: to('/settings') })} />
+    <MenuItem
+      label={`${p.company.name} settings`}
+      icon="gear"
+      onSelect={() => {
+        // A menu command, unlike a page link, does not trigger the phone card's link handler.
+        phone?.tuck();
+        void navigate({ to: to('/settings') });
+      }}
+    />
   ) : null;
   const pickRows =
     p.companyMenu || p.accountMenu ? (
