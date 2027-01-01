@@ -225,7 +225,7 @@ export interface StreamLine {
   text: string;
   /** Who did it by another's hand ("Slack"), said apart after the line as "via Slack". */
   via?: string;
-  /** Why, in sentences: a quiet line of its own under it, two lines at most (a stage move's reasons, a Done's note). */
+  /** Why, under the event. Show a reviewer's feedback in full, even on a phone. */
   detail?: string;
   /** Where one line goes when tapped (a link, a merge-queue failure). */
   href?: string;

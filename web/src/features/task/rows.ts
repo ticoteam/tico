@@ -60,7 +60,9 @@ export function eventLine(e: StreamEvent, name: NameOf, me: string | undefined):
   if (e.field === 'reassign' && e.old && e.new && e.old !== e.new) return { icon: 'arrow', who: name(e.old), to: name(e.new), text: '', ...via };
   if (e.field === 'answer' && (e.new === 'ok' || e.new === 'no')) {
     const who = e.actor && e.actor === me ? 'You' : name(e.actor);
-    return { icon: 'check', who: `${who}:`, text: e.new === 'ok' ? 'Approved' : 'Changes asked', said: true, ...via };
+    // A change request is saved on the answer itself, without a separate message in Comments.
+    const feedback = e.new === 'no' && e.note?.trim() ? { detail: e.note } : {};
+    return { icon: 'check', who: `${who}:`, text: e.new === 'ok' ? 'Approved' : 'Changes asked', said: true, ...feedback, ...via };
   }
   return null;
 }

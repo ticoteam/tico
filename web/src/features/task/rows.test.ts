@@ -56,6 +56,16 @@ describe('a task’s history in Comments (R3)', () => {
     ]);
   });
 
+  it('keeps the reviewer’s own words with the decision after a task is reopened', () => {
+    const note = 'Name a rollback owner.\nWho checks the crash rate?';
+    const out = lines([
+      ev('a1', 'answer', 9, { new: 'no', note, actor: 'human:me' }),
+      ev('a2', 'answer', 10, { new: 'no', note: ' ', actor: 'human:chris' }),
+      ev('a3', 'answer', 11, { new: 'ok', note: 'Approved', actor: 'human:chris' }),
+    ]);
+    expect(out.map((line) => line.detail)).toEqual([note, undefined, undefined]);
+  });
+
   it('folds an answered approval to who gave it and what, "You" for the person', () => {
     const out = lines([ev('a1', 'answer', 9, { new: 'ok', actor: 'human:me' }), ev('a2', 'answer', 10, { new: 'no', actor: 'human:chris', via: 'report_manager' })]);
     expect(out.map((l) => [l.who, l.text, l.via])).toEqual([

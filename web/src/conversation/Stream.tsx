@@ -54,7 +54,7 @@ export function StreamLineRow({ line }: { line: StreamLine }) {
           {words}
         </div>
         {line.detail && (
-          <p className="stream-ev-detail" title={line.detail}>
+          <p className="stream-ev-detail" data-said={line.said || undefined} title={line.detail}>
             {line.detail}
           </p>
         )}
