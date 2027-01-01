@@ -302,13 +302,16 @@ describe('An open mail @s159', () => {
   });
 
   it('heads with the sender, their address, the agent and Archive; letters show the full date and their files', async () => {
-    openMail({ epoch: Date.UTC(2026, 10, 18, 17, 21) / 1000 });
+    // A letter from this year omits the year. Keep both dates in the reader's local time.
+    vi.setSystemTime(new Date(2026, 11, 1, 12));
+    onTestFinished(() => void vi.useRealTimers());
+    openMail({ epoch: new Date(2026, 10, 18, 17, 21).getTime() / 1000 });
     queryClient.setQueryData(mailboxesQuery.queryKey, [box]);
     show(<MailPage box="help@example.test" open="th1" />, '/threads/mail?box=help%40example.test&open=th1');
     expect(await screen.findByText('Can I change the size?')).toBeTruthy();
     expect(screen.getByText('sam@example.test', { selector: '.lt-addr' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Chat with QA' }).getAttribute('href')).toContain('chat=agent%3Aqa');
-    expect(screen.getByText(/^Wed, Nov 18, \d+:21 [AP]M$/)).toBeTruthy();
+    expect(screen.getByText('Wed, Nov 18, 5:21 PM')).toBeTruthy();
     expect(screen.getByText('corner.jpg')).toBeTruthy();
     expect(screen.getByText('2.1 MB')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Archive' }));
