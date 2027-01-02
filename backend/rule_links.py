@@ -45,6 +45,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
 
 from fastapi import Request
 
@@ -140,6 +141,9 @@ def mcp_endpoint(tool: Any, address: str) -> bool:
     tool_proxy.without_key) is exactly the tool's MCP server, trailing slash included: the one address the gate's MCP
     read exemption and the read-only hints it trusts cover."""
     url = str(tool.get("mcp_url") or "")
+    if url and not urlsplit(url).path:
+        # A registered bare origin and the HTTP request's root path are the same address.
+        url += "/"
     return bool(url) and address == url
 
 

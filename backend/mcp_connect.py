@@ -40,6 +40,7 @@ import time
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import SplitResult, quote, urlencode, urlsplit
 import sqlite3
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 
 import httpx
@@ -89,6 +90,7 @@ STALE_TRIES = 3  # a refresh whose tokens were dropped (the sign-in changed unde
 LIST_PAGES = 10
 NAMES_MAX = 500
 NAME_MAX = 200  # a tool name longer than this is left out of the listing (and so cannot be marked Only reads)
+PROXY_NAMES_MAX = 5000
 SIGN_IN_AGAIN = "Sign in again"
 HEADER = r"^$|^[A-Za-z0-9][A-Za-z0-9-]{0,59}$"
 # Tests set this to an httpx transport: every request here then goes through it, its address still checked and pinned.
@@ -529,8 +531,16 @@ def _rpc(
     return response, answer
 
 
-def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], list[Json] | None]:
-    """((ok, status_code, detail), [{name, read_only}] or None) for one key: initialize, then every page of tools/list."""
+class _ToolListing(NamedTuple):
+    names: list[Json]
+    complete: bool
+    observations: list[tuple[int, dict[str, bool]]]
+
+
+def list_tools(
+    tool: Any, token: str, reserve: Callable[[], int | None] | None = None
+) -> tuple[tuple[bool, int | None, str], _ToolListing | None]:
+    """Report the check status and the inventory observed within the page and name limits."""
     session: dict[str, str] = {}
     try:
         response, answer = _rpc(tool, token, session, "initialize", mcp_client.initialize("tico-check")["params"])
@@ -546,26 +556,39 @@ def list_tools(tool: Any, token: str) -> tuple[tuple[bool, int | None, str], lis
             session["version"] = version
         _rpc(tool, token, session, "notifications/initialized", notification=True)
         names: list[Json] = []
+        observations: list[tuple[int, dict[str, bool]]] = []
+        complete = True
         cursor = ""
         for _ in range(LIST_PAGES):
+            revision = reserve() if reserve is not None else None
             response, answer = _rpc(tool, token, session, "tools/list", {"cursor": cursor} if cursor else {})
             result: object = (answer or {}).get("result")
             if response.status_code >= 300 or not isinstance(result, dict):
                 return (False, response.status_code, "Check failed: tools/list"), None
             page = cast(Json, result)
+            page_hints: dict[str, bool] = {}
             for item in cast(list[object], page.get("tools") or []):
                 entry = _obj(item)
                 name = entry.get("name")
                 # A name longer than NAME_MAX is left out, never cut: a cut name is one the vendor never listed, and
                 # an administrator could mark it Only reads (set_only_reads trusts this listing).
-                if isinstance(name, str) and len(name) <= NAME_MAX and len(names) < NAMES_MAX:
-                    hint = _obj(entry.get("annotations")).get("readOnlyHint")
-                    names.append({"name": name, "read_only": hint is True})
+                if not isinstance(name, str) or len(name) > NAME_MAX:
+                    continue
+                read_only = _obj(entry.get("annotations")).get("readOnlyHint") is True
+                # Page and response size limits bound observations. The display cap must not hide a withdrawal.
+                if revision is not None:
+                    page_hints[name] = read_only
+                if len(names) < NAMES_MAX:
+                    names.append({"name": name, "read_only": read_only})
+            if revision is not None:
+                observations.append((revision, page_hints))
             following = page.get("nextCursor")
             if not isinstance(following, str) or not following:
                 break
             cursor = following
-        return (True, 200, "Working"), names
+        else:
+            complete = False
+        return (True, 200, "Working"), _ToolListing(names, complete, observations)
     except egress.Blocked:
         return (False, None, "Check failed: address refused"), None
     except Failed as exc:
@@ -589,8 +612,12 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             + f" in Library > Apps > {tool['name']}",
             409,
         )
+
+    def reserve() -> int | None:
+        return start_listing(store, tool)
+
     results: list[tuple[Any, bool, int | None, str]] = []
-    listed: list[Json] | None = None
+    listed: _ToolListing | None = None
     for key, secret in stored:
         if secret is None:
             try:
@@ -598,9 +625,9 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
             except Failed as exc:
                 results.append((key, False, 401 if isinstance(exc, SignInNeeded) else None, exc.reason))
                 continue
-        (ok, code, text), names = list_tools(tool, secret)
-        if ok and names is not None and listed is None:
-            listed = names
+        (ok, code, text), listing = list_tools(tool, secret, reserve if listed is None else None)
+        if ok and listing is not None and listed is None:
+            listed = listing
         results.append((key, ok, code, text))
     stored = secret = None  # the values leave scope before anything is written
     rows: list[Json] = []
@@ -621,17 +648,31 @@ def check(store: Any, vault: Any, tool_id: str) -> list[Json]:
                 row,
             )
             rows.append(row | {"ok": ok})
-        if listed is not None:
-            tool_names: list[str] = [t["name"] for t in listed]
-            listed_at: str = H.now()
-            found = {
-                "names": tool_names,
-                "read_only": [t["name"] for t in listed if t["read_only"]],
-                "listed_at": listed_at,
-                "exact": True,  # names kept whole (NAME_MAX), never cut: set_only_reads trusts a long one only then
-            }
-            c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(found), tool_id))
-            _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+        current = _same_tool(c, tool)
+        inventory = _listed(current) if current else {}
+        if listed is not None and listed.observations and current:
+            # A complete scan can withdraw omissions as of its first page. Explicit hints use each page's order.
+            revision = listed.observations[0][0]
+            hints_changed = False
+            for page_revision, hints in listed.observations:
+                complete = listed.complete and page_revision == revision
+                hints_changed |= _apply_read_hints(current, inventory, page_revision, [(complete, hints)])
+            newer_check = revision > inventory.get("check_revision", 0)
+            if newer_check:
+                tool_names: list[str] = [t["name"] for t in listed.names]
+                listed_at: str = H.now()
+                inventory.update(
+                    {
+                        "names": tool_names,
+                        "read_only": [t["name"] for t in listed.names if t["read_only"]],
+                        "listed_at": listed_at,
+                        "exact": True,  # names kept whole, so set_only_reads can trust a name at NAME_MAX
+                        "check_revision": revision,
+                    }
+                )
+                _suspend_dropped(c, tool_id, set(tool_names), listed_at)
+            if hints_changed or newer_check:
+                c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(inventory), tool_id))
     setup_tools.checked(store, tool_id)  # a Connect task from setup ends once its tool's check passes
     rows.sort(key=lambda r: r["ok"])
     return rows
@@ -683,6 +724,92 @@ def _listed(tool: Any) -> Json:
         return _obj(json.loads(tool["mcp_tools"] or "null"))
     except (IndexError, KeyError, ValueError):
         return {}
+
+
+def _checked_hints(listed: Json) -> set[str]:
+    # Older checks could cut a name to NAME_MAX. A cut name was never observed at the vendor.
+    length = NAME_MAX if listed.get("exact") is True else NAME_MAX - 1
+    return {name for name in _strs(listed.get("read_only")) if len(name) <= length}
+
+
+def _vendor_hints(tool: Any, listed: Json) -> Json:
+    hints = _obj(listed.get("vendor_hints"))
+    if hints.get("url") == tool["mcp_url"] and hints.get("created_at") == tool["created_at"]:
+        return hints
+    return {}
+
+
+def vendor_read_only(tool: Any) -> set[str]:
+    """Hints for the registered MCP address, including checks saved before listings were ordered."""
+    listed = _listed(tool)
+    state = _vendor_hints(tool, listed)
+    if state:
+        return {name for name, entry in _obj(state.get("tools")).items() if entry[1] is True}
+    return _checked_hints(listed)
+
+
+def _apply_read_hints(tool: Any, listed: Json, revision: int, pages: list[tuple[bool, dict[str, bool]]]) -> bool:
+    """Apply observations in request order. Only a complete listing can withdraw an omitted name."""
+    state = _vendor_hints(tool, listed)
+    complete_at: int = state.get("complete_at", 0)
+    if revision <= complete_at:
+        return False
+    observed: dict[str, tuple[int, bool]] = (
+        _obj(state.get("tools")) if state else {name: (0, True) for name in _checked_hints(listed)}
+    )
+    for complete, hints in pages:
+        if complete:
+            complete_at = revision
+            observed = {name: entry for name, entry in observed.items() if entry[0] > revision}
+        for name, read_only in hints.items():
+            if observed.get(name, (0, False))[0] <= revision:
+                # Even an unchanged or withdrawn hint must supersede an earlier observation still in flight.
+                observed[name] = (revision, read_only)
+    if len(observed) > PROXY_NAMES_MAX:
+        # Keep the newest observations, including withdrawals. Replies at or below the newest discarded
+        # revision cannot supersede any retained entry, and could restore a discarded hint.
+        newest_first = sorted(observed.items(), key=lambda item: item[1][0], reverse=True)
+        complete_at = max(complete_at, newest_first[PROXY_NAMES_MAX][1][0])
+        observed = dict(newest_first[:PROXY_NAMES_MAX])
+    listed["vendor_hints"] = {
+        "url": tool["mcp_url"],
+        "created_at": tool["created_at"],
+        "complete_at": complete_at,
+        "tools": observed,
+    }
+    return True
+
+
+def _same_tool(c: Any, tool: Any) -> Any:
+    return c.execute(
+        "SELECT * FROM tools WHERE id=? AND mcp_url=? AND created_at=?",
+        (tool["id"], tool["mcp_url"], tool["created_at"]),
+    ).fetchone()
+
+
+def _reserve_listing(c: Any, tool: Any) -> int:
+    listed = _listed(tool)
+    revision: int = listed.get("listing_revision", 0) + 1
+    listed["listing_revision"] = revision
+    c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(listed), tool["id"]))
+    return revision
+
+
+def start_listing(store: Store, tool: Json) -> int | None:
+    """Reserve durable order before the vendor sees the request, without holding the writer over HTTP."""
+    with store.transaction() as c:
+        current = _same_tool(c, tool)
+        return _reserve_listing(c, current) if current else None
+
+
+def remember_read_hints(store: Store, tool: Json, revision: int, pages: list[tuple[bool, dict[str, bool]]]) -> None:
+    """Persist proxy hints without changing the last check's inventory or Only reads marks."""
+    with store.transaction() as c:
+        current = _same_tool(c, tool)
+        if current:
+            listed = _listed(current)
+            if _apply_read_hints(current, listed, revision, pages):
+                c.execute("UPDATE tools SET mcp_tools=? WHERE id=?", (encode(listed), tool["id"]))
 
 
 def _suspend_dropped(c: Any, tool_id: str, names: set[str], at: str) -> None:
@@ -771,7 +898,7 @@ def view(c: Any, tool: Any, keys: list[Any]) -> Json | None:
         "transport": tool["mcp_transport"] or "http",
         "auth": "oauth" if meta else "token",
         "header": tool["auth_scheme"][7:] if (tool["auth_scheme"] or "").startswith("header:") else "Authorization",
-        "tools": len(names) if listed else None,
+        "tools": len(names) if "names" in listed else None,
         "read_only": len(_strs(listed.get("read_only"))),
         "names": names[:NAMES_MAX],
         "read_only_names": _strs(listed.get("read_only"))[:NAMES_MAX],

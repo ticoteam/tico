@@ -82,13 +82,8 @@ MCP_READS = frozenset(
         'logging/setLevel',
     )
 )
-READ_ONLY_TOOLS = {}  # {tool id: {MCP tool name}}: what the vendor's latest tools/list marked read-only
-# The same, learned only from a tools/list sent to exactly the tool's MCP address (backend/rule_links.mcp_endpoint), by
-# (tool id, MCP address, tool created_at): the hints the outside-write gate trusts. Read authorization keeps
-# READ_ONLY_TOOLS, as before.
-GATE_READ_ONLY = {}
+READ_ONLY_TOOLS = {}  # Legacy API tools with no registered MCP address can learn hints only in memory.
 MAX_LISTING = 4 * 1024 * 1024
-MAX_NAMES = 5000
 TTL = 12 * 3600  # a watcher's or an agent's token; a run's lasts exactly as long as its attempt
 TIMEOUT = httpx.Timeout(300.0, connect=10.0, pool=10.0)
 RESOLVE_BUDGET = 10.0
@@ -276,65 +271,97 @@ def found_token(request, scheme, names=(), params=()):
 
 
 def rpc_calls(body):
-    """[(method or None, params)] for a JSON-RPC body, one message or a batch; None when the body is not JSON-RPC. A
-    message without a method is the client's answer to the server (None)."""
+    """Calls as (method or None, params), and the list requests by id (value says whether a cursor was sent)."""
     try:
         data = json.loads(body or b'')
-    except ValueError:
-        return None
+    except (ValueError, RecursionError):
+        return None, {}
     items = data if isinstance(data, list) else [data]
     if not items or not all(isinstance(m, dict) and m.get('jsonrpc') == '2.0' for m in items):
-        return None
+        return None, {}
     out = []
+    listings = {}
+    seen_ids = set()
     for m in items:
         method = m.get('method')
+        params = m['params'] if isinstance(m.get('params'), dict) else {}
         if method is None and ('result' in m or 'error' in m):
             out.append((None, {}))
         elif isinstance(method, str):
-            out.append((method, m.get('params') if isinstance(m.get('params'), dict) else {}))
+            out.append((method, params))
+            request_id = m.get('id')
+            if type(request_id) in (str, int):
+                if request_id in seen_ids:
+                    listings.pop(request_id, None)
+                elif method == 'tools/list':
+                    listings[request_id] = bool(params.get('cursor'))
+                seen_ids.add(request_id)
         else:
-            return None
-    return out
+            return None, {}
+    return out, listings
 
 
-def mcp_write(tool_id, calls, known=READ_ONLY_TOOLS, marked=frozenset()):
-    """'' when every call only reads, else the first call that may write, named for the refusal. A tool only reads when
-    its server marked it (`known`) or an administrator did (`marked`)."""
+def mcp_write(calls, read_only):
+    """'' when every call only reads, else the first call that may write, named for the refusal."""
     for method, params in calls:
         if method is None or method in MCP_READS or method.startswith('notifications/'):
             continue
         if method == 'tools/call':
             name = str(params.get('name') or '')
-            if name and (name in known.get(tool_id, ()) or name in marked):
+            if name and name in read_only:
                 continue
             return f'the MCP tool {name or "(unnamed)"}'
         return f'the MCP call {method}'
     return ''
 
 
-def learn_read_only(tool_id, data, into=READ_ONLY_TOOLS):
-    """Note which tools a tools/list answer (JSON, or server-sent `data:` lines) marks `readOnlyHint`; a tool listed
-    without it is taken off."""
-    messages = []
+def listing_replies(data):
+    """JSON-RPC responses may arrive as JSON, a batch or server-sent events."""
     try:
-        messages.append(json.loads(data))
-    except ValueError:
-        for line in data.splitlines():
-            if line.startswith(b'data:'):
+        message = json.loads(data)
+    except (ValueError, RecursionError):
+        for event in data.replace(b'\r\n', b'\n').split(b'\n\n'):
+            payload = b'\n'.join(line[5:].lstrip() for line in event.splitlines() if line.startswith(b'data:'))
+            if payload:
                 try:
-                    messages.append(json.loads(line[5:]))
-                except ValueError:
+                    message = json.loads(payload)
+                except (ValueError, RecursionError):
                     continue
-    known = into.setdefault(tool_id, set())
-    for m in messages:
-        tools = ((m or {}).get('result') or {}).get('tools') if isinstance(m, dict) else None
-        for t in tools if isinstance(tools, list) else []:
-            if not isinstance(t, dict) or not isinstance(t.get('name'), str):
+                yield from message if isinstance(message, list) else [message]
+        return
+    yield from message if isinstance(message, list) else [message]
+
+
+def listing_hints(data, requests, secrets, name_limit):
+    """Learn only from matching, successful tools/list replies. A missing hint is false."""
+    pages = []
+    for reply in listing_replies(data):
+        if not isinstance(reply, dict) or reply.get('jsonrpc') != '2.0' or 'error' in reply or 'method' in reply:
+            continue
+        request_id, result = reply.get('id'), reply.get('result')
+        if type(request_id) not in (str, int) or request_id not in requests or not isinstance(result, dict):
+            continue
+        tools = result.get('tools')
+        if not isinstance(tools, list):
+            continue
+        hints = {}
+        for item in tools:
+            name = item.get('name') if isinstance(item, dict) else None
+            if (
+                not isinstance(name, str)
+                or not name
+                or len(name) > name_limit
+                or name.encode('utf-8', 'replace').decode() != name
+                or scrub_text(name, secrets) != name
+                or TOKEN_RE.search(name)
+            ):
                 continue
-            if (t.get('annotations') or {}).get('readOnlyHint') is True and len(known) < MAX_NAMES:
-                known.add(t['name'])
-            else:
-                known.discard(t['name'])
+            annotations = item.get('annotations')
+            hinted = isinstance(annotations, dict) and annotations.get('readOnlyHint') is True
+            hints[name] = hints.get(name, True) and hinted
+        continuation = requests.pop(request_id)
+        pages.append((not continuation and not result.get('nextCursor'), hints))
+    return pages
 
 
 def logged_path(rest, query):
@@ -506,7 +533,7 @@ def _services(request: Request) -> Services:
 
 @router.api_route(PREFIX + '{tool_id}/{path:path}', methods=METHODS, include_in_schema=False)
 async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
-    from . import api_tools
+    from . import api_tools, mcp_connect
 
     app = request.app
     store = deps.store
@@ -549,7 +576,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             rule_links.record(c, gate)  # the write's rule check, in the same transaction as its row (in a savepoint)
         return retest
 
-    def gated(subject, tool_id, name, method, body, calls, key, unread, hinted, marked):
+    def gated(subject, tool_id, name, method, body, calls, key, unread, read_only):
         """The write's rule check. A retry under an Idempotency-Key is checked again, never let through on its first
         try's outcome: its names are a cached verdict (no judge call), and `rule_links.record` logs no second event of
         the same outcome. `unread`: a POST over the gate's 1 MB limit that no parse read, so whether it only reads is
@@ -561,7 +588,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             else:
                 # Every call that may write is read, however long the batch (`rule_links.proxy_output`).
                 output = rule_links.proxy_output(
-                    name, method, body, calls, lambda call: bool(mcp_write(hinted, [call], GATE_READ_ONLY, marked))
+                    name, method, body, calls, lambda call: bool(mcp_write([call], read_only))
                 )
                 found = rule_links.check_as(
                     store, getattr(app.state, 'judge', None), subject, subject, '', link, 'tool_call', output
@@ -614,8 +641,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             who = api_tools._label(c, subject) if reads_only else ''
             if reads_only and method not in SAFE and method != 'POST':
                 return (403, 'forbidden', read_only_detail(who, name), log), None
-            from . import mcp_connect
-
             # An MCP tool's sign-in has no stored key: its access token is fetched below.
             key = None if credential['kind'] == 'oauth' else vault.cipher.decrypt(c, credential)
             return None, {
@@ -687,7 +712,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     # What the gate takes of that parse is `gate_calls`, below.
     small = total <= rule_links.MAX_JUDGED
     post_body = b''.join(chunks) if method == 'POST' and (small or ready['reads_only']) else None
-    calls = rpc_calls(post_body) if post_body is not None else None
+    calls, listings = rpc_calls(post_body) if post_body is not None else (None, {})
     url = tool['base_url'].rstrip('/') + '/' + rest.lstrip('/')
     # Everything before forwarding reads the address without the key's own query parameters (`without_key`): the key
     # goes in only after the gate. So a tool whose key goes in the query has an exact MCP address too.
@@ -696,8 +721,11 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     # The gate's MCP read exemption, and the read-only hints it trusts, need that address to be exactly the tool's
     # MCP address.
     mcp = rule_links.mcp_endpoint(tool, seen)
-    # An administrator's Only reads marks count as reads only there, at Read and at the gate alike.
-    marked = ready['marked'] if mcp else frozenset()
+    # Stored vendor hints and Only reads marks authorize calls only at the registered MCP address.
+    read_only = mcp_connect.vendor_read_only(tool) | ready['marked'] if mcp else frozenset()
+    legacy = not tool.get('mcp_url')
+    if legacy:
+        read_only = READ_ONLY_TOOLS.get(tool_id, frozenset())
     path = urlsplit(seen).path
     content_types = request.headers.getlist('content-type')
     graphql_body = (
@@ -712,14 +740,11 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     vendor_read = TS.vendor_read(tool.get('service'), method, path, seen, graphql_body=graphql_body)
     if ready['reads_only'] and method == 'POST' and not vendor_read:
         # Other POSTs pass at Read only as MCP calls that only read.
-        write = (
-            mcp_write(tool_id, calls, marked=marked) if calls is not None and (path != '/graphql' or mcp) else 'not MCP'
-        )
+        write = mcp_write(calls, read_only) if calls is not None and (path != '/graphql' or mcp) else 'not MCP'
         if write:
             detail = read_only_detail(ready['who'], ready['name'], '' if calls is None else write)
             await log(403, 'refused', detail)
             return refused(403, 'forbidden', detail)
-    listing = bool(calls) and any(m == 'tools/list' for m, _ in calls)
     if method != 'GET' and tool.get('record_owner'):
         from . import outbound_sms
 
@@ -727,9 +752,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             detail = outbound_sms.SMS_PROXY_REFUSAL
             await log(403, 'refused', detail)
             return refused(403, 'outbound_required', detail)
-    # The gate's hints belong to this MCP address of this tool as made: a tool made again under the same id starts
-    # with none.
-    hinted = (tool_id, tool.get('mcp_url') or '', tool.get('created_at') or '')
     # The gate reads a parse up to 1 MB, and at the tool's MCP address Read authorization's parse whatever its size;
     # a large POST anywhere else keeps the name-only check.
     gate_calls = calls if small or mcp else None
@@ -744,7 +766,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     if (
         method not in SAFE
         and not vendor_read
-        and not (mcp and gate_calls is not None and not mcp_write(hinted, gate_calls, GATE_READ_ONLY, marked))
+        and not (mcp and gate_calls is not None and not mcp_write(gate_calls, read_only))
     ):
         # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,
         # MCP methods and tools, a JSON body's key names: never a value) before it is forwarded with the key
@@ -768,16 +790,13 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             gate_calls,
             idem if 0 < len(idem) <= 200 else '',
             unread,
-            hinted,
-            marked,
+            read_only if mcp else frozenset(),
         )
         if rule_links.stops(checked['found']):
             detail = rule_links.refusal(checked['found'], tool['name'] or tool_id)
             await log(403, 'refused', detail)
             return refused(403, 'rule_blocked', scrub_text(detail, secrets))
     if key is None:
-        from . import mcp_connect
-
         try:
             key = await loop().run_in_executor(None, mcp_connect.access_token, store, vault, credential['id'])
         except mcp_connect.Failed as exc:
@@ -795,6 +814,7 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     query = outgoing_query(query, tool, key, auth['query'] if auth else None)
     url += ('?' + query) if query else ''
     target = httpx.URL(url).copy_with(host=target.host)
+    revision = None
     client = httpx.AsyncClient(
         transport=getattr(app.state, 'tool_proxy_transport', None),
         timeout=TIMEOUT,
@@ -802,25 +822,33 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         trust_env=False,
         verify=outbound_tls.context(trust_env=False),
     )
-    forward = lambda key: client.send(
-        client.build_request(
-            method,
-            target,
-            headers=[
-                ('Host', host),
-                *outgoing_headers(request, tool, credential, key, got['where'], auth['headers'] if auth else None),
-            ],
-            content=b''.join(chunks),
-            extensions={'sni_hostname': sni},
-        ),
-        stream=True,
-    )
+
+    async def forward(key):
+        nonlocal revision
+        if listings and mcp:
+            revision = None
+            try:
+                revision = await loop().run_in_executor(None, mcp_connect.start_listing, store, tool)
+            except sqlite3.Error:
+                LOG.warning('Could not reserve MCP listing order for tool %s', tool_id)
+        return await client.send(
+            client.build_request(
+                method,
+                target,
+                headers=[
+                    ('Host', host),
+                    *outgoing_headers(request, tool, credential, key, got['where'], auth['headers'] if auth else None),
+                ],
+                content=b''.join(chunks),
+                extensions={'sni_hostname': sni},
+            ),
+            stream=True,
+        )
+
     try:
         upstream = await forward(key)
         if upstream.status_code == 401 and credential['kind'] == 'oauth':
             # The server ended the access token before its time: refreshed once, and the call sent again.
-            from . import mcp_connect
-
             await upstream.aclose()
             try:
                 key = await loop().run_in_executor(
@@ -865,7 +893,6 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
         and not name.lower().startswith(RESPONSE_DROP_PREFIXES)
     ]
     scrubber = Scrubber(secrets)
-    heard = [] if listing else None
 
     async def relayed():
         for chunk in ahead:
@@ -874,20 +901,36 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             yield chunk
 
     async def body():
+        heard = bytearray() if listings and (revision is not None or legacy) and upstream.is_success else None
         try:
             async for chunk in relayed():
-                if heard is not None and sum(map(len, heard)) < MAX_LISTING:
-                    heard.append(chunk)
+                if heard is not None:
+                    if len(heard) + len(chunk) <= MAX_LISTING:
+                        heard.extend(chunk)
+                    else:
+                        heard = None
                 out = scrubber.feed(chunk)
                 if out:
                     yield out
+            if heard:
+                pages = listing_hints(heard, listings, secrets, mcp_connect.NAME_MAX if mcp else MAX_LISTING)
+                if pages and revision is not None:
+                    try:
+                        await loop().run_in_executor(
+                            None, mcp_connect.remember_read_hints, store, tool, revision, pages
+                        )
+                    except sqlite3.Error:
+                        LOG.warning('Could not save MCP read-only hints for tool %s', tool_id)
+                elif pages:
+                    known = READ_ONLY_TOOLS.setdefault(tool_id, set())
+                    for _, hints in pages:
+                        known.difference_update(hints)
+                        for name, read_only in hints.items():
+                            if read_only and len(known) < mcp_connect.PROXY_NAMES_MAX:
+                                known.add(name)
             tail = scrubber.end()
             if tail:
                 yield tail
-            if heard:
-                learn_read_only(tool_id, b''.join(heard))
-                if mcp:
-                    learn_read_only(hinted, b''.join(heard), GATE_READ_ONLY)
         finally:
             await upstream.aclose()
             await client.aclose()
