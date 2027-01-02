@@ -974,6 +974,45 @@ def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
         assert FC.day_spent(c, SL.book(c), _budget_of(c), AT) == 16  # posted, and nothing held
 
 
+def test_a_run_that_never_ran_frees_its_budget_hold(books):
+    with books.transaction() as c:
+        set_ci_amount(c, 3_100)
+        permit(c, ticket(c), remote_id=RUN, cpus=8)
+        assert FC.day_spent(c, SL.book(c), _budget_of(c), AT) == 16
+        ci_runs.give_back(c, RUN, AT)
+        assert FC.day_spent(c, SL.book(c), _budget_of(c), AT) == 0
+
+
+def test_a_move_and_a_competing_run_cannot_both_take_the_last_room(books):
+    """Whoever reserves first has it: a move refused here has cancelled nothing yet, and a reserved one keeps its place."""
+    other, bigger = "0" * 11 + "1", "0" * 11 + "2"
+    move = ci_runs.Move(remote_id=RUN, github_run_id=99, next_id=bigger)
+
+    def reserve(c):
+        return ci_runs.reserve_move(c, CI_BOT, move, 0.0016, 120, AT)
+
+    for first in ("the other run", "the move"):
+        with pytest.raises(_Undo), books.transaction() as c:
+            set_ci_amount(c, 31 * 28)  # today's share is 28 cents: a run is 8, a bigger one 16
+            tid = ticket(c)
+            assert permit(c, tid, remote_id=RUN, cpus=4)["allowed"]
+            if first == "the other run":
+                assert permit(c, tid, remote_id=other, cpus=4)["allowed"]
+                with pytest.raises(Problem) as refused:
+                    reserve(c)
+                assert refused.value.code == "ci_no_room"
+            else:
+                assert reserve(c) == {"reserved": True}
+                assert not permit(c, tid, remote_id=other, cpus=4)["allowed"]
+                ci_runs.drop_move(c, move, AT)  # called off: its room is free again
+                assert FC.day_spent(c, SL.book(c), _budget_of(c), AT) == 8
+            raise _Undo
+
+
+class _Undo(Exception):
+    """Rolls a case back, so the next one starts from the same books."""
+
+
 def _budget_of(c):
     book = SL.book(c)
     return next(b for b in SB.budgets(c, book.id).values() if b.name == "CI")

@@ -17,7 +17,8 @@ dispatched but ended without the command's result).
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
 (backend/ci_runs.py): when its ticket has used its build-time minutes, or today's CI share is used up, the run is not
 dispatched, one line says why, and the exit code is 3. A run that Tico cannot be asked about is refused too. Tico then
-starts the permitted run itself; where it cannot (an older server, or no GitHub App on this repository), `gh` does.
+starts the permitted run itself; where it cannot (an older server, or no GitHub App on this repository), `gh` does. Tico
+also moves a builder's stuck run to the CI pool: it reserves the machine there, then cancels the run.
 """
 
 import argparse
@@ -63,6 +64,7 @@ EX_NOT_DISPATCHED = 75  # EX_TEMPFAIL: no run started, so the command never ran;
 EX_NO_RESULT = 76  # EX_PROTOCOL: a run started, but it ended without the command's exit code
 START_LIMIT = 2 * 60  # seconds a 4-CPU run waits for GitHub's runner before it moves to the CI pool
 MACHINE_LIMIT = 15 * 60  # seconds a run waits for any machine before it is cancelled
+MOVE_TRIES = 10  # asks, one a poll, for a clear answer from Tico about a run that is moving
 RUN_LIMIT = 2 * 60 * 60  # seconds a dispatched run may take to finish, queue time included
 EXIT_CODES = """exit codes:
   the command's own code   it ran to the end (0 on success; 124 when --minutes ran out)
@@ -200,8 +202,27 @@ def find_run(run_id, deadline):
     fail(EX_NO_RESULT, f'dispatched, but "{title}" did not appear; see the Remote run workflow in Actions')
 
 
-def move_to_pool(run):
-    """Cancels a run GitHub has not started, when Tico's CI pool can take it. False leaves the run waiting."""
+def move_to_pool(run, run_id, next_id, environ=os.environ):
+    """Cancels a run GitHub has not started, when Tico's CI pool can take it. False leaves the run waiting; None means it
+    may be cancelled, so the same ask has to be repeated. Tico moves a builder's, reserving `next_id` on the pool first:
+    the bot's own token may neither cancel a run nor read the pool's variable. While the pool is off, 8 vCPUs is a RunsOn
+    VM, so the run it starts next runs either way."""
+    if builder(environ):
+        body = {'remote_id': run_id, 'github_run_id': run['databaseId'], 'next_id': next_id}
+        try:
+            ask_tico('/api/v2/ci/runs/move', body, f'{run_id}-move', environ)
+            return True
+        except urllib.error.HTTPError as error:
+            code, detail = problem_of(error)
+            if not tico_cannot(error, code):
+                print(f'remote: still waiting for GitHub: {detail or error.code}', file=sys.stderr, flush=True)
+                return None if error.code >= 500 or error.code in (408, 429) else False
+        except LookupError as error:
+            print(f'remote: still waiting for GitHub: {error}', file=sys.stderr, flush=True)
+            return False
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            print(f'remote: no answer from Tico yet ({type(error).__name__})', file=sys.stderr, flush=True)
+            return None
 
     def ask(*args):
         return subprocess.run(['gh', *args], cwd=ROOT, capture_output=True, text=True, check=False)
@@ -224,9 +245,11 @@ def no_machine(run) -> NoReturn:
     )
 
 
-def wait(run, overflow=False):
-    """The run's conclusion. With `overflow`, None when GitHub did not start it in START_LIMIT and it was cancelled."""
+def wait(run, run_id=None, next_id=None):
+    """The run's conclusion. With `next_id`, None when GitHub did not start it in START_LIMIT and it was cancelled, so
+    that `next_id` takes over. While that is not clear, a run that has ended may have ended because of the move."""
     last, ran = None, False
+    asks = 0
     started = _monotonic()
     deadline = started + RUN_LIMIT
     while True:
@@ -234,13 +257,18 @@ def wait(run, overflow=False):
         if view['status'] != last:
             print(f'remote: {view["status"]}', file=sys.stderr, flush=True)
             last = view['status']
-        if view['status'] == 'completed':
-            return view['conclusion']
-        if overflow and view['status'] != 'in_progress' and _monotonic() - started >= START_LIMIT:
-            if move_to_pool(run):
+        stuck = view['status'] not in ('in_progress', 'completed') and _monotonic() - started >= START_LIMIT
+        if next_id and (asks or stuck):
+            asks += 1
+            moved = move_to_pool(run, run_id, next_id)
+            if moved:
                 return None
-            overflow = False
-        ran = ran or view['status'] == 'in_progress'  # RunsOn starts a run again when it loses the machine
+            if moved is False or asks >= MOVE_TRIES:
+                next_id = None
+        if view['status'] == 'completed' and not (next_id and asks):
+            return view['conclusion']
+        # RunsOn starts a run again when it loses the machine, so one that ran once is left to wait.
+        ran = ran or view['status'] in ('in_progress', 'completed')
         if not ran and _monotonic() - started >= MACHINE_LIMIT:
             no_machine(run)
         if _monotonic() >= deadline:
@@ -350,6 +378,20 @@ def ask_tico(path, body, key, environ):
         return json.loads(response.read() or b'{}')
 
 
+def problem_of(error):
+    """(code, detail) of Tico's refusal, or two empty strings when the answer is not Tico's."""
+    try:
+        problem = json.loads(error.read())['error']
+        return problem['code'], problem['detail']
+    except (OSError, ValueError, KeyError, TypeError):
+        return '', ''
+
+
+def tico_cannot(error, code):
+    """Whether this Tico starts and moves no runs here, which leaves them to `gh`: an older one has no such route."""
+    return error.code in (404, 405) or code == 'ci_start_unavailable'
+
+
 def builder(environ):
     """Whether a Tico bot's turn started this run. One a person starts from a terminal has no hub credential."""
     return all(environ.get(name, '').strip() for name in ('HUB_API_URL', 'HUB_TOKEN', 'HUB_TASK_ID'))
@@ -389,12 +431,8 @@ def start(run_id, ref, line, setup, environ=os.environ):
     try:
         ask_tico('/api/v2/ci/runs', body, f'{run_id}-start', environ)
     except urllib.error.HTTPError as error:
-        try:
-            problem = json.loads(error.read())['error']
-            code, detail = problem['code'], problem['detail']
-        except (OSError, ValueError, KeyError, TypeError):
-            code = detail = ''
-        if error.code in (404, 405) or code == 'ci_start_unavailable':  # an older Tico has no such route
+        code, detail = problem_of(error)
+        if tico_cannot(error, code):
             return False
         known = error.code < 500 or code == 'ci_start_failed'
         fail(
@@ -415,11 +453,11 @@ def dispatch(run_id, ref, line, setup, cpus, minutes):
     gh('workflow', 'run', WORKFLOW, '--ref', 'main', *fields, failure=EX_NOT_DISPATCHED)
 
 
-def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None):
+def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None, run_id=None):
     """Run `command` on a fresh VM against the pushed `ref` (HEAD) and wait for it: (exit code, the run's log folder).
     The code is None when the VM never ran the command to the end (setup failed, canceled, timed out, or the Spot
     VM was reclaimed). `echo` prints the command's last lines here, as `remote.py` itself does. A stop before the
-    dispatch exits with EX_NOT_DISPATCHED instead of returning."""
+    dispatch exits with EX_NOT_DISPATCHED instead of returning. `run_id` is one Tico already reserved for this run."""
     cap = remote_cap()
     try:
         ref = git('rev-parse', ref or 'HEAD')
@@ -428,7 +466,7 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_p
     if not git('branch', '-r', '--contains', ref):
         fail(EX_NOT_DISPATCHED, f'{ref[:7]} is not pushed; push it first (the VM runs the pushed commit)')
     command = portable(command)
-    run_id = uuid.uuid4().hex[:12]
+    run_id = run_id or uuid.uuid4().hex[:12]
     setup = setup or setup_for(command)
     label = f'pre-push checks for {pre_push_head}' if pre_push_head else shlex.join(command)
     print(
@@ -446,10 +484,12 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_p
         dispatch(run_id, ref, line, setup, cpus, minutes)
     found = find_run(run_id, _monotonic() + 120)
     print(f'remote: {found["url"]}', file=sys.stderr, flush=True)
-    conclusion = wait(found, overflow=cpus == '4')
+    next_id = uuid.uuid4().hex[:12] if cpus == '4' else None
+    conclusion = wait(found, run_id, next_id)
     if conclusion is None:
         print("remote: GitHub's runners are full; starting again on Tico's CI pool", file=sys.stderr, flush=True)
-        return run(command, setup=setup, cpus='8', minutes=minutes, ref=ref, echo=echo, pre_push_head=pre_push_head)
+        again = {'setup': setup, 'minutes': minutes, 'ref': ref, 'echo': echo, 'pre_push_head': pre_push_head}
+        return run(command, cpus='8', run_id=next_id, **again)
     logs = ROOT / '.remote-runs' / run_id
     logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as scratch:

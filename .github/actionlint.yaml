@@ -1,5 +1,9 @@
+# actionlint 1.7.12 also predates GitHub's cache-mode key (June 2026).
 # actionlint 1.7.12 still rejects GitHub's concurrency.queue key (rhysd/actionlint#657).
 paths:
   '.github/workflows/{ci,hotfix,release,train}.yml':
     ignore:
       - '^unexpected key "queue" for "concurrency" section\.'
+  '.github/workflows/remote-run.yml':
+    ignore:
+      - '^unexpected key "cache-mode" for "workflow" section\.'
