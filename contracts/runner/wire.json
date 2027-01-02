@@ -21,6 +21,7 @@
     "heartbeat.request.worktrees[].backup_error": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 (drop_held); the worktree report still goes, without its wip/ copy's state (task #3448)",
     "browser_commands": "runner-rs/src/browser/host.rs backs off on an older server without this endpoint; expires_in is optional to old readers, and new runners accept its absence from old servers",
     "heartbeat.request.readiness.worktree_recovery": "runner-rs/src/readiness_extra.rs OPTIONAL: an older server's 422 drops this field for ten minutes; retired worktrees are not allocated to computers without this capability",
+    "heartbeat.request.readiness.worktree_preserve_replaced": "runner-rs/src/readiness_extra.rs OPTIONAL: an older server's 422 drops this field for ten minutes; without it the server does not retry a cleanup that had run out of attempts",
     "start_place.request.waiting": "runner-rs/src/execute.rs wait_before_start: an older server's 422 on a computer busy: memory N% reason retries with pre-start requirements",
     "heartbeat.request.entry": "runner-rs/src/follow.rs fields: sent only once runners/desired says runner_entry; which package started the runner, for deleting runner/ (task #4343)",
     "heartbeat.request.readiness.runtimes.*.listed_models": "runner-rs/src/readiness.rs document: sent only once /api/v2/config says readiness_listed_models (fallback.rs server_takes_listed_models)",

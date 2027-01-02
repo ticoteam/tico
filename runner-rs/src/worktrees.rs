@@ -2629,7 +2629,19 @@ fn rebuildable(dir: &Path) -> bool {
         || (name.starts_with("tmp") && name.contains("pytest"))
 }
 
-/// Folders under `dir` to delete and git checkouts to consider, never through a symlink and at most six levels down.
+/// Whether `dir` is a linked worktree that Git holds locked (a checkout kept after its remote was replaced is). Read
+/// from the disk, since the server stops listing a finished task's checkout once its link has ended.
+fn locked_worktree(dir: &Path) -> bool {
+    regular_file::read(dir.join(".git"), SMALL).is_ok_and(|pointer| {
+        String::from_utf8_lossy(&pointer)
+            .trim()
+            .strip_prefix("gitdir: ")
+            .is_some_and(|admin| dir.join(admin).join("locked").exists())
+    })
+}
+
+/// Folders under `dir` to delete and git checkouts to consider, never through a symlink or into a locked worktree and
+/// at most six levels down.
 pub(crate) fn scratch(
     dir: &Path,
     depth: u32,
@@ -2645,6 +2657,7 @@ pub(crate) fn scratch(
         if !entry.file_type().is_ok_and(|t| t.is_dir())
             || entry.file_name() == ".git"
             || entry.file_name() == LEFT_BEHIND
+            || locked_worktree(&path)
         {
             continue;
         }
