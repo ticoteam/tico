@@ -1126,11 +1126,24 @@ pub fn harness_command(
 /// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one. It also gets the
 /// limit on open files the runner was started with (crate::open_files).
 pub fn new_group(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    // On Docker / non-systemd Linux (where turn_limits does not wrap harnesses in systemd scopes), raise
+    // each harness's oom_score_adj above the runner supervisor (500 -> 800; raising needs no privilege) so
+    // kernel OOM always kills a turn rather than the runner itself.
+    #[cfg(target_os = "linux")]
+    let raise_oom = !crate::turn_limits::active();
     // Turn cleanup follows the harness session, including children that start a new process group.
-    // SAFETY: setsid is async-signal-safe and the just-forked child leads no group.
+    // SAFETY: setsid and raw open/write/close are async-signal-safe and the just-forked child leads no group.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             crate::open_files::give_back();
+            #[cfg(target_os = "linux")]
+            if raise_oom {
+                let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY);
+                if fd >= 0 {
+                    let _ = libc::write(fd, b"800".as_ptr().cast(), 3);
+                    let _ = libc::close(fd);
+                }
+            }
             if libc::setsid() == -1 {
                 Err(std::io::Error::last_os_error())
             } else {
@@ -1365,6 +1378,17 @@ impl Host {
             Host::Pi(h) => h.scopes(),
             Host::Codex(h) => h.scopes(),
             Host::Claude(h) => h.scopes(),
+        }
+    }
+
+    /// The `TICO_TURN_MARK` values of the harness processes this attempt is running on, for per-turn RSS
+    /// accounting and active memory-hog eviction on non-systemd Linux runners (crate::memory_watchdog).
+    pub fn turn_marks(&self) -> Vec<String> {
+        match self {
+            Host::Antigravity(h) => h.turn_marks(),
+            Host::Pi(h) => h.turn_marks(),
+            Host::Codex(h) => h.turn_marks(),
+            Host::Claude(h) => h.turn_marks(),
         }
     }
 

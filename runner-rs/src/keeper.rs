@@ -406,6 +406,19 @@ impl Keeper {
         any
     }
 
+    /// Emergency eviction for sustained critical memory pressure (`>= 92%` RAM): stop ALL kept sessions,
+    /// including ones pinned by background work, in the background (`end_later`). Returns how many were evicted.
+    pub fn end_all_for_memory(&self) -> usize {
+        let ending = {
+            let mut state = lock(&self.state);
+            let out: Vec<Kept> = state.kept.drain().map(|(_, k)| k).collect();
+            self.counted(&mut state, out)
+        };
+        let n = ending.len();
+        self.end_later(ending);
+        n
+    }
+
     /// The sessions to stop as of `now` (`overdue`), after `put` is kept in place of the one it replaces, taken out of
     /// `kept` and counted ending for their threads in the same critical section (`settled`).
     fn take_out(&self, now: Instant, close: bool, put: Option<Kept>) -> Vec<(Kept, Ending)> {
@@ -1001,6 +1014,12 @@ mod tests {
         assert_eq!((k.count(), b_stops.load(Ordering::SeqCst)), (2, 0));
         assert!(k.end_oldest());
         assert!(!k.end_oldest(), "background work stays");
+        assert_eq!(
+            k.end_all_for_memory(),
+            1,
+            "emergency memory eviction ends background-pinned sessions too"
+        );
+        assert_eq!(k.count(), 0);
         k.prune(true).await;
     }
 

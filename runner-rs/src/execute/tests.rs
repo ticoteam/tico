@@ -581,19 +581,7 @@ fn lease_runner(url: &str, name: &str) -> (Runner, std::path::PathBuf) {
 }
 
 fn lease_flags() -> Flags {
-    Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        ended: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    }
+    Flags::new(Instant::now() + Duration::from_secs(30))
 }
 
 #[tokio::test]

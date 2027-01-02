@@ -483,6 +483,7 @@ struct Live {
     reaping: Option<std::path::PathBuf>,
     /// The turn mark it and all it starts carry (crate::turn_sweep), and the scope stem it was launched under.
     mark: String,
+    _live_mark: crate::turn_sweep::LiveMark,
     stem: Option<String>,
     /// Every process it started, followed even out of its group and session (crate::turn_sweep::Tracking).
     tracking: Option<Arc<Mutex<crate::turn_sweep::Tracking>>>,
@@ -1652,6 +1653,10 @@ impl ClaudeHost {
         self.inner().units.clone()
     }
 
+    pub fn turn_marks(&self) -> Vec<String> {
+        self.inner().mark.clone().into_iter().collect()
+    }
+
     /// What a process for a turn of `thread_id` would be started with, the turn's own token, scope and plan home
     /// aside: its command line (model and effort among it, the session it resumes not), environment, whether it has
     /// a hub token, folder (by path, device and inode: a copy made again at the same path is another), background
@@ -2280,6 +2285,7 @@ impl ClaudeHost {
             pid,
             reaping,
             mark: mark.to_string(),
+            _live_mark: crate::turn_sweep::LiveMark::new(mark),
             stem: env.get(crate::turn_limits::SCOPE_ENV).cloned(),
             tracking,
             thread: thread_id.to_string(),

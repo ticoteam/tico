@@ -50,6 +50,27 @@ const VOLATILE: &[&str] = &[
     "server_time",
 ];
 
+/// An executing attempt's cancellation handle and harness `TICO_TURN_MARK` values, for `memory_watchdog`.
+pub(crate) struct LiveTurn {
+    pub(crate) flags: Arc<crate::execute::Flags>,
+    pub(crate) marks: Vec<String>,
+}
+
+/// Removes an attempt from `Runner::live_turns` when `execute` returns or unwinds.
+pub(crate) struct LiveTurnGuard {
+    aid: String,
+    turns: Arc<Mutex<HashMap<String, LiveTurn>>>,
+}
+
+impl Drop for LiveTurnGuard {
+    fn drop(&mut self) {
+        self.turns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.aid);
+    }
+}
+
 pub struct Runner {
     /// runner.json as read at start; its subscription profiles are read again by `config_now`.
     pub config: Config,
@@ -71,6 +92,8 @@ pub struct Runner {
     pub socket: Option<CredentialSocket>,
     /// Attempts with a live worker here; recovery leaves them alone.
     pub active: Mutex<HashSet<String>>,
+    /// Live attempt handles (`Flags` + current harness `TICO_TURN_MARK`s) for `memory_watchdog`.
+    pub(crate) live_turns: Arc<Mutex<HashMap<String, LiveTurn>>>,
     /// Workers preparing or running, including one whose lease lapsed while its process still runs.
     pub places: Mutex<HashSet<String>>,
     /// Fresh Linux memory readings hold preparation at 85% until below 80%, independently of diagnostics.
@@ -326,6 +349,7 @@ impl Runner {
             tokens: Arc::new(TokenCache::new()),
             socket: None,
             active: Mutex::new(HashSet::new()),
+            live_turns: Arc::new(Mutex::new(HashMap::new())),
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
             starting: Mutex::default(),
@@ -383,6 +407,44 @@ impl Runner {
 
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Track an executing attempt's `Flags` and harness marks until the returned guard drops.
+    pub(crate) fn register_live_turn(
+        &self,
+        aid: &str,
+        flags: &Arc<crate::execute::Flags>,
+    ) -> LiveTurnGuard {
+        self.live_turns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                aid.to_string(),
+                LiveTurn {
+                    flags: flags.clone(),
+                    marks: vec![],
+                },
+            );
+        LiveTurnGuard {
+            aid: aid.to_string(),
+            turns: self.live_turns.clone(),
+        }
+    }
+
+    /// Record the harness `TICO_TURN_MARK` values owned by an executing attempt.
+    pub(crate) fn set_live_turn_marks(&self, aid: &str, marks: Vec<String>) {
+        if let Some(entry) = self
+            .live_turns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(aid)
+        {
+            for mark in marks {
+                if !mark.is_empty() && !entry.marks.contains(&mark) {
+                    entry.marks.push(mark);
+                }
+            }
+        }
     }
 
     /// Whether this runner is stopping, restarting, or draining and must not start new background work.
