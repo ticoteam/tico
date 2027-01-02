@@ -3269,7 +3269,24 @@ def _connect_computers(c, spec, who=None):
     def hand_installed(r):
         return runtime == "antigravity" and not tool_state(r).get("managed")
 
-    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me, tool_busy(r)))
+    from . import performance
+
+    loads = performance.load_statuses(c, [r["id"] for r in found]) if found else {}
+
+    def unhealthy(r):
+        # Deprioritize computers whose target runtime readiness check failed/timed out (e.g. `agy` sign-in check
+        # timed out) or that are overloaded / under active memory hold (>= 85% RAM on a fresh sample).
+        rt = (readiness_document(r["readiness"]).get("runtimes") or {}).get(runtime) or {}
+        if rt.get("authenticated") == "failed":
+            return True
+        load = loads.get(r["id"]) or {}
+        if load.get("overloaded"):
+            return True
+        sample = load.get("latest_sample") or {}
+        mem = sample.get("mem_pct")
+        return not sample.get("stale") and isinstance(mem, (int, float)) and mem >= performance.MEM_HOLD_AT
+
+    found.sort(key=lambda r: (r["id"] in busy, unhealthy(r), hand_installed(r), r["owner_id"] != me, tool_busy(r)))
     return found
 
 

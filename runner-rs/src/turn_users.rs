@@ -98,6 +98,26 @@ pub fn initialize() -> Result<(), String> {
     pool().map(|_| ())
 }
 
+/// Kill any lingering processes owned by the shared `TICO_RUNNER_BOT_UID` (e.g. escaped `chrome-headless`,
+/// `next-server`, or `ng build` daemons on Docker runners when 0 turns are running). Never touches the supervisor UID.
+#[cfg(target_os = "linux")]
+pub(crate) fn stop_bot_processes() -> Result<usize, String> {
+    let Some((bot_uid, gid)) = crate::isolation::identity() else {
+        return Ok(0);
+    };
+    let found = processes(bot_uid)?.len();
+    if found == 0 {
+        return Ok(0);
+    }
+    stop_processes(bot_uid, gid)?;
+    Ok(found)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn stop_bot_processes() -> Result<usize, String> {
+    Ok(0)
+}
+
 /// Whether this runner lends turn users (the Docker image's pool, once initialize has run). Without one, a harness that could run as
 /// its own user (`isolated_user`) runs as `bot`, as before; only a Gateway turn needs a lease and fails without it.
 pub fn available() -> bool {
