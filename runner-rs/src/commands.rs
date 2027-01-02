@@ -159,6 +159,7 @@ pub async fn doctor(config: &Config, client: &Client) -> Result<(Value, bool), R
         .await
         .map_err(|e| failed(crate::runner::describe(&e)))?;
     let assignments = assignments.as_array().cloned().unwrap_or_default();
+    let sign = crate::signin::SignIn::new(&config.projects_dir());
     if let Some(tools) = crate::harness_tools::shared() {
         let runtimes = crate::relays::harness_runtimes(&assignments);
         let company = client.get("config").await.unwrap_or(Value::Null);
@@ -168,10 +169,15 @@ pub async fn doctor(config: &Config, client: &Client) -> Result<(Value, bool), R
             crate::gateway_relay::runs_gateway(),
         );
         let runtimes: Vec<String> = runtimes.into_iter().collect();
-        tools.lock().unwrap().want(&runtimes, &default);
+        let choices = client
+            .get("runner-harness-actions")
+            .await
+            .unwrap_or(Value::Null);
+        let mut tools = tools.lock().unwrap();
+        tools.want(&runtimes, &default);
+        sign.set_key_policy(tools.read_choices(&choices));
     }
     let candidates = crate::runner::readiness_candidates(&assignments);
-    let sign = crate::signin::SignIn::new(&config.projects_dir());
     let company = client.get("config").await.unwrap_or(Value::Null);
     crate::fallback::remember(&company);
     let computer_logins = crate::fallback::server_uses_computer_logins()

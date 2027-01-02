@@ -10,9 +10,10 @@
 //! dies after its turn took it is that turn's crash. What it says while kept goes nowhere; its tool calls and subagents
 //! still running hold it (crate::keeper::MAX_PIN), each until it ends itself, except a command Codex never ended whose
 //! terminal is gone at its turn's end (`settle_commands`). A goal turn Codex starts by itself while it is kept is
-//! paused and interrupted (`stop_unrun_goal_turn`). Its stderr is the process's, not a
-//! turn's: a line an earlier turn caused may land in a later turn's diagnostics, the same thread and bot's, and is
-//! scrubbed of every secret lent to the process while it lives (run_diagnostics::Stderr::lend).
+//! paused and interrupted (`stop_unrun_goal_turn`). What a turn wrote on its stderr is sent before the process is
+//! kept (`release`), and the next turn starts its own page (`take_kept`). A line an earlier turn's work writes or ends
+//! only later still lands in a later turn's diagnostics, the same thread and bot's, and is scrubbed of every secret
+//! lent to the process while it lives (run_diagnostics::Stderr::lend).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -236,9 +237,12 @@ pub fn mcp_disable_config(codex_home: Option<&str>) -> Map<String, Value> {
             out.insert(
                 name.clone(),
                 if has_command {
-                    json!({"command": NOOP_COMMAND, "args": []})
+                    json!({"command": NOOP_COMMAND, "args": [], "enabled": false})
+                } else if let Some(url) = s.get("url").and_then(toml::Value::as_str) {
+                    // A plan home may have no underlying table to merge with.
+                    json!({"url": url, "enabled": false})
                 } else {
-                    json!({"startup_timeout_ms": 1})
+                    json!({"enabled": false})
                 },
             );
         }
@@ -708,6 +712,11 @@ impl CodexHost {
         let holds_token = self.holds_token(settings);
         self.0.holds_token.store(holds_token, Ordering::SeqCst);
         let mut kept = keeper.take::<Kept>(previous?, &key, "").await?;
+        // What it wrote while kept is read while it still goes nowhere.
+        let stderr = kept.0.as_ref()?.stderr();
+        if let Some(stderr) = &stderr {
+            stderr.settle().await;
+        }
         let host = kept.0.take()?;
         // No longer parked, under the lock a turn start checks it and counts its pause under (`turn/started`,
         // `Kept::park`): no pause is counted after this. One counted before ends first: landing after this attempt
@@ -722,12 +731,14 @@ impl CodexHost {
             let by = Duration::from_secs(GOAL_PAUSE_TIMEOUT + 1);
             let _ = tokio::time::timeout(by, pausing.wait_for(|n| *n == 0)).await;
         }
-        // What it says from now on goes to this attempt. Its stderr is the process's, not a turn's: scrubbed of every
-        // attempt's secrets it was lent (run_diagnostics::Stderr::lend), so an earlier turn's line in this one's is
-        // still clean, and of this thread and bot.
+        // What it says from now on goes to this attempt, its stderr on a page of its own, still scrubbed of every
+        // attempt's secrets it was lent (run_diagnostics::Stderr::lend).
+        if let Some(stderr) = &stderr {
+            stderr.clear();
+        }
         *host.0.tx.lock().unwrap() = self.0.tx.lock().unwrap().clone();
         let redactor = self.0.sweep_redactor.lock().unwrap().clone();
-        if let Some(stderr) = host.0.stderr.lock().unwrap().as_ref() {
+        if let Some(stderr) = &stderr {
             stderr.lend(redactor.clone());
         }
         *host.0.capture.lock().unwrap() = self.capture();
@@ -846,6 +857,10 @@ impl CodexHost {
                 }
             }
         }
+        // Once kept, what it says goes nowhere: what the turn wrote on its stderr is this attempt's.
+        if let Some(stderr) = self.stderr() {
+            stderr.settle().await;
+        }
         // A lease already lost before handing off is stopped directly by the caller, never parked.
         if lost.load(Ordering::SeqCst) {
             return false;
@@ -879,6 +894,10 @@ impl CodexHost {
 
     fn emit(&self, ev: Value) {
         self.sent(ev);
+    }
+
+    fn stderr(&self) -> Option<crate::run_diagnostics::Stderr> {
+        self.0.stderr.lock().unwrap().clone()
     }
 
     /// Emits `ev`; false when no turn takes it (parked, or its turn gone).
@@ -2222,8 +2241,18 @@ impl CodexHost {
             &mut servers,
             crate::mcp::codex_config(&settings.mcp_servers, &settings.env, &self.0.env),
         );
-        if let Some(hub) = hub_mcp_server(shell) {
-            servers.insert("tico".into(), hub);
+        if let Some(mut hub) = hub_mcp_server(shell) {
+            // Codex overlays each table on config.toml. A stdio command
+            // cannot share a table with an operator's remote URL.
+            let name = crate::mcp::TICO_SERVER;
+            if servers.get(name).is_some_and(|s| s.get("url").is_some()) {
+                crate::mcp::codex_merge(&mut servers, Map::from_iter([(name.into(), hub)]));
+            } else {
+                if servers.contains_key(name) {
+                    hub["enabled"] = json!(true);
+                }
+                servers.insert(name.into(), hub);
+            }
         }
         if !servers.is_empty() {
             cfg.insert("mcp_servers".into(), Value::Object(servers));
@@ -3540,7 +3569,10 @@ pub(crate) mod tests {
         let cfg = mcp_disable_config(Some(dir.to_str().unwrap()));
         assert_eq!(
             Value::Object(cfg),
-            json!({"mcp_servers": {"local": {"command": "/usr/bin/true", "args": []}, "remote": {"startup_timeout_ms": 1}}})
+            json!({"mcp_servers": {
+                "local": {"command": "/usr/bin/true", "args": [], "enabled": false},
+                "remote": {"url": "https://acme.example/mcp", "enabled": false}
+            }})
         );
         let env: Env = [
             ("PWD", "/x"),
@@ -3555,6 +3587,55 @@ pub(crate) mod tests {
             Value::Object(env_for_config(&env)),
             json!({"ACME_KEY": "v", "TICO_API_KEY": "x".repeat(32_768)})
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hub_avoids_remote_tables_and_reenables_its_own_stdio_command() {
+        let dir =
+            std::env::temp_dir().join(format!("codex-home-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tables = |config: &str, settings: &Settings| {
+            std::fs::write(dir.join("config.toml"), config).unwrap();
+            let host = CodexHost::on_home(
+                Env::new(),
+                tokio::sync::mpsc::unbounded_channel().0,
+                dir.to_str(),
+            );
+            host.thread_params(settings)["config"]["mcp_servers"].clone()
+        };
+        let mut settings = Settings::default();
+        settings.env.insert("HUB_TOKEN".into(), "fixture".into());
+        settings
+            .env
+            .insert("HUB_API_URL".into(), "http://localhost".into());
+        let remote = "[mcp_servers.tico]\nurl = \"https://acme.example/mcp\"\n";
+        let one = tables(remote, &settings);
+        assert_eq!(one["tico"]["enabled"], false);
+        assert!(one["tico"].get("command").is_none());
+        assert!(one["bot_tico"]["command"].is_string());
+        let local = tables(
+            "[mcp_servers.tico]\ncommand = \"owner\"\nenabled = false\n",
+            &settings,
+        );
+        assert_eq!(local["tico"]["enabled"], true);
+        assert_eq!(local["tico"]["command"], one["bot_tico"]["command"]);
+        assert!(local.get("bot_tico").is_none());
+        let occupied = format!("{remote}[mcp_servers.bot_tico]\ncommand = \"owner\"\n");
+        let two = tables(&occupied, &settings);
+        assert_eq!(two["bot_tico"]["enabled"], false);
+        assert!(two["bot_tico_2"]["command"].is_string());
+        settings
+            .mcp_servers
+            .push(json!({"name":"tico","url":"https://bot.example/mcp"}));
+        let both = tables(remote, &settings);
+        assert_eq!(both["bot_tico"]["url"], "https://bot.example/mcp");
+        assert!(both["bot_tico_2"]["command"].is_string());
+        settings.env.insert("HUB_MCP".into(), "off".into());
+        settings.mcp_servers.clear();
+        let off = tables(remote, &settings);
+        assert_eq!(off["tico"]["enabled"], false);
+        assert!(off.get("bot_tico").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -6005,6 +6086,52 @@ for line in sys.stdin:
         }
         assert!(tails.iter().all(|t| !t.contains("synthetic-")), "{tails:?}");
         kept.finish_turn().await;
+        drop((first, next, kept));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A turn that ends within the stderr reader's second still has what its app-server said, by the time the process
+    /// is kept; the next turn on it has only its own.
+    #[tokio::test]
+    async fn a_short_turns_stderr_is_sent_before_its_app_server_is_kept_and_never_again() {
+        let (dir, env) = kept_rig("codex-short-stderr");
+        let keeper = Arc::new(Keeper::new(dir.join("kept"), 8));
+        let tails = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| -> Vec<String> {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|ev| ev["stderr_tail"].as_str().map(String::from))
+                .collect()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let first = CodexHost::on_home(env.clone(), tx, None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let one = turn_settings("turn-1", "gpt-5.5");
+        let th = first_turn(&first, &one, "ERR:the disk is nearly full\n").await;
+        assert!(
+            first
+                .release(Some(&th), None, &AtomicBool::new(false))
+                .await
+        );
+        assert_eq!(
+            tails(&mut rx).last().map(String::as_str),
+            Some("the disk is nearly full")
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let next = CodexHost::on_home(env, tx, None)
+            .with_keeper(keeper.clone())
+            .unwrap();
+        let two = turn_settings("turn-2", "gpt-5.5");
+        let kept = next.take_kept(Some(&th), &two, None).await.expect("warm");
+        let turn = kept
+            .start_turn(&th, "ERR:one more thing\n", None)
+            .await
+            .unwrap();
+        ended(&kept, &turn).await;
+        assert!(kept.release(Some(&th), None, &AtomicBool::new(false)).await);
+        let said = tails(&mut rx);
+        assert_eq!(said.last().map(String::as_str), Some("one more thing"));
+        assert!(!said.iter().any(|t| t.contains("nearly full")), "{said:?}");
+        keeper.release(&th).await;
         drop((first, next, kept));
         std::fs::remove_dir_all(dir).ok();
     }

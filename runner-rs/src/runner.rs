@@ -1907,6 +1907,7 @@ impl Runner {
 
     /// Runs until a stop, a restart or, where TICO_IDLE_EXIT_SECS is set, enough idle time: true for the last.
     pub async fn run(self: Arc<Self>) -> bool {
+        self.sign_in.set_key_policy(None);
         if let Err(e) = tokio::task::spawn_blocking(crate::turn_users::initialize)
             .await
             .unwrap_or_else(|e| Err(e.to_string()))

@@ -1179,6 +1179,7 @@ pub struct Harnesses {
     needed: HashSet<String>, // what this computer's bots run on: always installed
     default: HashSet<String>, // a computer with no bots: the company default, unless the owner turned it off
     pub loaded: bool, // the bots' runtimes have been read once; until then nothing is removed
+    choices_known: bool,
     choices: Choices, // the owner's on/off per harness for this computer; empty from an older server
     requests: Vec<Job>,
     job: Option<(Job, Slot)>,
@@ -1238,6 +1239,7 @@ impl Harnesses {
             needed: HashSet::new(),
             default: HashSet::new(),
             loaded: false,
+            choices_known: false,
             choices: Default::default(),
             requests: vec![],
             job: None,
@@ -1399,12 +1401,37 @@ impl Harnesses {
 
     /// The owner's on/off per harness for this computer (`{id: bool}`), as the server keeps it.
     pub fn choose(&mut self, choices: &Map<String, Value>) -> HashSet<String> {
+        self.choices_known = true;
         *self.choices.lock().unwrap() = choices
             .iter()
             .filter(|(k, _)| self.manifests.contains_key(*k))
             .map(|(k, v)| (k.clone(), crate::util::truthy(Some(v))))
             .collect();
         self.rewant()
+    }
+
+    /// Only an answered request establishes the choices. Older hubs return actions alone.
+    pub fn read_choices(&mut self, reply: &Value) -> Option<HashSet<String>> {
+        match reply.get("choices") {
+            Some(Value::Object(choices)) => {
+                self.choose(choices);
+            }
+            None if reply["actions"].is_array() && !self.choices_known => {
+                self.choose(&Map::new());
+            }
+            _ => {}
+        }
+        self.key_policy()
+    }
+
+    pub fn key_policy(&self) -> Option<HashSet<String>> {
+        (self.loaded && self.choices_known).then(|| {
+            self.manifests
+                .values()
+                .filter(|m| self.turned_off(&m.id))
+                .map(|m| m.runtime.clone())
+                .collect()
+        })
     }
 
     fn rewant(&mut self) -> HashSet<String> {
@@ -2643,18 +2670,31 @@ impl Relay {
         &mut self,
         h: &Arc<Mutex<Harnesses>>,
         client: &Client,
+        sign: &crate::signin::SignIn,
         busy: impl Fn() -> HashSet<String> + Send + 'static,
         ask: bool,
     ) -> Result<(), crate::client::ApiError> {
         if ask {
-            let reply = client.get("runner-harness-actions").await?;
-            // The owner's on/off per harness here. A server from before the setting sends none: the computer
-            // then installs what its bots run on and keeps what it already has.
-            if let Some(choices) = reply["choices"].as_object() {
-                let (h2, choices) = (h.clone(), choices.clone());
-                let _ =
-                    tokio::task::spawn_blocking(move || h2.lock().unwrap().choose(&choices)).await;
-            }
+            let reply = match client.get("runner-harness-actions").await {
+                Ok(reply) => reply,
+                Err(e) if e.status == 404 => json!({"actions":[]}),
+                Err(e) => return Err(e),
+            };
+            let h2 = h.clone();
+            let (reply, policy) = tokio::task::spawn_blocking(move || {
+                let policy = h2.lock().unwrap().read_choices(&reply);
+                (reply, policy)
+            })
+            .await
+            .map_err(|_| {
+                crate::client::ApiError::new(
+                    "harness_choices",
+                    "Could not read harness choices",
+                    0,
+                    true,
+                )
+            })?;
+            sign.set_key_policy(policy);
             for row in reply["actions"].as_array().cloned().unwrap_or_default() {
                 let id = text_of(&row["id"]);
                 if !row.is_object() || id.is_empty() || self.known.contains_key(&id) {
@@ -3733,9 +3773,10 @@ mod tests {
         })
         .await;
         let client = Client::new(&url, "t", 5, 1).unwrap();
+        let sign = crate::signin::SignIn::new(&m.dir);
         let mut relay = Relay::new();
         relay
-            .tick(&tools, &client, busy(&active), true)
+            .tick(&tools, &client, &sign, busy(&active), true)
             .await
             .unwrap();
         assert!(
@@ -3750,7 +3791,7 @@ mod tests {
         // The turn ended: the next tick switches.
         active.lock().unwrap().clear();
         relay
-            .tick(&tools, &client, busy(&active), false)
+            .tick(&tools, &client, &sign, busy(&active), false)
             .await
             .unwrap();
         assert!(!old.exists());
@@ -3840,6 +3881,28 @@ mod tests {
         m.h.section("checked")
             .insert("claude-code".into(), json!(at - RETRY_AFTER_S - 1.0));
         assert_eq!(m.h.next().unwrap().kind, "check");
+    }
+
+    #[test]
+    fn automatic_keys_wait_for_both_choices_and_assignments_in_either_order() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let make = || Harnesses::new(root.join("tools"), root.join("state"), built_in());
+        let mut h = make();
+        assert_eq!(
+            h.read_choices(&json!({"choices":{"claude-code":false}})),
+            None
+        );
+        h.want(&["codex"], &["claude"]);
+        assert_eq!(h.key_policy(), Some(HashSet::from(["claude".to_string()])));
+        h.want(&["claude"], &["codex"]);
+        assert_eq!(h.key_policy(), Some(HashSet::new()));
+        let mut legacy = make();
+        legacy.want(&["codex"], &["claude"]);
+        assert_eq!(legacy.read_choices(&json!({"choices":"bad"})), None);
+        assert_eq!(
+            legacy.read_choices(&json!({"actions":[]})),
+            Some(HashSet::new())
+        );
     }
 
     #[test]

@@ -7,7 +7,9 @@
 //! start with `tico-event ` are events, the rest a log; both lose every secret value, then go to
 //! `POST runners/watchers`. A report the hub did not take puts the program's state directory back as it was.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+mod recovery;
+
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -354,44 +356,6 @@ pub fn command(path: &Path, argv: &[String]) -> Option<Vec<String>> {
     })
 }
 
-/// The state directory's files, for the rollback; None past STATE_CAP.
-pub fn snapshot(directory: &Path) -> Option<BTreeMap<String, Vec<u8>>> {
-    let mut saved = BTreeMap::new();
-    let mut size = 0u64;
-    let Ok(items) = std::fs::read_dir(directory) else {
-        return Some(saved);
-    };
-    for item in items.flatten() {
-        let Ok(meta) = std::fs::symlink_metadata(item.path()) else {
-            continue;
-        };
-        if meta.is_file() {
-            size += meta.len();
-            if size > STATE_CAP {
-                return None;
-            }
-            saved.insert(
-                item.file_name().to_string_lossy().to_string(),
-                std::fs::read(item.path()).ok()?,
-            );
-        }
-    }
-    Some(saved)
-}
-
-pub fn restore(directory: &Path, saved: &Option<BTreeMap<String, Vec<u8>>>) {
-    let Some(saved) = saved else { return };
-    for item in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        let name = item.file_name().to_string_lossy().to_string();
-        if item.path().is_file() && !saved.contains_key(&name) {
-            let _ = std::fs::remove_file(item.path());
-        }
-    }
-    for (name, data) in saved {
-        let _ = std::fs::write(directory.join(name), data);
-    }
-}
-
 /// The values that must not appear in anything sent or logged: what the grants added to the environment and
 /// any variable whose name says it is a secret. Longest first.
 pub fn secret_values(env: &Env) -> Vec<String> {
@@ -453,6 +417,7 @@ async fn run_program(
     cwd: &Path,
     env: &Env,
     timeout: Duration,
+    lock: Option<&std::fs::File>,
 ) -> Result<Ran, String> {
     let (read_fd, write_fd) = {
         let mut fds = [0i32; 2];
@@ -476,6 +441,9 @@ async fn run_program(
         .stderr(std::process::Stdio::from(write_fd))
         .process_group(0)
         .kill_on_drop(true);
+    if let Some(lock) = lock {
+        recovery::inherit(&mut cmd, lock);
+    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     drop(cmd); // the parent's copies of the pipe's write end close here, so the read ends when the program does
     let pid = child.id().map(|p| p as i32);
@@ -722,6 +690,14 @@ impl Watchers {
         spec: &Spec,
     ) -> Result<(), String> {
         let bot = &key.0;
+        // Recover before even checking the program: it may have gone away
+        // between the interrupted run and a restart.
+        let recover = || {
+            recovery::Journal::open(&ctx.state_dir, bot, &spec.name, path)
+                .map_err(|e| format!("cannot recover watcher state: {e}"))?
+                .ok_or_else(|| "a previous watcher still holds its lock; will retry".to_string())
+        };
+        let journal = recover()?;
         let Some(argv) = command(path, &spec.argv) else {
             self.problem(
                 key,
@@ -730,8 +706,6 @@ impl Watchers {
             return Ok(());
         };
         let state = path.join(".state").join(&spec.name);
-        crate::isolation::mkdir(&state, 0o700).map_err(|e| e.to_string())?;
-        let saved = snapshot(&state);
         let aid = format!("watcher:{bot}:{}", spec.name);
         let mut vault = Vault::default();
         let mut env = self.environment(ctx, bot, entry, &mut vault, &aid).await?;
@@ -763,13 +737,29 @@ impl Watchers {
         ] {
             env.insert(k.into(), v);
         }
+        let saved = journal
+            .save(spec.timeout)
+            .map_err(|e| format!("cannot save watcher state: {e}"))?;
+        if !saved {
+            self.problem(
+                key,
+                "state exceeds 1 MiB or 1024 files; running without rollback",
+            );
+        }
         let started = now();
         let Ran {
             code,
             timed_out,
             mut output,
             cut,
-        } = run_program(&argv, path, &env, Duration::from_secs(spec.timeout as u64)).await?;
+        } = run_program(
+            &argv,
+            path,
+            &env,
+            Duration::from_secs(spec.timeout as u64),
+            Some(journal.lock()),
+        )
+        .await?;
         vault.remove_files();
         let scrub = masker(&secrets);
         if cut {
@@ -788,7 +778,10 @@ impl Watchers {
             "timed_out": timed_out, "every": spec.every, "output": tail(REPORT_CAP), "events": found,
         });
         if let Err(e) = ctx.client.post("runners/watchers", &body, None).await {
-            restore(&state, &saved); // the events did not arrive, so the program must see them again
+            // A descendant might still be writing. Take a fresh lock before
+            // rollback, or keep the journal so the next run can recover it.
+            drop(journal);
+            let _recovered = recover()?;
             self.problem(
                 key,
                 &format!(
@@ -797,6 +790,11 @@ impl Watchers {
                 ),
             );
             return Ok(());
+        }
+        if saved {
+            journal
+                .clear()
+                .map_err(|e| format!("cannot clear accepted watcher state: {e}"))?;
         }
         if timed_out {
             self.problem(key, "timed out");
@@ -1198,7 +1196,7 @@ END
             .map(|s| s.to_string())
             .collect();
         let begun = Instant::now();
-        let ran = run_program(&argv, &dir, &env, Duration::from_millis(500))
+        let ran = run_program(&argv, &dir, &env, Duration::from_millis(500), None)
             .await
             .unwrap();
         assert_eq!((ran.code, ran.timed_out, ran.cut), (-9, true, true));
@@ -1228,7 +1226,7 @@ END
         .map(|s| s.to_string())
         .collect();
         let begun = Instant::now();
-        let ran = run_program(&argv, &dir, &env, Duration::from_secs(30))
+        let ran = run_program(&argv, &dir, &env, Duration::from_secs(30), None)
             .await
             .unwrap();
         assert_eq!((ran.code, ran.timed_out, ran.cut), (0, false, true));
