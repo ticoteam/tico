@@ -5005,7 +5005,7 @@ async fn stalled_remote() -> (
 }
 
 #[tokio::test]
-async fn a_stalled_remote_holds_up_neither_the_checkouts_git_nor_its_removal() {
+async fn a_stalled_remote_keeps_the_checkout_without_blocking_local_git() {
     use std::time::Duration;
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
@@ -5031,24 +5031,22 @@ async fn a_stalled_remote_holds_up_neither_the_checkouts_git_nor_its_removal() {
     worktrees::git(&tree, &env, &["status", "--porcelain"], true)
         .await
         .unwrap();
-    // And the task's removal finishes without waiting on the remote to delete the old copy.
+    assert!(!copying.is_finished());
+    // Cached tracking refs cannot prove that the remote still has this checkout's history.
     let mut action_row = row.as_object().unwrap().clone();
     action_row.insert("full_name".into(), json!("org/product"));
-    let removed = tokio::time::timeout(
-        Duration::from_secs(60),
+    action_row.insert("task_status".into(), json!("closed"));
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
         worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
             true
         }),
     )
     .await
-    .expect("the removal waited on the remote");
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
-    assert!(!tree.exists());
-    assert!(!copying.is_finished());
+    .expect("cleanup waited too long for the remote");
+    assert!(matches!(result, Err(worktrees::WtErr::Os(ref error)) if error == "TimeoutExpired"));
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(action_row.get("preserved_locally"), None);
     copying.abort();
     holder.abort();
 }

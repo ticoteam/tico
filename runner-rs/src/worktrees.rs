@@ -179,6 +179,7 @@ pub fn disk_floor(workspace: &Path) -> R<()> {
 }
 
 const GIT_TIMEOUT: u64 = 300;
+const REMOTE_HEAD_TIMEOUT: u64 = 10;
 
 #[test]
 fn worktree_git_and_clone_allow_large_repositories_time_to_finish() {
@@ -202,14 +203,11 @@ pub async fn git(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
     finished(args, check, done)
 }
 
-/// Runner git that only talks to origin (`ls-remote`, `push`), outside the repository's command gate
-/// (`gitrun::remote_ungated_as_bot`): a remote that stalls for its five minutes holds up no other Git work on the
-/// repository.
-async fn git_remote(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
+/// Run a remote Git command without holding the repository's command gate.
+async fn git_remote(path: &Path, env: &Env, args: &[&str], timeout: u64, check: bool) -> R<Out> {
     crate::repo_safety::outside_installation(path)?;
     let done =
-        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, GIT_TIMEOUT)
-            .await;
+        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, timeout).await;
     finished(args, check, done)
 }
 
@@ -252,6 +250,7 @@ async fn shares_remote_history(path: &Path, env: &Env, remote: &str, source: &st
         path,
         env,
         &["ls-remote", "--exit-code", remote, "HEAD"],
+        REMOTE_HEAD_TIMEOUT,
         true,
     )
     .await?;
@@ -286,6 +285,7 @@ async fn shares_remote_history(path: &Path, env: &Env, remote: &str, source: &st
                 remote,
                 head,
             ],
+            GIT_TIMEOUT,
             true,
         )
         .await?;
@@ -369,6 +369,7 @@ async fn cleanup_push(path: &Path, env: &Env, source: &str, branch: &str, check:
             "origin",
             &format!("{head}:refs/heads/{branch}"),
         ],
+        GIT_TIMEOUT,
         check,
     )
     .await
@@ -2113,6 +2114,7 @@ pub async fn back_up(
             "origin",
             &format!("{head}:refs/heads/{wip}"),
         ],
+        GIT_TIMEOUT,
         true,
     )
     .await;
@@ -2182,7 +2184,7 @@ fn test_destination(_: &str, _: &str) -> bool {
 /// The commit origin's ref `name` (a full name, `refs/heads/...`) points at, if it exists: matched by its whole
 /// name, never by a suffix `ls-remote` would also accept.
 async fn remote_ref(path: &Path, env: &Env, name: &str) -> R<Option<String>> {
-    let out = git_remote(path, env, &["ls-remote", "origin", name], true).await?;
+    let out = git_remote(path, env, &["ls-remote", "origin", name], GIT_TIMEOUT, true).await?;
     Ok(out.stdout.lines().find_map(|line| {
         let (sha, found) = line.split_once(char::is_whitespace)?;
         (found.trim() == name && is_sha(sha)).then(|| sha.to_string())
