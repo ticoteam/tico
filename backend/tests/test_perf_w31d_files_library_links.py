@@ -1,14 +1,17 @@
 """The Library, Files, Pages and page links read a task without the tags none of them shows, decide each search result's
 write right once, and check file privacy without a query per task, with every answer unchanged."""
 
+import json
 import sys
 from collections import Counter
 from contextlib import contextmanager
+from itertools import count
 from pathlib import Path
 
 import pytest
 
-from backend import file_library, page_links
+from backend import file_library, page_links, row_clock
+from backend import task_privacy as privacy
 from backend.auth import Identity
 from backend.blobs import register
 from backend.files import Files
@@ -105,24 +108,127 @@ def test_a_search_decides_each_results_write_right_once(api, shelf, monkeypatch)
     assert tag_reads(seen) == []
 
 
-def test_file_privacy_reuses_task_indexes_across_snapshots(api):
+def test_a_cold_file_privacy_check_reads_tasks_at_most_once_and_a_warm_one_never(api):
     store = api.app.state.store
     with store.transaction() as c:
         first, second = tagged_task(c, "First plan"), tagged_task(c, "Second plan")
         secret = tagged_task(c, "Secret plan", private=True)
-    # Only the first snapshot may need to load task IDs and private parties. Three tasks exceed that budget.
-    for tasks, private, max_reads in (
-        ([first, secret, second], True, 2),
-        ([first, None, second], False, 0),
-        ([first, secret, second], True, 0),
-        ([first, "no-such-task"], True, 0),  # a task nobody can find is held private
-        ([None], False, 0),
-    ):
+
+    def check(tasks):
         with store.read_transaction() as c, statements(c) as seen:
-            assert Files.private_source(c, "no-such-file", tasks) is private, tasks
-        task_reads = [s for s in seen if "FROM tasks" in s]
-        assert len(task_reads) <= max_reads, (tasks, task_reads)
+            found = Files.private_source(c, "no-such-file", tasks)
         assert tag_reads(seen) == []
+        return found, sum("FROM tasks" in s for s in seen)
+
+    cases = (
+        ([first, None, second], False),
+        ([first, secret, second], True),
+        ([first, "no-such-task"], True),  # a task nobody can find is held private
+        ([None], False),
+    )
+    for n, (tasks, private) in enumerate(cases):
+        with store.transaction() as c:
+            tagged_task(c, f"Another secret {n}", private=True)  # the shared task ids and parties are now out of date
+        assert check(tasks) == (private, int(any(tasks))), tasks
+    warm(store)
+    for tasks, private in cases:
+        assert check(tasks) == (private, 0), tasks
+
+
+@pytest.fixture
+def written(api):
+    """A file on an open task, `add` for a version by another run (the task it worked on, the task whose room it was
+    sent a message in, that message's refs) and `check` for its privacy answer and how often that read tasks."""
+    store = api.app.state.store
+    _, attempt = turn(api)
+    with store.transaction() as c:
+        kept = tagged_task(c, "Kept plan")
+    fid = publish(api, attempt, "numbers.md", task=kept).json()["file"]["id"]
+    with store.read_transaction() as c:
+        run = dict(c.execute("SELECT * FROM attempts WHERE id=?", (attempt["id"],)).fetchone())
+        first = dict(c.execute("SELECT * FROM bot_file_versions WHERE file_id=?", (fid,)).fetchone())
+    numbers = count(2)
+
+    def insert(c, table, row):
+        c.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+
+    def add(c, worked=None, room=None, refs=None):
+        n = next(numbers)
+        aid = f"run-{n}"
+        insert(c, "attempts", {**run, "id": aid, "token_hash": aid, "state": "completed", "task_id": worked})
+        insert(c, "bot_file_versions", {**first, "version": n, "attempt_id": aid})
+        if room:
+            note = H.task_comment(c, BEN.actor, room, "Use these numbers", wake=False)["id"]
+            c.execute("UPDATE messages SET refs=? WHERE id=?", (json.dumps(refs or {}), note))
+            c.execute("INSERT INTO attempt_inputs(attempt_id,message_id) VALUES(?,?)", (aid, note))
+
+    def check(opens=store.read_transaction):
+        with opens() as c, statements(c) as seen:
+            return Files.private_source(c, fid, [kept]), sum("FROM tasks" in s for s in seen)
+
+    return store, add, check
+
+
+def warm(store):
+    with store.read_transaction() as c:
+        row_clock.refs(c)
+        row_clock.parties(c)
+
+
+def test_a_cold_privacy_check_of_a_file_many_runs_wrote_reads_tasks_once(written):
+    store, add, check = written
+    with store.transaction() as c:
+        for n in range(3):
+            add(c, tagged_task(c, f"Plan {n}"), tagged_task(c, f"Room {n}"), {"task": tagged_task(c, f"Named {n}")})
+    assert check() == (False, 1)
+    with store.transaction() as c:
+        add(c, room=tagged_task(c, "Open room"), refs={"see": ["task:" + tagged_task(c, "Secret plan", private=True)]})
+    assert check() == (True, 1)
+    warm(store)
+    assert check() == (True, 0)
+
+
+def test_a_task_only_a_messages_room_names_is_read_with_the_others(written):
+    store, add, check = written
+    with store.transaction() as c:
+        add(c, room=tagged_task(c, "Open room"))
+    assert check() == (False, 1)
+    with store.transaction() as c:
+        add(c, room=tagged_task(c, "Secret room", private=True))
+    assert check() == (True, 1)
+    warm(store)
+    assert check() == (True, 0)
+
+
+@pytest.mark.parametrize("route", ["reply", "moved input"])
+def test_a_private_task_a_run_reached_indirectly_holds_its_file(written, route):
+    store, add, check = written
+    with store.transaction() as c:
+        add(c, room=tagged_task(c, "Open room"))
+        run, note = c.execute("SELECT attempt_id,message_id FROM attempt_inputs WHERE attempt_id='run-2'").fetchone()
+        secret = tagged_task(c, "Secret plan", private=True)
+        source = H.task_comment(c, BEN.actor, secret, "The terms", wake=False)
+    assert check() == (False, 1)
+    with store.transaction() as c:
+        if route == "reply":
+            c.execute("UPDATE messages SET in_reply_to=? WHERE id=?", (source["id"], note))
+        else:
+            privacy.record_moved_input(c, run, "run-later", H.message(c, source["id"]))
+    assert check() == (True, 1)
+
+
+def test_hundreds_of_runs_and_references_still_read_tasks_once(written):
+    store, add, check = written
+    with store.transaction() as c:
+        for n in range(501):
+            add(c, tagged_task(c, f"Plan {n}"))
+        # A reference that is no task says nothing about privacy.
+        add(c, room=tagged_task(c, "Open room"), refs={"see": [f"not-a-task-{n}" for n in range(501)]})
+    assert check() == (False, 1)
+    with store.transaction() as c:
+        add(c, tagged_task(c, "Secret plan", private=True))
+    assert check() == (True, 1)
+    assert check(store.transaction) == (True, 1)  # an edit checks under the write lock, which shares no index
 
 
 def test_a_run_that_carries_a_private_task_makes_no_file_bot_wide(api):
