@@ -7450,12 +7450,20 @@ for line in sys.stdin:
         let s = rig.settings(&[]);
         let (host, mut rx) = rig.host();
         let thread = host.start_thread(&s);
+        let started = std::time::Instant::now();
         host.start_turn(&thread, "leave", None).await.unwrap();
         let events = turn_events(&mut rx).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "turn waited for the 30s detached child instead of ending after HELD_OUTPUT_GRACE: {:?}",
+            started.elapsed()
+        );
         let left: i32 = rig.read(".left").trim().parse().unwrap();
-        // SAFETY: a plain signal to the program this test's own agy started.
-        let held = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
-        assert!(held, "the program it left had already ended");
+        // `turn_sweep::finish` now reaps detached session children carrying `TICO_TURN_MARK` when agy exits.
+        assert!(
+            gone(left as u32).await,
+            "the detached program agy left running should have been swept on exit"
+        );
         assert!(
             events.iter().any(|e| e["kind"] == "turn_failed"),
             "{events:?}"

@@ -730,24 +730,10 @@ pub struct Running {
 }
 
 impl Running {
-    /// `tracking` follows the harness already (Claude's and Codex's own). None when the turn cannot be written down
-    /// (a full disk): it runs all the same.
+    /// `tracking` follows the harness already (Claude's, Codex's, pi's and Antigravity's own). None when the turn
+    /// cannot be written down (a full disk): it runs all the same.
     pub fn new(mark: &str, tracking: Option<Arc<Mutex<Tracking>>>) -> Option<Self> {
         Self::within(RUNNING.get()?, mark, tracking)
-    }
-
-    /// For a harness nothing follows yet.
-    pub fn of(mark: &str, pid: Option<u32>) -> Option<Self> {
-        RUNNING.get()?;
-        #[cfg(target_os = "macos")]
-        let tracking = pid.map(|pid| {
-            let tracking = Tracking::new(pid);
-            Tracking::watch(&tracking);
-            tracking
-        });
-        #[cfg(not(target_os = "macos"))]
-        let tracking = pid.and(None);
-        Self::new(mark, tracking)
     }
 
     fn within(
