@@ -34,6 +34,7 @@ import { Foot, Line, PendingSwitch, SwitchLine, RowFace, Verb, act, useAgentFace
 import { ThemePicker } from './ThemePicker';
 import {
   accessQuery,
+  agentApprovalsQuery,
   supportAccessQuery,
   type AccessFull,
   directorySyncQuery,
@@ -789,23 +790,38 @@ function Tokens() {
 }
 
 const ASK_FIRST = { label: 'Ask before acting', detail: 'Your Assistant shows a Confirm card first.' };
+const AGENT_APPROVALS = {
+  label: 'Agents approve on my behalf',
+  detail: 'Paired agents and API tokens can give your OKs and approve outbound sends.',
+};
 
 export function Account() {
   const me = useQuery(meQuery);
   const face = useFace(me.data?.id, me.data?.email);
   const humans = useQuery(humansQuery);
   const myAssistant = useQuery({ ...myAssistantQuery, retry: false });
+  const agentApprovals = useQuery({ ...agentApprovalsQuery, retry: false });
   const [savingAskFirst, setSavingAskFirst] = useState(false);
+  const [savingAgentApprovals, setSavingAgentApprovals] = useState(false);
   const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');
   const mine = humans.data?.find((p) => me.data && p.id === bare(me.data.id));
   const askFirst = typeof myAssistant.data?.ask_first === 'boolean' ? myAssistant.data.ask_first : undefined;
+  const allowAgentApprovals = agentApprovals.data !== undefined ? agentApprovals.data.value !== false : undefined;
   const toggleAskFirst = async (on: boolean) => {
     setSavingAskFirst(true);
     try {
       await act('settings.assistantAskFirst', { askFirst: on });
     } finally {
       setSavingAskFirst(false);
+    }
+  };
+  const toggleAgentApprovals = async (on: boolean) => {
+    setSavingAgentApprovals(true);
+    try {
+      await act('settings.agentApprovals', { enabled: on });
+    } finally {
+      setSavingAgentApprovals(false);
     }
   };
   return (
@@ -836,6 +852,16 @@ export function Account() {
               checked={askFirst}
               disabled={savingAskFirst}
               onChange={(on) => void toggleAskFirst(on)}
+            />
+          )}
+          {agentApprovals.isLoading && <PendingSwitch {...AGENT_APPROVALS} />}
+          {allowAgentApprovals !== undefined && (
+            <SwitchLine
+              {...AGENT_APPROVALS}
+              target="setting:agent_approvals"
+              checked={allowAgentApprovals}
+              disabled={savingAgentApprovals}
+              onChange={(on) => void toggleAgentApprovals(on)}
             />
           )}
         </Facts>

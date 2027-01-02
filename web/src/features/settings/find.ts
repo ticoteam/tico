@@ -61,6 +61,7 @@ export const SETTINGS: readonly Place[] = [
   line('account', 'notify_browser', 'Notifications', 'alerts push browser'),
   line('account', 'email_digest', 'Daily email summary', 'digest notifications'),
   line('account', 'assistant_ask_first', 'Ask before acting', 'assistant approve'),
+  line('account', 'agent_approvals', 'Agents approve on my behalf', 'agent approve ok send token mcp'),
   line('account', 'theme', 'Appearance', 'theme dark mode light colors'),
   line('account', 'motion', 'Motion', 'animations reduce'),
   line('account', 'tokens', 'API tokens', 'keys personal access cli mcp'),

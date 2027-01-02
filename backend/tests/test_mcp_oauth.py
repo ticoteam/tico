@@ -161,9 +161,10 @@ def test_agent_credentials_cannot_act_as_a_person_directly(api, source):
 
     rid = asked["requirement_id"]
     path = f"tasks/{asked['task_id']}/asks/{rid}"
-    for enabled in (True, False):
-        if not enabled:
-            put(api, "access/rules", {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+    # When user opts out of approvals.agents OR company disables personal_token_approvals, agent token cannot OK.
+    for disable_company, disable_pref in ((False, True), (True, False)):
+        put(api, "access/rules", {team_rules.PERSONAL_TOKEN_APPROVALS: not disable_company})
+        post(api, "preferences/approvals.agents", {"value": not disable_pref})
         shown = get(api, f"oks/{rid}", token=credential)
         with store.read() as c:
             assert not c.execute("SELECT 1 FROM ok_shown WHERE requirement_id=?", (rid,)).fetchone()
@@ -171,7 +172,11 @@ def test_agent_credentials_cannot_act_as_a_person_directly(api, source):
         assert refused["error"]["code"] == "identity"
         refused = post(api, f"{path}/answer", {"value": "ok"}, token=credential, expected=403)
         assert refused["error"]["code"] == "ok_not_yours"
-    post(api, f"{path}/answer", {"value": "ok"})
+    # With both enabled (the default), the paired agent credential can approve on the user's behalf.
+    put(api, "access/rules", {team_rules.PERSONAL_TOKEN_APPROVALS: True})
+    post(api, "preferences/approvals.agents", {"value": True})
+    shown = get(api, f"oks/{rid}", token=credential)
+    post(api, f"{path}/ok", {"shown_hash": shown["shown_hash"]}, token=credential)
 
 
 def test_a_code_works_once_and_a_second_use_ends_the_first(api):

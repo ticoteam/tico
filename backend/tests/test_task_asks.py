@@ -106,6 +106,58 @@ def test_delegated_and_nonhuman_credentials_cannot_preview_or_give_a_persons_ok(
     assert K.standing(c, rid) == K.WAITING
 
 
+def test_paired_agent_tokens_approve_by_default_and_respect_user_opt_out(c):
+    from backend.auth import is_agent_token
+
+    now = H.now()
+    c.execute(
+        "INSERT INTO human_tokens(id, human, label, token_hash, created_at, created_by) "
+        "VALUES('tok-mcp', 'ana', 'MCP Agent', 'hash-tok-mcp', ?, ?)",
+        (now, ANA),
+    )
+    c.execute(
+        "INSERT INTO oauth_clients(id, name, redirect_uris, created_at) "
+        "VALUES('c1', 'MCP Client', '[\"http://127.0.0.1/cb\"]', ?)",
+        (now,),
+    )
+    c.execute(
+        "INSERT INTO oauth_grants(id, client_id, human, redirect_uri, code_challenge, token_id, created_at) "
+        "VALUES('g1', 'c1', 'ana', 'http://127.0.0.1/cb', 'chal', 'tok-mcp', ?)",
+        (now,),
+    )
+    assert is_agent_token(c, "tok-mcp") is True
+    agent_token = Identity(ANA, "human", via_token=True, agent_token=True, token_id="tok-mcp")
+    personal_token = Identity(ANA, "human", via_token=True, token_id="tok-pat")
+    browser = Identity(ANA, "human")
+
+    # Enabled by default when company rule is on.
+    assert K.own_click(agent_token, c) is True
+    assert K.own_click(personal_token, c) is True
+    asked = _ask(c)
+    rid = asked["requirement_id"]
+    shown = K.show(c, ANA, rid, EMAIL, own_click=K.own_click(agent_token, c))
+    K.give_ok(c, ANA, rid, shown, own_click=K.own_click(agent_token, c))
+    assert K.standing(c, rid) == K.OK
+
+    # User opts out via approvals.agents = False -> agent & personal tokens blocked; browser still works.
+    c.execute(
+        "INSERT INTO preferences(actor, key, value, updated_at) VALUES(?, ?, 'false', ?)",
+        (ANA, K.AGENT_APPROVALS_PREF, H.now()),
+    )
+    assert K.own_click(agent_token, c) is False
+    assert K.own_click(personal_token, c) is False
+    assert K.own_click(browser, c) is True
+
+    # User opts back in -> agent token works again unless company rule disables it.
+    c.execute(
+        "UPDATE preferences SET value='true' WHERE actor=? AND key=?",
+        (ANA, K.AGENT_APPROVALS_PREF),
+    )
+    assert K.own_click(agent_token, c) is True
+    team_rules.save(c, ANA, {team_rules.PERSONAL_TOKEN_APPROVALS: False})
+    assert K.own_click(agent_token, c) is False
+
+
 def test_the_ok_is_used_once_by_whoever_asked_for_exactly_that_content(c):
     asked = _ask(c)
     rid = asked["requirement_id"]

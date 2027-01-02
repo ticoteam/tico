@@ -36,16 +36,14 @@ There is no OK that expires: Late handles one nobody gives.
 import contextvars
 import hashlib
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import Any, NoReturn, cast
 
 from . import hubdb_core
 from .plain_time import day_time
 from .store_hooks import OFF, Off, StoreHooks
-
-if TYPE_CHECKING:
-    import sqlite3
 
 Row = dict[str, Any]
 _core: Any = hubdb_core
@@ -458,10 +456,33 @@ def kind_of(subject: str) -> str:
     return str(subject or "").partition(":")[0]
 
 
+AGENT_APPROVALS_PREF = "approvals.agents"
+
+
+def agent_approvals_enabled(conn: "sqlite3.Connection", actor: str) -> bool:
+    """Per-person opt-out preference (default True): allow this person's paired agents and API tokens to give OKs."""
+    if not is_human(actor):
+        return False
+    try:
+        row = conn.execute(
+            "SELECT value FROM preferences WHERE actor=? AND key=?",
+            (actor, AGENT_APPROVALS_PREF),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return True
+    if not row:
+        return True
+    try:
+        return json.loads(row[0]) is not False
+    except ValueError:
+        return True
+
+
 def own_click(who: object, conn: "sqlite3.Connection") -> bool:
-    """Whether the person acts directly, from their session or an API credential the company allows for OKs."""
+    """Whether the person acts directly, from their session or an agent/API credential allowed for OKs."""
     role = getattr(who, "role", "")
-    if role not in ("owner", "human") or not is_human(getattr(who, "actor", "")):
+    actor = str(getattr(who, "actor", "") or "")
+    if role not in ("owner", "human") or not is_human(actor):
         return False
     acting = ("via", "support", "attempt_id", "agent", "task_actor", "scope", "runner_id", "view")
     if any(getattr(who, name, None) for name in acting):
@@ -469,15 +490,11 @@ def own_click(who: object, conn: "sqlite3.Connection") -> bool:
     if not (getattr(who, "via_token", False) or getattr(who, "local_bearer", False)):
         return True
     from . import team_rules
-    from .auth import is_agent_token
 
     if not team_rules.load(conn)[team_rules.PERSONAL_TOKEN_APPROVALS]:
         return False
 
-    token_id = getattr(who, "token_id", "")
-    if not token_id:
-        return True
-    return not is_agent_token(conn, token_id)
+    return agent_approvals_enabled(conn, actor)
 
 
 # ----------------------------------------------------------------------------- reads

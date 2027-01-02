@@ -38,6 +38,7 @@ KEYS = frozenset(
         "tasks.pins",
         "pipeline.rail_hidden",
         "meetings.auto_share",
+        "approvals.agents",
         "ui.tracker_seen_at",
         "intros.seen",
     }
@@ -64,6 +65,13 @@ def check(who: Any, key: str, value: object) -> None:
         views.human_only(who)
         if not isinstance(value, bool):
             raise Problem("validation", "meetings.auto_share is a boolean", 422)
+    # Whether this person's paired agents and API tokens may approve OKs and outbound sends on their behalf (default True).
+    # Changeable in the web UI as well as by the person's own agent or API token; never by standalone bots.
+    if key == "approvals.agents":
+        if who.role not in ("owner", "human") or not str(who.actor).startswith("human:"):
+            raise Problem("forbidden", "Only a person or their agent can change approvals.agents", 403)
+        if not isinstance(value, bool):
+            raise Problem("validation", "approvals.agents is a boolean", 422)
     # The way the web's Send goes (ui/app/pill.ts): read by any client; sends that name no delivery ignore it.
     if key == "compose.send_way" and not (
         value in ("steer", "queue") or isinstance(value, str) and value in SEND_WAY_DEFERS
@@ -105,7 +113,7 @@ router = api_routing.router()
     **api_v2(
         "Team",
         "getPreference",
-        "One of your own preferences (the keys clients keep: compose.send_way, ui.rails, org.history, org.mine, tasks.view, tasks.pins, pipeline.rail_hidden, meetings.auto_share, ui.tracker_seen_at, intros.seen); null when unset",
+        "One of your own preferences (the keys clients keep: compose.send_way, ui.rails, org.history, org.mine, tasks.view, tasks.pins, pipeline.rail_hidden, meetings.auto_share, approvals.agents, ui.tracker_seen_at, intros.seen); null when unset",
         "PreferenceValue",
     ),
 )

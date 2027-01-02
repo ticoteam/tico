@@ -329,6 +329,27 @@ export const saveMyAssistant = (change: { ask_first: boolean }) =>
     send: (idempotencyKey) => operation('PUT /api/v2/me/assistant', { body: change }, { idempotencyKey }),
   });
 
+export type PreferenceReply = OperationAnswer<'GET /api/v2/preferences/{key}'>;
+
+export const agentApprovalsQuery = queryOptions({
+  queryKey: ['settings', 'me', 'agent-approvals'],
+  queryFn: ({ signal }) => operation('GET /api/v2/preferences/{key}', { path: { key: 'approvals.agents' } }, { signal }),
+});
+
+export const saveAgentApprovals = (enabled: boolean) =>
+  write({
+    key: agentApprovalsQuery.queryKey,
+    wait: true,
+    optimistic: (v: PreferenceReply | undefined) => ({ key: v?.key ?? 'approvals.agents', value: enabled }),
+    settle: (_cur: PreferenceReply | undefined, answer: PreferenceReply) => answer,
+    send: (idempotencyKey) =>
+      operation(
+        'POST /api/v2/preferences/{key}',
+        { path: { key: 'approvals.agents' }, body: { value: enabled } },
+        { idempotencyKey },
+      ),
+  });
+
 // ---------------------------------------------------------------- security
 
 /** GET /api/v2/screening (backend/screening.py view): each door's mode, the two detector switches and what it caught
