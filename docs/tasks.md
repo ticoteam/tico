@@ -839,7 +839,8 @@ refusal never counts toward a bot's quarantine.
 "detail": <one line>, "missing": [...], "next": [...], "version": <current>}`.
 
 An OK bound to what was shown has its own routes: `GET /api/v2/oks/{requirement_id}` (the preview, with the
-`shown_hash` to send back), `POST /api/v2/tasks/{id}/asks/{requirement_id}/ok` (`shown_hash`; the person's own click),
+`shown_hash` to send back), `POST /api/v2/tasks/{id}/asks/{requirement_id}/ok` (`shown_hash`; the person's own click, or their
+personal token: `tico task review`, then `tico task approve --shown`),
 `POST /api/v2/tasks/{id}/oks` (a bot asks: `to, line, subject, content, show?, version`) and
 `POST /api/v2/oks/{requirement_id}/use` (`subject, content, note?`; once, just before the act).
 

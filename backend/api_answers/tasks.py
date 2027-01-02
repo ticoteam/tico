@@ -341,6 +341,8 @@ class TaskRequirement(TypedDict):
     requirement_id: str
     kind: str
     line: str
+    bound: NotRequired[bool]
+    """An OK of one exact thing: read it (GET /api/v2/oks/{requirement_id}) before you offer the OK"""
     met: bool
     standing: str
     who: str | None

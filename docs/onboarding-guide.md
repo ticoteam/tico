@@ -48,7 +48,7 @@ If a bot gets it wrong twice, change its instructions, not your message: ask Age
 
 Sending is set in Tico: a person who manages the bot picks **On their own**, **Ask first** or **Never** (Settings → Agents →
 <bot> → Email sending, or the company or inbox sending policy). Every send goes through Tico's send queue with an undo
-window. Under Ask first a person OKs each one in Tico, from its preview; under On their own the bot sends within the
+window. Under Ask first a person OKs each one from its preview; under On their own the bot sends within the
 requested
 work, its Instructions and granted Tools, with no OK for each message.
 You may explicitly ask it to bring particular drafts to you for review.

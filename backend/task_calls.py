@@ -1143,6 +1143,8 @@ def _leave_entry(
         "requirement_id": requirement["id"],
         "kind": requirement["kind"],
         "line": task_asks.PRIVATE_LINE if private else asked["line"],
+        # An OK of one exact thing: a client reads that thing (GET /api/v2/oks/{id}) before it offers the OK.
+        **({"bound": True} if requirement["kind"] == "ok" and task_asks.bound(conn, requirement["id"]) else {}),
         "met": standing.met,
         "standing": task_asks.PRIVATE_LINE if private and not standing.met else standing_line(standing, hidden),
         "who": None if standing.met or standing.on in hidden else standing.on,

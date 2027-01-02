@@ -24,6 +24,7 @@ from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
 from clients.commands._requester import PEOPLE
 from clients.commands._schemas import TASK_ID, _key, _s
+from clients.commands._shared import unread
 from clients.commands.tasks import task_create
 from clients.tico import APIError
 
@@ -415,7 +416,13 @@ def _answer(api, args, value, note):
             body["visit_id"] = approval["visit_id"]
     elif page.get("file_id") and page.get("version"):
         body["page_version"] = f"{page['file_id']}@{page['version']}"  # the OK is for the version you were shown
-    path = f"tasks/{task.get('id') or args['id']}/asks/{quote(str(entry['requirement_id']), safe='')}/answer"
+    if args.get("shown"):
+        body["shown_hash"] = args["shown"]
+    rid = str(entry["requirement_id"])
+    if value == "ok" and entry.get("bound") and not args.get("shown"):
+        # Never read here on their behalf: that would record a preview nobody looked at.
+        raise unread(task.get("id") or args["id"], rid)
+    path = f"tasks/{task.get('id') or args['id']}/asks/{quote(rid, safe='')}/answer"
     done = api.post(path, body, key=_key(args))
     shown = {"requirement_id": entry["requirement_id"], "line": entry.get("line"), "page": page.get("ref")}
     return {**(done if isinstance(done, dict) else {"result": done}), "answered": shown, "value": value}
@@ -428,15 +435,82 @@ ANSWER_FIELDS = {
 }
 
 
+def _whole_email(api, sid):
+    """An email's own preview: the server counts an OK of an email only from someone it gave this one to."""
+    path = "email/sends/" + quote(sid, safe="")
+    mail = api.get(path)
+    send = mail.get("send") or {}
+    files = [{**f, "read": f"{path}/attachments/{f['part']}"} for f in send.get("attachments") or [] if "part" in f]
+    whole = bool(mail.get("preview_complete"))
+    return {**mail, "attachments": files}, mail.get("shown_hash") if whole else None
+
+
+@tool(
+    "tico_task_review",
+    "Read in full what an OK on a task is for, before you give it: an email with everyone it goes to, its subject, "
+    "whole text and files; a letter; a file; a post, payment or change exactly as it was asked. Gives nothing. A "
+    "`read` path is a part to open too, with tico_api GET: a letter's words are only in its proof. Show the person all "
+    "of it; on their clear yes to it, pass `shown_hash` as `shown` to tico_task_approve, which refuses if it changed. "
+    "Example: tico task review 3508775e",
+    {name: ANSWER_FIELDS[name] for name in ("id", "requirement")},
+    required=("id",),
+    pack="people",
+)
+def task_review(api, args):
+    task, entry = _my_ask(api, args, "ok")
+    rid = str(entry["requirement_id"])
+    out = {
+        "task": task.get("id") or args["id"],
+        "requirement_id": rid,
+        "line": entry.get("line"),
+        "asked_by": entry.get("asked_by"),
+        "shows": entry.get("shows") or [],
+        **{name: entry[name] for name in ("page", "approval") if entry.get(name)},
+    }
+    approve = f"tico task approve {out['task']} --requirement {rid}"  # the id: a shell drops what follows a #number
+    if not entry.get("bound"):
+        # A stage's own OK, or a page's: about the task as it stands now, so the OK carries the version read here.
+        about = f"the task and what it `shows`: tico task show {out['task']}"
+        return {**out, "about": about, "approve": f"{approve} --version {task.get('version')}"}
+    try:
+        ok = api.get("oks/" + quote(rid, safe=""))
+    except Exception as exc:  # the api's own error type, whichever transport
+        if getattr(exc, "status", None) != 404:
+            raise
+        return {**out, "cannot": "What this OK is for is not yours to read, so it cannot be OK'd here"}
+    kind, _, subject_id = str(ok["subject"]).partition(":")
+    preview, shown = ok["content"], ok["shown_hash"]
+    if kind == "email_send":
+        preview, shown = _whole_email(api, subject_id)
+    elif kind == "letter":
+        proof = str(api.get("letters/" + quote(subject_id, safe="")).get("proof") or "").removeprefix("/api/v2/")
+        preview, shown = {**preview, "read": proof or None}, shown if proof else None
+    elif kind == "file":
+        preview = {**preview, "read": f"files/{quote(str(preview['file']), safe='')}/versions/{preview['version']}"}
+    elif kind == "improve" and any("writes" not in x for x in preview.get("changes") or []):
+        shown = None  # a brief asked before its OK held all each change writes
+    out.update(kind=kind, standing=ok["standing"], preview=preview, shown_hash=shown)
+    if not shown:
+        return {**out, "cannot": "All of it cannot be shown any more, so it cannot be OK'd: ask for it again"}
+    return {**out, "approve": f"{approve} --shown {shown}"}
+
+
 @tool(
     "tico_task_approve",
     "Give your OK on a task that waits on you: the one requirement in its To leave you may OK (a page sign-off is "
-    "for the page version attached now). The person named on it, or someone who may answer for them; an OK a "
-    "requirement keeps for people is refused to a personal token (give it in Tico). "
+    "for the page version attached now). The person named on it, or someone who may answer for them. An OK of an "
+    "exact thing (an email, a letter, a payment): read it with tico_task_review first and pass its `shown_hash` as "
+    "`shown`. A personal token gives an OK unless the company's Personal API approvals is off; a connected agent's own "
+    "sign-in never does. "
     'Example: tico task approve 3508775e -m "Looks right"',
-    {**ANSWER_FIELDS, "note": _s("What they read with it")},
+    {
+        **ANSWER_FIELDS,
+        "note": _s("What they read with it"),
+        "shown": _s("The shown_hash tico_task_review gave: the OK is for exactly that, and refused if it changed"),
+    },
     required=("id",),
     writes=True,
+    pack="people",
 )
 def task_approve(api, args):
     return _answer(api, args, "ok", args.get("note"))
@@ -1318,6 +1392,7 @@ AUDIENCE = {
         "tico_stage_show",
         "tico_company_show",
         "tico_task_request",
+        "tico_task_review",
         "tico_task_approve",
         "tico_task_send_back",
         "tico_pipeline_create",

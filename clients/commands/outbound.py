@@ -1,8 +1,8 @@
 """The outbound gate (backend/outbound_actions.py, docs/outbound-actions.md): queue a send or an outside write, read the
 queue, cancel, and the company's policy per channel and audience.
 
-clients/commands/__init__.py says how the table is put together. An OK is a person's own click in Tico, never a tool:
-`tico_outbound_show` says what it waits on."""
+clients/commands/__init__.py says how the table is put together. An OK is a person's own, in Tico or with
+`tico_task_review` and `tico_task_approve`; no tool here gives one. `tico_outbound_show` says what it waits on."""
 
 import json
 from urllib.parse import quote

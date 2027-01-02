@@ -49,6 +49,34 @@ class _Response(io.BytesIO):
         self.close()
 
 
+class _Files:
+    """Answers each open() with the next (bytes, headers)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def open(self, req, timeout=None):
+        data, headers = self.answers.pop(0)
+        response = _Response(None)
+        response.truncate(0)
+        response.seek(0)
+        response.write(data)
+        response.seek(0)
+        response.headers = headers
+        return response
+
+
+class Files(unittest.TestCase):
+    def test_a_file_answer_gives_its_bytes_and_a_stray_page_stays_an_error(self):
+        client = Client("https://runner.example", "tok", retries=0)
+        proof = (b"%PDF-1", {"Content-Type": "application/pdf", "Content-Disposition": "inline"})
+        client.opener = _Files(proof, (b"<html>", {"Content-Type": "text/html"}))
+        read = client.get("files/b1")
+        assert read == {"content_type": "application/pdf", "bytes": 6, "truncated": False, "base64": "JVBERi0x"}
+        with pytest.raises(APIError):
+            client.get("files/b1")
+
+
 class Retries(unittest.TestCase):
     def client(self, script, retries=2):
         client = Client("https://runner.example", "tok", retries=retries)
@@ -189,6 +217,26 @@ def test_a_signed_video_redirect_uses_the_route_timeout_and_accepts_a_larger_fil
     calls.clear()
     with pytest.raises(APIError, match="size or integrity"):
         client.request("GET", path, binary=True, limit=49_999_999)
+
+
+def test_a_hosted_picture_read_as_a_route_gives_its_bytes_and_the_link_never_gets_the_token():
+    sent = []
+
+    class Redirecting:
+        def open(self, req, timeout=None):
+            sent.append(req.has_header("Authorization"))
+            if len(sent) == 1:
+                link = "https://files.acme.example/p?e=1&k=k&s=s"
+                headers = {"Location": link, "X-Content-SHA256": hashlib.sha256(b"png").hexdigest()}
+                raise urllib.error.HTTPError(req.full_url, 302, "Found", headers, io.BytesIO())
+            picture = _Files((b"png", {"Content-Type": "image/png"}))
+            return picture.open(req)
+
+    client = Client("https://runner.example", "tok", retries=0)
+    client.opener = Redirecting()
+    read = client.get("files/f1/versions/3")
+    assert read == {"content_type": "image/png", "bytes": 3, "truncated": False, "base64": "cG5n"}
+    assert sent == [True, False]
 
 
 def test_a_file_redirect_that_is_not_a_signed_https_link_is_refused():

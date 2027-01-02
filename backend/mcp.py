@@ -129,7 +129,7 @@ class InProcessApi:
             "User-Agent": "Tico-MCP/" + hubtools.SERVER_INFO["version"],
         }
 
-    def _send(self, method, path, body=None, key=None, query=None, delegate=False, raw=None):
+    def _send(self, method, path, body=None, key=None, query=None, delegate=False, raw=None, span=None):
         """One request through the app (its middleware and routes, with the caller's own Authorization), as a response.
         `raw` (bytes, a file or a MultipartBody) is the body as it is, never JSON."""
         if raw is not None and body is not None:
@@ -157,7 +157,7 @@ class InProcessApi:
         async def go():
             transport = httpx.ASGITransport(app=self.app)
             async with httpx.AsyncClient(transport=transport, base_url=self.base_url, timeout=timeout) as client:
-                headers = {**self.headers, **raw_headers}
+                headers = {**self.headers, **raw_headers, **({"Range": span} if span else {})}
                 if delegate:
                     headers["X-Tico-On-Behalf-Of"] = delegate if isinstance(delegate, str) else "turn"
                 if raw is not None or method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
@@ -179,6 +179,10 @@ class InProcessApi:
     def _run(self, method, path, body=None, key=None, query=None, delegate=False, raw=None):
         key = operation_key(method, raw, key)
         response = self._send(method, path, body, key, query, delegate, raw)
+        if response.status_code == 302 and method.upper() == "GET" and response.headers.get("X-Content-SHA256"):
+            # A picture, video or audio file sent on a link to file hosting: a Range read streams it from here instead
+            # (file_delivery.serve), one byte past what is shown, so a longer one says it was cut.
+            response = self._send(method, path, None, key, query, delegate, span=f"bytes=0-{MAX_CONTENT_BYTES}")
         if response.headers.get("content-disposition"):
             payload = response_content(response)
         else:
