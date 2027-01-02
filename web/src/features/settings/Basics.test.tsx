@@ -313,4 +313,37 @@ describe('Settings › Account › Ask before acting', () => {
     resolvePut?.({ status: 200, body: { ask_first: true } });
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
   });
+
+  it('defaults Agents approve on my behalf to on and lets the user toggle it off', async () => {
+    let prefValue: boolean | null = null;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+      if (method !== 'GET') sent.push({ url: String(url), method, body });
+      if (url === '/api/v2/me/assistant' && method === 'GET') {
+        return new Response(JSON.stringify({ ask_first: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/preferences/approvals.agents' && method === 'GET') {
+        return new Response(JSON.stringify({ key: 'approvals.agents', value: prefValue }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/preferences/approvals.agents' && method === 'POST') {
+        prefValue = body.value;
+        return new Response(JSON.stringify({ key: 'approvals.agents', value: prefValue }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/me/tokens') {
+        return new Response(JSON.stringify({ tokens: [], can_create: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ people: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    show(<SettingsPage section="account" />, '/settings/account');
+    const toggle = await screen.findByRole('switch', { name: 'Agents approve on my behalf' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(sent).toContainEqual({ url: '/api/v2/preferences/approvals.agents', method: 'POST', body: { value: false } }),
+    );
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  });
 });

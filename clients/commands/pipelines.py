@@ -430,10 +430,10 @@ ANSWER_FIELDS = {
 
 @tool(
     "tico_task_approve",
-    "Give your OK on a task that waits on you: the one requirement in its To leave you may OK (a page sign-off is "
-    "for the page version attached now). The person named on it, or someone who may answer for them; an OK a "
-    "requirement keeps for people is refused to a personal token (give it in Tico). "
-    'Example: tico task approve 3508775e -m "Looks right"',
+    "Give your OK on a task that waits on you (including outbound send approvals and page sign-offs): the one "
+    "requirement in its To leave you may OK. Allowed for paired agents and personal API tokens when the company's "
+    "Personal API approvals rule and the user's 'Agents approve on my behalf' preference (Settings > Account, on by "
+    'default) are enabled. Example: tico task approve 3508775e -m "Looks right"',
     {**ANSWER_FIELDS, "note": _s("What they read with it")},
     required=("id",),
     writes=True,

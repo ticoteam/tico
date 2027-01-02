@@ -33,6 +33,7 @@ import {
   startSignIn,
   renamePerson,
   revokeToken,
+  saveAgentApprovals,
   saveMyAssistant,
   sendInvite,
   setMyNotice,
@@ -199,6 +200,17 @@ export const setAssistantAskFirst = defineAction({
   run: (_ctx, { askFirst }) => saveMyAssistant({ ask_first: askFirst }),
   did: ({ askFirst }) => (askFirst ? 'Turned on' : 'Turned off'),
   target: () => setting('assistant_ask_first'),
+});
+
+export const setAgentApprovals = defineAction({
+  id: 'settings.agentApprovals',
+  title: 'Change whether your agents can approve on your behalf',
+  kind: 'change',
+  input: z.strictObject({ enabled: z.boolean() }),
+  tico: false,
+  run: (_ctx, { enabled }) => saveAgentApprovals(enabled),
+  did: ({ enabled }) => (enabled ? 'Turned on' : 'Turned off'),
+  target: () => setting('agent_approvals'),
 });
 
 /** Signing out waits this long at most for the server to stop ringing this browser. */

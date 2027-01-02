@@ -53,3 +53,21 @@ def test_intros_seen_keeps_pages_with_times_for_people_only(api):
     assert get(api, "preferences/intros.seen", token="ben-test")["value"] is None
     r = api.post("/api/v2/preferences/intros.seen", json={"value": {}}, headers=headers(bot_token(api)))
     assert r.status_code == 403, r.text
+
+
+def test_agent_approvals_preference_is_boolean_and_changeable_by_person_or_token(api):
+    # Unset by default (interpreted as enabled); changeable in web UI and by personal/agent tokens, never by bots.
+    assert get(api, "preferences/approvals.agents")["value"] is None
+    assert post(api, "preferences/approvals.agents", {"value": False})["value"] is False
+    assert get(api, "preferences/approvals.agents")["value"] is False
+
+    token = post(api, "me/tokens", {"label": "mcp-agent"})["token"]
+    assert post(api, "preferences/approvals.agents", {"value": True}, token=token)["value"] is True
+    assert get(api, "preferences/approvals.agents", token=token)["value"] is True
+
+    for wrong in ("true", 1, None, {}):
+        r = api.post("/api/v2/preferences/approvals.agents", json={"value": wrong}, headers=headers())
+        assert r.status_code == 422 and "approvals.agents" in r.json()["error"]["detail"], (wrong, r.text)
+
+    r = api.post("/api/v2/preferences/approvals.agents", json={"value": False}, headers=headers(bot_token(api)))
+    assert r.status_code == 403, r.text
