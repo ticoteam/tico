@@ -1865,7 +1865,14 @@ impl Runner {
             }
             crate::checkout_groups::initialize(&state);
             crate::checkout_groups::gate_workspace(&workspace);
-            // No turn runs yet: a chat's copy a kept session held when the runner stopped goes.
+            // No turn runs yet: clear any orphaned bot-user daemons from an earlier crash/restart, and drop stale copies.
+            if let Ok(reaped) = crate::turn_users::stop_bot_processes() {
+                if reaped > 0 {
+                    log(&format!(
+                        "Tico runner: reaped {reaped} lingering bot process(es) on startup"
+                    ));
+                }
+            }
             crate::sessions::PersonalCopy::sweep(&state);
             crate::screen::sweep();
         })
@@ -1879,6 +1886,8 @@ impl Runner {
         tokio::spawn(self.events.clone().run(self.client.clone()));
         tokio::spawn(crate::browser_exit::model_link_loop(self.client.clone()));
         tokio::spawn(crate::perf::run_loop(self.clone()));
+        #[cfg(target_os = "linux")]
+        tokio::spawn(crate::memory_watchdog::run_loop(self.clone()));
         tokio::spawn(crate::idle_load::run_loop(self.clone()));
         #[cfg(target_os = "linux")]
         tokio::spawn(crate::searches::run_loop(self.clone()));

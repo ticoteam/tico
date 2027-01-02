@@ -673,3 +673,57 @@ def test_antigravity_pool_rotates_on_runner_structured_429_and_401_but_not_on_50
     fourth = claim(api, m)
     assert fourth and fourth["job_id"] == second["job_id"]
     assert fourth["attempt_credential"]["id"] == plan3
+
+
+def test_connect_skips_memory_held_and_failed_readiness_computers(api):
+    setup(api)
+    company(api)
+    # Healthy unmanaged Mac (normally sorts after managed Linux Docker runners).
+    mac = computer(api, "Ana Mac", installed=True, managed=False)
+    # Managed pool box pegged at 99.9% RAM (and another whose agy readiness check timed out).
+    oom_pool = computer(api, "aws-pool-oom", installed=True, managed=True)
+    timed_out = computer(api, "aws-pool-timeout", installed=True, managed=True)
+    with api.app.state.store.transaction() as c:
+        now = int(H.parse_ts(H.now()).timestamp())
+        c.execute("UPDATE runners SET performance='on' WHERE id=?", (oom_pool["runner_id"],))
+        c.execute(
+            "INSERT INTO runner_load_samples(runner_id, created_at, sampled_at, cpu_pct, mem_used, mem_total, running_turns) "
+            "VALUES(?, ?, ?, 5.0, 28985000000, 28991000000, 0)",
+            (oom_pool["runner_id"], now, now),
+        )
+    # Mark timed_out's antigravity readiness authenticated as "failed".
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "test",
+            "capabilities": CAPS,
+            "readiness": {
+                "schema_version": 1,
+                "runtimes": {"antigravity": {"installed": True, "authenticated": "failed"}},
+                "harnesses": {
+                    "antigravity": {
+                        "name": "Antigravity",
+                        "runtime": "antigravity",
+                        "installed": True,
+                        "version": "1.5.22",
+                        "managed": True,
+                        "source": "tools",
+                        "pinned": False,
+                        "pin": "",
+                        "authenticated": "failed",
+                        "update_available": False,
+                        "latest": "",
+                        "wanted": True,
+                        "state": "idle",
+                        "detail": "",
+                    }
+                },
+                "bots": {},
+            },
+        },
+        token=timed_out["token"],
+    )
+    login = connect(api)
+    assert login["runner_id"] == mac["runner_id"]
