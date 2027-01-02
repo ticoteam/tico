@@ -71,6 +71,7 @@ COMPOSE_FILE = os.environ.get("TICO_COMPOSE_FILE", "")  # relative to PROJECT; t
 OVERRIDE_FILE = "runner.override.yaml"  # never part of the bundle, so an update never replaces it
 HEALTH_URL = os.environ.get("TICO_HEALTH_URL", "http://server:8765/healthz")
 HEALTH_SECONDS = int(os.environ.get("TICO_HEALTH_SECONDS", "180"))
+MIGRATION_PROGRESS = "/tmp/tico-migration-progress"  # written by the server, see docker/entrypoint.sh
 POLL_SECONDS = float(os.environ.get("TICO_UPDATER_POLL", "1"))  # how often a health or switch check is repeated
 PULL = os.environ.get("TICO_UPDATER_PULL", "always")  # "never" only in docker/smoke.sh, whose tags exist only locally
 RELEASES = os.environ.get("TICO_RELEASES_URL", "https://github.com/ticoteam/tico/releases")
@@ -501,9 +502,8 @@ CRASH_RESTARTS = 2  # this many restarts since the wait began is a crash loop: w
 HEALTH_GAVE_UP = ""  # why the last healthy() stopped before its window ended; the failure message names it
 
 
-def server_crash(restarts):
-    """Why the server container is clearly crashing, or "" (returns (reason, restarts)). `restarts` is the restart count
-    when the wait began, None until it is read. Any failure to read the container is "": the poll just goes on."""
+def server_startup(restarts):
+    """Crash reason, initial restart count and running server ID. Any failure to read Docker keeps the wait going."""
     try:
         rows = []
         for ident in compose("ps", "-a", "-q", SERVICE, timeout=INSPECT_SECONDS).split():
@@ -524,19 +524,31 @@ def server_crash(restarts):
                 .split("|")
             )
             if len(row) == 3 and row[2] != "True":  # a one-off run of the service is not the server
-                rows.append(row)
+                rows.append((ident, row))
         if len(rows) != 1:
-            return "", restarts
-        state, count = rows[0][0], int(rows[0][1])
+            return "", restarts, ""
+        ident, (state, count_text, _) = rows[0]
+        count = int(count_text)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-        return "", restarts
+        return "", restarts, ""
     if restarts is None:
         restarts = count
     if state in ("exited", "dead"):
-        return "the %s container %s during start" % (SERVICE, state), restarts
+        return "the %s container %s during start" % (SERVICE, state), restarts, ""
     if count - restarts >= CRASH_RESTARTS:
-        return "the %s container restarted %d times during start" % (SERVICE, count - restarts), restarts
-    return "", restarts
+        return "the %s container restarted %d times during start" % (SERVICE, count - restarts), restarts, ""
+    return "", restarts, ident if state == "running" else ""
+
+
+def migration_progress(ident):
+    try:
+        result = docker_run(["docker", "exec", ident, "cat", MIGRATION_PROGRESS], timeout=5)
+        marker = result.stdout.strip()
+        if result.returncode == 0 and marker.isdecimal():
+            return marker
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        pass
+    return ""
 
 
 def healthy(seconds):
@@ -544,21 +556,28 @@ def healthy(seconds):
     HEALTH_GAVE_UP = ""
     if MODE == "runner":
         return container_healthy(seconds)
-    deadline = _now() + seconds
+    deadline = time.monotonic() + seconds
     restarts = None
-    while _now() < deadline:
+    last_progress = ""
+    while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(HEALTH_URL, timeout=3) as reply:
                 if reply.status == 200:
                     return True
         except OSError:
             pass
-        reason, restarts = server_crash(restarts)
+        reason, restarts, ident = server_startup(restarts)
         if reason:
             HEALTH_GAVE_UP = reason
             print("tico-updater: %s; not waiting the full %d seconds" % (reason, seconds), flush=True)
             return False
+        progress = migration_progress(ident) if ident else ""
+        if progress and progress != last_progress:
+            last_progress = progress
+            deadline = time.monotonic() + seconds
         _sleep(POLL_SECONDS)
+    if last_progress:
+        HEALTH_GAVE_UP = "startup made no further migration progress within %d seconds" % seconds
     return False
 
 
@@ -1746,10 +1765,7 @@ def update(version, running=""):
                 compose("up", "-d", "--no-deps", "--pull", "never", SERVICE, tag=version)
             if not healthy(HEALTH_SECONDS):
                 if HEALTH_GAVE_UP:
-                    raise RuntimeError(
-                        "the server did not come up healthy: %s, so the wait stopped early, not after %d seconds"
-                        % (HEALTH_GAVE_UP, HEALTH_SECONDS)
-                    )
+                    raise RuntimeError("the server did not come up healthy: %s" % HEALTH_GAVE_UP)
                 raise RuntimeError(
                     ("the runner" if MODE == "runner" else "the server")
                     + " did not come up healthy within %d seconds" % HEALTH_SECONDS

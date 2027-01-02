@@ -1313,7 +1313,7 @@ class Reply:
         return False
 
 
-def server_wait(monkeypatch, tmp_path, rows, answers):
+def server_wait(monkeypatch, tmp_path, rows, answers, progress=None):
     """healthy() in server mode: `rows` answers each container inspect, `answers` each health request."""
     import subprocess
 
@@ -1323,6 +1323,8 @@ def server_wait(monkeypatch, tmp_path, rows, answers):
     inspected, asked = Script(*rows), Script(*answers)
 
     def run(argv, **kw):
+        if argv[1] == "exec":
+            return subprocess.CompletedProcess(argv, 0, progress() if progress else "", "")
         out = inspected.next()
         return subprocess.CompletedProcess(argv, 0, out, "")
 
@@ -1350,6 +1352,8 @@ def wait_clock(monkeypatch, updater):
 
         def time(self):
             return clock.now
+
+        monotonic = time
 
         def sleep(self, seconds):
             clock.now += seconds
@@ -1397,3 +1401,23 @@ def test_a_failed_container_inspect_keeps_polling_and_does_not_give_up(monkeypat
     )
     assert updater.healthy(60) is True  # the failed inspect ends nothing: the poll goes on and the server answers
     assert inspected.n == 2 and asked.n == 3 and updater.HEALTH_GAVE_UP == ""
+
+
+def test_advancing_migration_extends_docker_startup_then_goes_healthy(monkeypatch, tmp_path):
+    upkeep = iter(("1", "2", "3", "4", "5", ""))
+    updater, _, _ = server_wait(monkeypatch, tmp_path, ["running|0|False"], ["down"] * 6 + ["up"], lambda: next(upkeep))
+    monkeypatch.setattr(updater, "POLL_SECONDS", 1)
+    clock = wait_clock(monkeypatch, updater)
+    started = clock.now
+    assert updater.healthy(3) is True
+    assert clock.now - started == 6
+
+
+def test_stale_migration_progress_does_not_extend_docker_startup(monkeypatch, tmp_path):
+    updater, _, _ = server_wait(monkeypatch, tmp_path, ["running|0|False"], ["down"], lambda: "1")
+    monkeypatch.setattr(updater, "POLL_SECONDS", 1)
+    clock = wait_clock(monkeypatch, updater)
+    started = clock.now
+    assert updater.healthy(3) is False
+    assert clock.now - started == 3
+    assert "no further migration progress" in updater.HEALTH_GAVE_UP

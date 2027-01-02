@@ -107,7 +107,6 @@ CORE_MAX = 256 << 20  # the archive as downloaded (a release's is a few MB)
 CORE_TREE_MAX = 1 << 30  # and unpacked: a bad archive cannot fill the disk the companies share
 CORE_MEMBERS = 100_000
 CORE_FETCH_S = 300  # the whole download
-CORE_RUN_S = 1800  # the core's own `cell update`: pull, stop, snapshot, the health wait (TimeoutStopSec)
 CORE_NAME = re.compile(r"core-(v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})")
 INSPECT = (
     '{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|'
@@ -199,12 +198,10 @@ def unpack(archive: Path, into: Path) -> None:
         t.extractall(into, members=keep, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
 
-def run_child(argv: list[str], cwd: Path, env: dict, timeout: float) -> tuple[int, str]:
+def run_child(argv: list[str], cwd: Path, env: dict) -> tuple[int, str]:
     """(exit code, stdout). stderr is not kept: the answer is the JSON line, scrubbed by the cell itself."""
     try:
-        p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        return 124, ""
+        p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, check=False)
     except OSError:
         return 127, ""
     return p.returncode, p.stdout
@@ -500,7 +497,7 @@ class Service:
             detail = cell.scrub(e.detail)
             if e.code == "update_failed":
                 self.set(slug, state="rolled_back", message=detail, snapshot=cell.taken, restored=bool(cell.taken))
-            elif e.code in ("rollback_failed", "unhealthy"):
+            elif e.code in ("rollback_failed", "unhealthy", "slack_failed"):
                 self.set(slug, state="failed", message=detail, snapshot=cell.taken)
             else:  # refused before anything changed, or put back as it was (cell.py `restarted`)
                 self.set(slug, state="failed", message="Not updated: " + detail)
@@ -574,11 +571,11 @@ class Service:
         before = set(os.listdir(snaps)) if snaps.is_dir() else set()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "TICO_"))}
         env["TICO_CELL_ROOT"] = str(self.root)
+        # The child bounds its Docker calls and enforces the startup timeout between progress updates.
         code, out = self.run_core(
             [sys.executable, "-m", "setup", "cell", "update", "--company", slug, "--version", target, "--json"],
             folder,
             env,
-            CORE_RUN_S,
         )
         answer = {}
         for line in reversed(out.splitlines()):
@@ -594,7 +591,7 @@ class Service:
             self.set(slug, state="healthy", message=self.lag(target) + ".", snapshot=taken)
         elif error == "update_failed":
             self.set(slug, state="rolled_back", message=detail, snapshot=taken, restored=True)
-        elif error in ("rollback_failed", "unhealthy"):
+        elif error in ("rollback_failed", "unhealthy", "slack_failed"):
             self.set(slug, state="failed", message=detail, snapshot=taken)
         elif error:
             self.set(slug, state="failed", message="Not updated: " + detail)
@@ -603,9 +600,8 @@ class Service:
                 slug,
                 state="failed",
                 message=(
-                    f"The {target} core's `cell update` gave no answer (exit {code}"
-                    + (f", stopped after {CORE_RUN_S // 60} minutes" if code == 124 else "")
-                    + "). `cell status` says where the company is; its next start finishes a pending update or rolls it back."
+                    f"The {target} core's `cell update` gave no answer (exit {code}). "
+                    "`cell status` says where the company is; its next start finishes a pending update or rolls it back."
                 ),
             )
 

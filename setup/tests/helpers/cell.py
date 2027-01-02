@@ -119,8 +119,9 @@ class FakeSystem:
             env = Path(argv[argv.index("--env-file") + 1]) if "--env-file" in argv else None
             profiles = envfile.parse(env.read_text()).get("COMPOSE_PROFILES", "") if env and env.exists() else ""
             if "up" in argv:
-                self.ps[slug] = ("running", "Up 2 seconds (healthy)")
-                if "slack" in profiles.split(","):
+                if argv[-1] != "slack" or "--no-deps" not in argv:
+                    self.ps[slug] = ("running", "Up 2 seconds (healthy)")
+                if argv[-1] != "server" and "slack" in profiles.split(","):
                     self.slack[slug] = ("running", "Up 2 seconds")  # its health check is off
             elif "rm" in argv:
                 if "slack" in argv:

@@ -777,6 +777,29 @@ def release(args):
             'TICO_RUNNER_IMAGE': 'tico-rc-runner',
             'TICO_UPDATER_IMAGE': 'tico-rc-updater',
         }
+        previous = args.previous
+        if not previous:
+            tags = subprocess.check_output(
+                ['git', 'tag', '-l', 'v[0-9]*', '--sort=-v:refname'], cwd=ROOT, text=True
+            ).splitlines()
+            previous = next((tag for tag in tags if '-' not in tag and tag != candidate), '')
+        if not previous:
+            raise RuntimeError('No previous release found for the migration speed check; pass --previous')
+        checks.append(
+            Check(
+                'migration-speed',
+                [
+                    sys.executable,
+                    '-m',
+                    'scripts.check_migration_speed',
+                    'images',
+                    f'{IMAGES[0][1]}:{previous}',
+                    f'{local_env["TICO_IMAGE"]}:{local_env["TICO_TAG"]}',
+                ],
+                logs,
+                base_env,
+            )
+        )
         checks.append(
             Check(
                 'smoke',
@@ -818,7 +841,7 @@ def release(args):
         )
     elif runs('product'):
         print('  isolation: not run (candidate image builds failed)', flush=True)
-        not_run += ('smoke', 'side-jobs', 'isolation')
+        not_run += ('migration-speed', 'smoke', 'side-jobs', 'isolation')
     failed = [check for check in builds + checks if check.join() != 0]
     for check in failed:
         named = ''.join(f'{line}\n' for line in check.failed_tests())

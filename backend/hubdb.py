@@ -917,7 +917,7 @@ def wal_mode(conn, wait=30.0):
             time.sleep(0.01)
 
 
-def connect(path=None):
+def connect(path=None, *, migration_progress=None, migration_finished=None):
     """Open (and if need be create) hub.db. WAL, foreign keys on, migrations applied.
 
     Precedence: the `path` argument, then `$HUB_DB`, then `<projects>/runtime/hub.db`.
@@ -945,7 +945,7 @@ def connect(path=None):
     conn.execute(f"PRAGMA synchronous={synchronous('NORMAL')}")
     conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT}")
     try:
-        migrate(conn)
+        migrate(conn, progress_path=migration_progress, finished=migration_finished)
     except Exception:
         conn.close()
         raise
@@ -962,12 +962,12 @@ RUNNER_SQL = "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL
 SNOOZED = "EXISTS (SELECT 1 FROM snoozes sz WHERE sz.task_id=%s.id AND sz.ended_at IS NULL)"
 
 
-def migrate(conn):
+def migrate(conn, *, progress_path=None, finished=None):
     """Bring the file to this code's schema: the baseline on a new file, then each migration file it has not run
     (backend/migrations). A database below the compatibility floor is refused before anything is written."""
     from . import migrations
 
-    migrations.apply(conn)
+    migrations.apply(conn, progress_path=progress_path, finished=finished)
     # The pipelines every company has (General), made when missing on every start, and given their manager once that
     # bot exists (backend/pipeline_settings.py). Here, so a hub opened without the cloud store has them too.
     from . import pipeline_settings

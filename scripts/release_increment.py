@@ -36,6 +36,9 @@ PRODUCT = "product"
 # What the product part runs besides the images: the Docker isolation suite and its fakes, and the journey. A change to
 # one selects the product part, so a fix to a red isolation or journey check wakes the train (v0.6.83 waited on #4413).
 PRODUCT_INPUTS = (
+    "backend/migrations/",
+    "scripts/check_migration_speed.py",
+    "scripts/release_checks.py",
     "runner_support/tests/isolation/",
     "runner_support/tests/test_isolation_docker.py",
     "scripts/journey-test.sh",
