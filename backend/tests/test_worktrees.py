@@ -222,6 +222,53 @@ def test_no_app_accepts_computer_git_addresses_but_connected_app_keeps_grants(pr
     )
 
 
+def test_finished_checkout_can_end_locally_after_write_access_is_refused(prepared):
+    api, tid, _ = prepared
+    path = f'tasks/{tid}/worktrees'
+    link = post(api, path, {'repo': 'Acme/product'}).json()
+    link_id = link['link_id']
+    assert mark_ready(api, tid, link_id).status_code == 200
+    error = 'This bot needs write access to save its worktree'
+    with api.app_state.store.transaction() as c:
+        end(c, tid, 'closed')
+        detail = json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link_id,)).fetchone()[0])
+        detail.update(
+            cleanup_requested=True,
+            restore_on_reopen=True,
+            cleanup_attempts=W.CLEANUP_TRIES,
+            cleanup_gave_up=True,
+            cleanup_retry_at=H.shift(H.now(), minutes=60),
+            error=error,
+        )
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link_id))
+    put(api, 'bots/cmo/repositories', {'mode': 'own'})
+    assert post(api, f'runners/me/worktrees/{link_id}/token', {}, 'runner-test').status_code == 403
+    heartbeat = {
+        'version': '0.5.4',
+        'platform': 'linux',
+        'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True, 'worktree_preserve_replaced': True},
+        'worktrees': [{'link_id': link_id, 'state': 'present', 'checkout_state': 'ready', 'ahead': 1, 'error': error}],
+    }
+    assert [
+        a['action'] for a in post(api, 'runners/heartbeat', heartbeat, 'runner-test').json()['worktree_actions']
+    ] == ['remove']
+    result = api.patch(
+        f'/api/v2/tasks/{tid}/links/{link_id}',
+        json={'state': 'removed', 'cleanup': True, 'preserved_locally': True},
+        headers={**auth('runner-test'), 'Idempotency-Key': uuid.uuid4().hex},
+    )
+    assert result.status_code == 200, result.text
+    with api.app_state.store.transaction() as c:
+        ended = c.execute('SELECT state,detail,path FROM task_links WHERE id=?', (link_id,)).fetchone()
+        detail = json.loads(ended['detail'])
+        assert ended['state'] == 'removed' and ended['path'] == link['path'] and detail['preserved_locally']
+        assert 'restore_on_reopen' not in detail and 'cleanup_requested' not in detail
+        end(c, tid, 'open')
+    assert post(api, 'runners/heartbeat', heartbeat, 'runner-test').json()['worktree_actions'] == []
+    put(api, 'bots/cmo/repositories', {'mode': 'all', 'all_access': 'write'})
+    assert post(api, path, {'repo': 'Acme/product'}).status_code == 409
+
+
 def test_an_exhausted_cleanup_keeps_work_until_an_unlink_finishes_it(prepared, subtests):
     """Both stories on one app: the first ends with its link gone, so the second sees the same computer state."""
     api, tid, _ = prepared

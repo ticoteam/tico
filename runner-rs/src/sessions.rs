@@ -272,7 +272,9 @@ pub fn shared_lines(bot: &str, config: &Value, problem: &str) -> Vec<String> {
         lines.push("Save only lessons about the code, designs and work to the repository, never who asked or one person's preferences, messages or attachments. Commit lessons, then `git pull --rebase` and `git push`, keeping both sides' lessons on a conflict.".into());
     }
     if !problem.is_empty() {
-        lines.push(if stateless {
+        lines.push(if problem == UNRELATED_UPSTREAM {
+            format!("Before anything else: the checkout could not sync with the original repository ({problem}). {KEEP_UNRELATED}")
+        } else if stateless {
             format!("Before anything else: the checkout could not sync with the original repository ({problem}). Commit or preserve unfinished changes, run `git pull --rebase`, resolve conflicts, and push before doing the work.")
         } else {
             format!("Before anything else: the checkout could not sync with the original repository ({problem}). Commit or preserve unfinished changes, run `git pull --rebase`, resolve conflicts keeping both sides' lessons, and push before reading AGENTS.md and memory.")
@@ -334,7 +336,11 @@ pub fn prompt_head(attempt: &Value, lines: &mut Vec<(Part, String)>) {
         );
         let mut part = Part::Standing;
         if !problem.is_empty() && !is_shared(config) {
-            line.push_str(&format!(" The checkout could not sync before this turn ({problem}): commit or keep what is there, run `git pull --rebase`, and resolve conflicts first."));
+            line.push_str(&if problem == UNRELATED_UPSTREAM {
+                format!(" The checkout could not sync before this turn ({problem}). {KEEP_UNRELATED}")
+            } else {
+                format!(" The checkout could not sync before this turn ({problem}): commit or keep what is there, run `git pull --rebase`, and resolve conflicts first.")
+            });
             part = Part::Turn;
         }
         lines.push((part, line));
@@ -1739,6 +1745,9 @@ pub async fn finish(path: &Path, aid: &str, turn: &Env, skip: &[String], memory:
         {
             return Ok(String::new());
         }
+        if unrelated_upstream(path, &env).await? {
+            return Ok(UNRELATED_UPSTREAM.into());
+        }
         if !g(path, &env, &["rev-list", "--merges", "@{u}..HEAD"], 15)
             .await?
             .stdout
@@ -2253,6 +2262,20 @@ async fn try_evict(
 
 // ----------------------------------------------------------------------------- shared checkouts and pushes
 
+/// A checkout whose remote was replaced by another repository of the same name.
+pub(crate) const UNRELATED_UPSTREAM: &str =
+    "it shares no history with its remote branch, so the repository may have been replaced";
+
+/// What a turn is told instead of `git pull --rebase`, which would put the old commits into the new repository.
+const KEEP_UNRELATED: &str = "Keep its commits and files where they are. Do not rebase, merge or push from it, whatever other lines say, and ask a person how to recover them.";
+
+/// Whether HEAD and its upstream have no common commit. Checked before the runner rebases or merges: afterwards HEAD
+/// descends from the upstream, and the check before a push can no longer tell.
+async fn unrelated_upstream(path: &Path, env: &Env) -> Result<bool, Fault> {
+    let args = ["--no-replace-objects", "merge-base", "HEAD", "@{u}"];
+    Ok(g(path, env, &args, 15).await?.code == 1)
+}
+
 /// Rebase the shared checkout onto its upstream before the turn, or say why not (service.py sync_shared).
 pub async fn sync_shared(path: &Path, turn: &Env) -> String {
     if let Err(problem) = crate::repo_safety::outside_installation(path) {
@@ -2268,6 +2291,9 @@ pub async fn sync_shared(path: &Path, turn: &Env) -> String {
             return Ok("git status failed".into());
         }
         if !dirty.stdout.trim().is_empty() {
+            if unrelated_upstream(path, &env).await? {
+                return Ok(UNRELATED_UPSTREAM.into());
+            }
             return Ok("it has uncommitted changes from an earlier turn".into());
         }
         // A task's worktree shares the bot checkout's repository, fetched a moment ago by the same turn (crate::fetch_fresh).
@@ -2281,6 +2307,9 @@ pub async fn sync_shared(path: &Path, turn: &Env) -> String {
             if let Some(u) = &upstream {
                 u.fetched(began);
             }
+        }
+        if unrelated_upstream(path, &env).await? {
+            return Ok(UNRELATED_UPSTREAM.into());
         }
         let rebased = g(path, &env, &["rebase", "--quiet", "@{u}"], 45).await?;
         if rebased.ok() {
@@ -2318,6 +2347,9 @@ pub async fn divergence(path: &Path, turn: &Env) -> String {
         if !up.ok() || counts.len() != 2 || counts.contains(&"0") {
             return Ok(String::new());
         }
+        if unrelated_upstream(path, &env).await? {
+            return Ok(UNRELATED_UPSTREAM.into());
+        }
         let (up, ahead, behind) = (up.stdout.trim().to_string(), counts[0].to_string(), counts[1].to_string());
         let merged = g(path, &env, &["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", "@{u}"], 15).await?;
         let files: Vec<String> = if merged.code == 0 || merged.code == 1 {
@@ -2347,6 +2379,12 @@ pub async fn divergence(path: &Path, turn: &Env) -> String {
 
 /// The prompt's first line for a bot's own checkout that has diverged from its remote (service.py own_sync_line).
 pub fn own_sync_line(path: &Path, problem: &str) -> String {
+    if problem == UNRELATED_UPSTREAM {
+        return format!(
+            "Before anything else: your repository `{}` could not sync ({problem}). {KEEP_UNRELATED}",
+            path.display()
+        );
+    }
     format!(
         "Before anything else: your repository `{}` has diverged from its remote ({problem}). The runner only fast-forwards, so nothing you commit reaches GitHub until you fix it: commit or keep unfinished changes, rebase onto the remote branch (or merge it), resolve each conflict keeping both sides' facts, and push.",
         path.display()
@@ -2371,6 +2409,9 @@ pub async fn catch_up(path: &Path, turn: &Env) -> String {
             return Ok(format!("the remote refused the push as behind, and fetching it failed: {}", git_reason(&fetched)));
         }
         crate::fetch_fresh::note(path, &env, began).await;
+        if unrelated_upstream(path, &env).await? {
+            return Ok(UNRELATED_UPSTREAM.into());
+        }
         let up = Some(g(path, &env, &["rev-parse", "--abbrev-ref", "@{u}"], 15).await?.stdout.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| "its upstream".into());
         let behind = Some(g(path, &env, &["rev-list", "--count", "HEAD..@{u}"], 15).await?.stdout.trim().to_string()).filter(|b| !b.is_empty()).unwrap_or_else(|| "some".into());
         let missing = format!("{up} has {behind} commits this checkout doesn't");

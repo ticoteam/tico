@@ -150,14 +150,37 @@ pub async fn push_repo(path: &Path, env: &Env) -> (i64, String) {
             ),
         );
     }
-    let dest = format!("HEAD:{rref}");
-    let mut args = vec!["push", "-q"];
-    if !remote.is_empty() && !rref.is_empty() {
-        args.push(&remote);
-        args.push(&dest);
+    if remote.is_empty() || rref.is_empty() {
+        return (
+            ahead,
+            "could not identify the upstream push destination".into(),
+        );
     }
+    let Some((true, head, _)) = git(path, &env, &["rev-parse", "--verify", "HEAD"], 10).await
+    else {
+        return (ahead, "could not identify the commit to push".into());
+    };
+    let head = head.trim();
+    if let Err(e) = crate::worktrees::require_remote_history(path, &env, &remote, head).await {
+        return (ahead, e.text());
+    }
+    let dest = format!("{head}:{rref}");
     let began = Instant::now();
-    match git(path, &env, &args, 60).await {
+    match git(
+        path,
+        &env,
+        &[
+            "push",
+            "-q",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &remote,
+            &dest,
+        ],
+        60,
+    )
+    .await
+    {
         Some((true, _, _)) => {
             crate::fetch_fresh::note(path, &env, began).await;
             (ahead, String::new())
@@ -293,6 +316,9 @@ pub async fn publish_history(path: &Path, repository: &str, env: &Env) -> (&'sta
     } else if current.is_empty() {
         run!(&["remote", "set-url", "origin", &wanted]);
     }
+    if let Err(e) = crate::worktrees::single_remote_destination(path, &env, "origin").await {
+        return ("failed", e.text());
+    }
     let (ok, listed, err) = run!(&["ls-remote", "--heads", "origin"], 60);
     if !ok {
         let text = why(&listed, &err);
@@ -381,8 +407,33 @@ pub async fn publish_history(path: &Path, repository: &str, env: &Env) -> (&'sta
                 },
             );
         }
+        if let Err(e) = crate::worktrees::require_remote_history(path, &env, "origin", "HEAD").await
+        {
+            return ("failed", e.text());
+        }
+    } else if !run!(&["for-each-ref", "refs/remotes/origin/"])
+        .1
+        .trim()
+        .is_empty()
+        || run!(&["config", "--get", &format!("branch.{branch}.remote")]).0
+    {
+        return (
+            "failed",
+            "Origin has no branches but the checkout has tracked it before".into(),
+        );
     }
-    let (ok, out, err) = run!(&["push", "-q", "-u", "origin", &branch], 60);
+    let (ok, out, err) = run!(
+        &[
+            "push",
+            "-q",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "-u",
+            "origin",
+            &branch
+        ],
+        60
+    );
     if !ok {
         return ("failed", format!("push failed: {}", why(&out, &err)));
     }

@@ -179,6 +179,7 @@ pub fn disk_floor(workspace: &Path) -> R<()> {
 }
 
 const GIT_TIMEOUT: u64 = 300;
+const REMOTE_HEAD_TIMEOUT: u64 = 10;
 
 #[test]
 fn worktree_git_and_clone_allow_large_repositories_time_to_finish() {
@@ -202,14 +203,11 @@ pub async fn git(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
     finished(args, check, done)
 }
 
-/// Runner git that only talks to origin (`ls-remote`, `push`), outside the repository's command gate
-/// (`gitrun::remote_ungated_as_bot`): a remote that stalls for its five minutes holds up no other Git work on the
-/// repository.
-async fn git_remote(path: &Path, env: &Env, args: &[&str], check: bool) -> R<Out> {
+/// Run a remote Git command without holding the repository's command gate.
+async fn git_remote(path: &Path, env: &Env, args: &[&str], timeout: u64, check: bool) -> R<Out> {
     crate::repo_safety::outside_installation(path)?;
     let done =
-        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, GIT_TIMEOUT)
-            .await;
+        gitrun::remote_ungated_as_bot(path, &crate::safegit::environment(env), args, timeout).await;
     finished(args, check, done)
 }
 
@@ -239,6 +237,142 @@ fn finished(args: &[&str], check: bool, done: gitrun::Ran) -> R<Out> {
         ));
     }
     Ok(done)
+}
+
+const UNRELATED_ORIGIN: &str = "Remote default branch has unrelated history; checkout kept locally";
+const PRESERVED_LOCK: &str = "Tico kept this checkout after its remote history was replaced";
+
+/// A tracking ref can outlive a repository at the same URL. Compare with the live default branch
+/// without refreshing tracking refs or FETCH_HEAD. Only a complete history can prove a replacement.
+async fn shares_remote_history(path: &Path, env: &Env, remote: &str, source: &str) -> R<bool> {
+    single_remote_destination(path, env, remote).await?;
+    let live = git_remote(
+        path,
+        env,
+        &["ls-remote", "--exit-code", remote, "HEAD"],
+        REMOTE_HEAD_TIMEOUT,
+        true,
+    )
+    .await?;
+    let head = live
+        .stdout
+        .trim()
+        .strip_suffix("\tHEAD")
+        .filter(|h| is_sha(h))
+        .ok_or_else(|| WtErr::msg("Remote default branch could not be verified"))?;
+    if !git(
+        path,
+        env,
+        &["cat-file", "-e", &format!("{head}^{{commit}}")],
+        false,
+    )
+    .await?
+    .ok()
+    {
+        git_remote(
+            path,
+            env,
+            &[
+                "-c",
+                "fetch.negotiationAlgorithm=noop",
+                "fetch",
+                "--no-tags",
+                "--no-prune",
+                "--no-prune-tags",
+                "--no-write-fetch-head",
+                "--no-recurse-submodules",
+                "--refmap=",
+                remote,
+                head,
+            ],
+            GIT_TIMEOUT,
+            true,
+        )
+        .await?;
+    }
+    let base = git(
+        path,
+        env,
+        &["--no-replace-objects", "merge-base", head, source],
+        false,
+    )
+    .await?;
+    if base.ok() {
+        return Ok(true);
+    }
+    if base.code == 1
+        && git(path, env, &["rev-parse", "--is-shallow-repository"], true)
+            .await?
+            .stdout
+            .trim()
+            == "false"
+    {
+        return Ok(false);
+    }
+    Err(WtErr::msg(
+        "Could not verify shared history with the remote default branch",
+    ))
+}
+
+pub(crate) async fn single_remote_destination(path: &Path, env: &Env, remote: &str) -> R<()> {
+    if remote.is_empty() || remote.starts_with('-') || remote == "." {
+        return Err(WtErr::msg(
+            "No remote destination verified for automatic push",
+        ));
+    }
+    let fetch = git(path, env, &["remote", "get-url", "--all", remote], true).await?;
+    let push = git(
+        path,
+        env,
+        &["remote", "get-url", "--push", "--all", remote],
+        true,
+    )
+    .await?;
+    if fetch.stdout.lines().count() != 1 || fetch.stdout != push.stdout {
+        return Err(WtErr::msg(
+            "Remote fetch and push must use the same single URL",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_remote_history(
+    path: &Path,
+    env: &Env,
+    remote: &str,
+    source: &str,
+) -> R<()> {
+    if shares_remote_history(path, env, remote, source).await? {
+        Ok(())
+    } else {
+        Err(WtErr::msg(UNRELATED_ORIGIN))
+    }
+}
+
+async fn cleanup_push(path: &Path, env: &Env, source: &str, branch: &str, check: bool) -> R<Out> {
+    let head = git(
+        path,
+        env,
+        &["rev-parse", "--verify", &format!("{source}^{{commit}}")],
+        true,
+    )
+    .await?;
+    let head = head.stdout.trim();
+    require_remote_history(path, env, "origin", head).await?;
+    git_remote(
+        path,
+        env,
+        &[
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            "origin",
+            &format!("{head}:refs/heads/{branch}"),
+        ],
+        GIT_TIMEOUT,
+        check,
+    )
+    .await
 }
 
 /// The task lock the tico CLI takes too: one worktree step at a time per task path on this computer.
@@ -1494,6 +1628,10 @@ async fn inspect_inner(
 ) -> R<()> {
     let path = safe_path(workspace, &text_of(&row["path"]))?;
     let d = detail(row);
+    if row["state"] == "removed" && crate::util::truthy(d.get("preserved_locally")) {
+        result["state"] = json!("removed");
+        return Ok(());
+    }
     let checkout_state = d.get("checkout_state").map(text_of).unwrap_or_default();
     let legacy_recorded = checkout_state == "legacy_present"
         && (row["state"] == "present" || row["state"] == "unknown");
@@ -1938,6 +2076,7 @@ pub async fn back_up(
             "Origin is not this task's repository; nothing pushed",
         ));
     }
+    require_remote_history(&path, env, "origin", head).await?;
     // Only move the copy forward from what is there: nothing yet, the head this computer copied last (`known`, which
     // a rebase may have rewritten), or an older head of this history. Anything else is work another writer put there
     // (a cleanup snapshot, say), which a copy must not replace.
@@ -1969,10 +2108,13 @@ pub async fn back_up(
         env,
         &[
             "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
             &format!("--force-with-lease=refs/heads/{wip}:{lease}"),
             "origin",
             &format!("{head}:refs/heads/{wip}"),
         ],
+        GIT_TIMEOUT,
         true,
     )
     .await;
@@ -2042,7 +2184,7 @@ fn test_destination(_: &str, _: &str) -> bool {
 /// The commit origin's ref `name` (a full name, `refs/heads/...`) points at, if it exists: matched by its whole
 /// name, never by a suffix `ls-remote` would also accept.
 async fn remote_ref(path: &Path, env: &Env, name: &str) -> R<Option<String>> {
-    let out = git_remote(path, env, &["ls-remote", "origin", name], true).await?;
+    let out = git_remote(path, env, &["ls-remote", "origin", name], GIT_TIMEOUT, true).await?;
     Ok(out.stdout.lines().find_map(|line| {
         let (sha, found) = line.split_once(char::is_whitespace)?;
         (found.trim() == name && is_sha(sha)).then(|| sha.to_string())
@@ -2487,7 +2629,19 @@ fn rebuildable(dir: &Path) -> bool {
         || (name.starts_with("tmp") && name.contains("pytest"))
 }
 
-/// Folders under `dir` to delete and git checkouts to consider, never through a symlink and at most six levels down.
+/// Whether `dir` is a linked worktree that Git holds locked (a checkout kept after its remote was replaced is). Read
+/// from the disk, since the server stops listing a finished task's checkout once its link has ended.
+fn locked_worktree(dir: &Path) -> bool {
+    regular_file::read(dir.join(".git"), SMALL).is_ok_and(|pointer| {
+        String::from_utf8_lossy(&pointer)
+            .trim()
+            .strip_prefix("gitdir: ")
+            .is_some_and(|admin| dir.join(admin).join("locked").exists())
+    })
+}
+
+/// Folders under `dir` to delete and git checkouts to consider, never through a symlink or into a locked worktree and
+/// at most six levels down.
 pub(crate) fn scratch(
     dir: &Path,
     depth: u32,
@@ -2503,6 +2657,7 @@ pub(crate) fn scratch(
         if !entry.file_type().is_ok_and(|t| t.is_dir())
             || entry.file_name() == ".git"
             || entry.file_name() == LEFT_BEHIND
+            || locked_worktree(&path)
         {
             continue;
         }
@@ -3106,6 +3261,42 @@ where
             return Err(WtErr::msg("Worktree base is outside the team workspace"));
         }
         let base = common.parent().unwrap().to_path_buf();
+        if !shares_remote_history(&path, env, "origin", "HEAD").await? {
+            if !matches!(
+                own(row, "task_status").as_str(),
+                "done" | "closed" | "declined"
+            ) {
+                return Err(WtErr::msg(UNRELATED_ORIGIN));
+            }
+            if !still_closed().await {
+                return Err(WtErr::Deferred(
+                    "Task reopened or bot is running; retry cleanup later".into(),
+                ));
+            }
+            let admin = git(&path, env, &["rev-parse", "--absolute-git-dir"], true).await?;
+            if !Path::new(admin.stdout.trim()).join("locked").is_file() {
+                git(
+                    &base,
+                    env,
+                    &[
+                        "worktree",
+                        "lock",
+                        "--reason",
+                        PRESERVED_LOCK,
+                        &path.display().to_string(),
+                    ],
+                    true,
+                )
+                .await?;
+            }
+            row.insert("preserved_locally".into(), json!(true));
+            return Ok("removed");
+        }
+        if crate::util::truthy(row.get("_cleanup_read_only")) {
+            return Err(WtErr::msg(
+                "This bot needs write access to save its worktree",
+            ));
+        }
         let origin_head = git(
             &base,
             env,
@@ -3206,13 +3397,7 @@ where
             && current == branch
             && !defaults.contains(&branch);
         if left_open && dirty && unpushed(&path, env, &against).await? > 0 {
-            git(
-                &path,
-                env,
-                &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
-                false,
-            )
-            .await?;
+            cleanup_push(&path, env, &format!("refs/heads/{branch}"), &branch, false).await?;
         }
         if crate::util::truthy(row.get("release")) {
             // Released while its task is open: the bot may still use it, so nothing is saved on its behalf.
@@ -3395,13 +3580,7 @@ where
             {
                 save("Save task work before cleanup").await?;
             }
-            git(
-                &path,
-                env,
-                &["push", "origin", &format!("HEAD:refs/heads/{wip}")],
-                true,
-            )
-            .await?;
+            cleanup_push(&path, env, "HEAD", &wip, true).await?;
             if !defaults.contains(&branch) {
                 let moved = fast_forward(&path, &branch, "HEAD", env).await;
                 git(&path, env, &["switch", &branch], true).await?;
@@ -3409,13 +3588,7 @@ where
             }
         } else if current == wip {
             // Retrying a failed snapshot push must still save its history.
-            git(
-                &path,
-                env,
-                &["push", "origin", &format!("HEAD:refs/heads/{wip}")],
-                true,
-            )
-            .await?;
+            cleanup_push(&path, env, "HEAD", &wip, true).await?;
             if !defaults.contains(&branch) {
                 if !git(
                     &path,
@@ -3441,34 +3614,23 @@ where
                 || crate::util::truthy(row.get("task_closed"))
                 || current.is_empty()
             {
-                git(
-                    &path,
-                    env,
-                    &["push", "origin", &format!("HEAD:refs/heads/{wip}")],
-                    true,
-                )
-                .await?;
+                cleanup_push(&path, env, "HEAD", &wip, true).await?;
             } else if current != branch || defaults.contains(&branch) {
                 return Err(WtErr::msg(
                     "Unpushed history on another or default branch; kept worktree",
                 ));
-            } else if !git(
+            } else if !cleanup_push(
                 &path,
                 env,
-                &["push", "origin", &format!("{branch}:refs/heads/{branch}")],
+                &format!("refs/heads/{branch}"),
+                &branch,
                 !left_open,
             )
             .await?
             .ok()
             {
                 // The branch refused them (a local rebase): the tree is leaving, so they go to the wip/ copy.
-                git(
-                    &path,
-                    env,
-                    &["push", "origin", &format!("HEAD:refs/heads/{wip}")],
-                    true,
-                )
-                .await?;
+                cleanup_push(&path, env, "HEAD", &wip, true).await?;
             }
         }
         if !still_closed().await {
@@ -4038,6 +4200,7 @@ impl Worktrees {
             if kind == "remove"
                 && is_closed
                 && !released
+                && action_row.get("preserved_locally") != Some(&json!(true))
                 && outcome.as_ref().is_ok_and(|s| s.0 == "removed")
             {
                 let path = text_of(&row["path"]);
@@ -4342,7 +4505,26 @@ impl Worktrees {
             text_of(&row["task_id"]),
             text_of(&row["repo"]),
         );
-        let (env, repo, token) = self.repository_env(&link, &name, true).await?;
+        let (env, repo, token) = match self.repository_env(&link, &name, true).await {
+            Ok(config) => config,
+            // A finished checkout can stay on disk when public origin proves its history was replaced.
+            Err(WtErr::Api(e))
+                if e.status == 403
+                    && kind == "remove"
+                    && matches!(
+                        text_of(&row["task_status"]).as_str(),
+                        "done" | "closed" | "declined"
+                    ) =>
+            {
+                action_row.insert("_cleanup_read_only".into(), json!(true));
+                (
+                    crate::safegit::clean_environment(&crate::env::process_environment()),
+                    Map::new(),
+                    String::new(),
+                )
+            }
+            Err(e) => return Err(e),
+        };
         for source in [row.as_object(), Some(&repo), action.as_object()]
             .into_iter()
             .flatten()
@@ -4451,7 +4633,7 @@ impl Worktrees {
             body.insert("expected_base".into(), json!(base));
         }
         let mut kept = Map::new();
-        for k in ["snapshot_skipped", "restore_source"] {
+        for k in ["snapshot_skipped", "restore_source", "preserved_locally"] {
             if let Some(v) = action_row.get(k) {
                 kept.insert(k.into(), v.clone());
             }
@@ -4467,6 +4649,11 @@ impl Worktrees {
             old.as_object_mut().unwrap().extend(kept);
             self.client.patch(&path, &old).await.map_err(WtErr::Api)?;
             restore_pending = false;
+        }
+        if action_row.get("preserved_locally") == Some(&json!(true)) {
+            let mut d = detail(row);
+            d.insert("preserved_locally".into(), json!(true));
+            return Ok((state.into(), Some(Value::Object(d).to_string())));
         }
         if restore_pending {
             let (head, target, base) = recorded.unwrap();

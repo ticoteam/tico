@@ -525,6 +525,7 @@ def heartbeat(self: Any, c: Any, who: Any, body: Any, *, live_tasks: Any = None,
         readiness.get('worktrees', False),
         self.store.settings.github_owner,
         live_tasks=live_tasks,
+        preserve_replaced=readiness.get('worktree_preserve_replaced', False),
     )
     # A worktree whose task neither this computer nor its owning bot here can read is left out and counted, so one
     # such task cannot fail the whole readiness report (task_privacy.require_payload refuses the response).

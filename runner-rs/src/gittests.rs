@@ -4654,6 +4654,213 @@ fn lead_origin_unchecked(workspace: &Path, bare: &Path, to: &str) {
 }
 
 #[tokio::test]
+async fn a_same_named_replacement_blocks_automatic_pushes_and_preserves_a_finished_checkout() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    sh(&tree, &["branch", "--set-upstream-to=origin/tico/feature"]);
+    let old_default = sh(&tree, &["rev-parse", "origin/main"]);
+    let head = commit(&tree, "old-work.txt");
+
+    let replacement = tmp.0.join("replacement");
+    sh(
+        &tmp.0,
+        &["init", "-qb", "main", replacement.to_str().unwrap()],
+    );
+    let new_default = commit(&replacement, "public.txt");
+    std::fs::rename(&bare, tmp.0.join("original.git")).unwrap();
+    sh(
+        &tmp.0,
+        &["init", "--bare", "-qb", "main", bare.to_str().unwrap()],
+    );
+    sh(
+        &replacement,
+        &["push", "-q", bare.to_str().unwrap(), "main"],
+    );
+
+    let refused = worktrees::back_up(&workspace, &row, &head, &env, false, "")
+        .await
+        .unwrap_err();
+    assert!(refused.text().contains("unrelated history"));
+    let (ahead, refused) = execute::push_repo(&tree, &env).await;
+    assert_eq!(ahead, 1);
+    assert!(refused.contains("unrelated history"));
+    assert_eq!(sh(&tree, &["rev-parse", "origin/main"]), old_default);
+
+    let mut action = row.as_object().unwrap().clone();
+    action.insert("task_status".into(), json!("open"));
+    action.insert(
+        "detail_json".into(),
+        json!(json!({"left_behind": "new-computer"}).to_string()),
+    );
+    std::fs::write(tree.join("unsaved.txt"), "keep this locally").unwrap();
+    let refused = worktrees::act(&workspace, &mut action, "remove", &env, &[], || async {
+        true
+    })
+    .await
+    .unwrap_err();
+    assert!(refused.text().contains("unrelated history"));
+
+    action.insert("task_status".into(), json!("closed"));
+    action.insert("_cleanup_read_only".into(), json!(true));
+    for _ in 0..2 {
+        let state = worktrees::act(&workspace, &mut action, "remove", &env, &[], || async {
+            true
+        })
+        .await
+        .unwrap();
+        assert_eq!(state, "removed");
+        assert_eq!(action["preserved_locally"], true);
+    }
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("unsaved.txt")).unwrap(),
+        "keep this locally"
+    );
+    assert!(
+        sh(&tree, &["worktree", "list", "--porcelain"]).contains("locked Tico kept this checkout")
+    );
+    assert_eq!(
+        sh(
+            &bare,
+            &["for-each-ref", "--format=%(refname) %(objectname)"]
+        ),
+        format!("refs/heads/main {new_default}")
+    );
+}
+
+/// A rebase or merge onto the replacement would make the old commits its descendants, which the push check then lets
+/// through. So each step that rewrites a session checkout refuses first, and the bot is not told to rebase it itself.
+#[tokio::test]
+async fn a_replaced_remote_never_takes_a_session_checkouts_old_commits() {
+    let tmp = Tmp::new();
+    let (bare, _seed) = remote(&tmp.0, "bot-eng");
+    let mine = tmp.0.join("mine");
+    sh(
+        &tmp.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            mine.to_str().unwrap(),
+        ],
+    );
+    let env = turn_env(&tmp.0, &[]);
+    let head = commit(&mine, "old-lesson.txt");
+    std::fs::rename(&bare, tmp.0.join("original.git")).unwrap();
+    let replacement = tmp.0.join("replacement");
+    sh(
+        &tmp.0,
+        &["init", "-qb", "main", replacement.to_str().unwrap()],
+    );
+    let public = commit(&replacement, "public.txt");
+    sh(
+        &tmp.0,
+        &["init", "--bare", "-qb", "main", bare.to_str().unwrap()],
+    );
+    sh(
+        &replacement,
+        &["push", "-q", bare.to_str().unwrap(), "HEAD:main"],
+    );
+
+    // Each step starts from the old commits again, so one that let them through cannot hide the next.
+    let settle = || {
+        let after = sh(&mine, &["rev-parse", "HEAD"]);
+        sh(&mine, &["reset", "-q", "--hard", &head]);
+        after
+    };
+    let mut steps = vec![];
+    steps.push((
+        "sync_shared",
+        sessions::sync_shared(&mine, &env).await,
+        settle(),
+    ));
+    let finished = sessions::finish(&mine, "run", &env, &[], true).await;
+    steps.push(("finish", finished, settle()));
+    steps.push(("catch_up", sessions::catch_up(&mine, &env).await, settle()));
+    steps.push((
+        "divergence",
+        sessions::divergence(&mine, &env).await,
+        settle(),
+    ));
+    std::fs::write(mine.join("unsaved.txt"), "keep this").unwrap();
+    let unsaved = sessions::sync_shared(&mine, &env).await;
+    steps.push(("sync_shared with unsaved files", unsaved, settle()));
+    let through: Vec<_> = steps
+        .iter()
+        .filter(|(_, problem, after)| !problem.contains("shares no history") || *after != head)
+        .collect();
+    assert!(through.is_empty(), "{through:#?}");
+    assert_ne!(execute::push_repo(&mine, &env).await.1, "");
+    assert_eq!(sh(&bare, &["rev-parse", "main"]), public);
+
+    let problem = &steps[0].1;
+    let session = json!({"path": "/ws/eng", "branch": "session", "upstream": "origin/main"});
+    for attempt in [
+        json!({"bot": "eng", "config": {"shared": true}, "branch_sync_problem": problem}),
+        json!({"bot": "eng", "config": {}, "_session": session, "branch_sync_problem": problem}),
+        json!({"bot": "eng", "config": {}, "repo_sync_problem": sessions::own_sync_line(&mine, problem)}),
+    ] {
+        let mut lines = vec![];
+        sessions::prompt_head(&attempt, &mut lines);
+        let told = lines
+            .iter()
+            .find(|(_, l)| l.contains("shares no history"))
+            .unwrap_or_else(|| panic!("nothing said about the replacement for {attempt}"));
+        assert!(
+            told.1.contains("Do not rebase, merge or push from it"),
+            "{}",
+            told.1
+        );
+    }
+}
+
+/// The server stops listing a preserved checkout once its link has ended, so only the lock on disk protects it when
+/// another checkout of the same task is cleaned up.
+#[tokio::test]
+async fn cleaning_up_a_sibling_leaves_everything_in_a_locked_checkout() {
+    let tmp = Tmp::new();
+    let (bare, _seed) = remote(&tmp.0, "product");
+    let workspace = tmp.0.join("ws");
+    let base = workspace
+        .join("repos")
+        .join(crate::repositories::base_folder("org/product"));
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    sh(
+        &tmp.0,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            base.to_str().unwrap(),
+        ],
+    );
+    let folder = workspace.join("tasks/abcd1234");
+    let kept = folder.join("product");
+    let sibling = folder.join("other");
+    for tree in [&kept, &sibling] {
+        let tree = tree.to_str().unwrap();
+        sh(
+            &base,
+            &["worktree", "add", "-q", "--detach", tree, "origin/HEAD"],
+        );
+    }
+    sh(&base, &["worktree", "lock", kept.to_str().unwrap()]);
+    for tree in [&kept, &sibling] {
+        std::fs::create_dir_all(tree.join("web/node_modules")).unwrap();
+        std::fs::write(tree.join("web/node_modules/patched.js"), "local edit").unwrap();
+    }
+
+    worktrees::clear_task_scratch(&workspace, "tasks/abcd1234/gone", &turn_env(&tmp.0, &[])).await;
+
+    assert!(!sibling.join("web/node_modules").exists());
+    assert_eq!(
+        std::fs::read_to_string(kept.join("web/node_modules/patched.js")).unwrap(),
+        "local edit"
+    );
+}
+
+#[tokio::test]
 async fn a_copy_goes_only_to_the_checkouts_own_repository() {
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
@@ -4929,7 +5136,7 @@ async fn stalled_remote() -> (
 }
 
 #[tokio::test]
-async fn a_stalled_remote_holds_up_neither_the_checkouts_git_nor_its_removal() {
+async fn a_stalled_remote_keeps_the_checkout_without_blocking_local_git() {
     use std::time::Duration;
     let tmp = Tmp::new();
     let env = turn_env(&tmp.0, &[]);
@@ -4955,24 +5162,22 @@ async fn a_stalled_remote_holds_up_neither_the_checkouts_git_nor_its_removal() {
     worktrees::git(&tree, &env, &["status", "--porcelain"], true)
         .await
         .unwrap();
-    // And the task's removal finishes without waiting on the remote to delete the old copy.
+    assert!(!copying.is_finished());
+    // Cached tracking refs cannot prove that the remote still has this checkout's history.
     let mut action_row = row.as_object().unwrap().clone();
     action_row.insert("full_name".into(), json!("org/product"));
-    let removed = tokio::time::timeout(
-        Duration::from_secs(60),
+    action_row.insert("task_status".into(), json!("closed"));
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
         worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
             true
         }),
     )
     .await
-    .expect("the removal waited on the remote");
-    assert!(
-        matches!(removed, Ok("removed")),
-        "{:?}",
-        removed.err().map(|e| e.text())
-    );
-    assert!(!tree.exists());
-    assert!(!copying.is_finished());
+    .expect("cleanup waited too long for the remote");
+    assert!(matches!(result, Err(worktrees::WtErr::Os(ref error)) if error == "TimeoutExpired"));
+    assert_eq!(sh(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(action_row.get("preserved_locally"), None);
     copying.abort();
     holder.abort();
 }
