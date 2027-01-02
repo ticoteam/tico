@@ -275,6 +275,8 @@ const ESC =
 /** The page as a frame draws it: links open a new tab, no refresh, the policy and base styles first. */
 export function frameDoc(doc: Document, marked = false, escape = true): string {
   for (const el of doc.querySelectorAll('script, base, link, meta[http-equiv], iframe, frame, object, embed')) el.remove();
+  // Sized screenshots reserve their space before loading. Let the browser defer the ones far below the reader.
+  for (const img of doc.querySelectorAll('img[width][height]:not([loading])')) img.setAttribute('loading', 'lazy');
   for (const el of doc.querySelectorAll('svg, svg *')) {
     el.removeAttribute('href');
     el.removeAttribute('xlink:href');

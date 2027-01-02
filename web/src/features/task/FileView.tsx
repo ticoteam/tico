@@ -55,13 +55,13 @@ function PageOrFile({ task, id, title, page, file, pin }: { task: string; id: st
   // An app runs sealed, with its bridge, only from its live address (the current version, the one served with a key).
   const app = p?.src && p.app && p.version ? { page: id, version: p.version } : null;
   const frame = useAppBridge(app);
-  // An app keeps its first address for its version: a renewed one would reload the frame and drop its bridge.
-  const mount = app ? `${id}@${app.version}` : '';
+  // A fresh address for the same file version would reload every screenshot, reset scroll and drop an
+  // app's bridge. Keep the address only while this version stays on screen, with the same sandbox.
+  const mount = p?.src && p.version ? `${app ? 'app' : 'page'}:${id}@${p.version}` : '';
   const [held, setHeld] = useState({ mount: '', src: '' });
-  if (app && p?.src && held.mount !== mount) setHeld({ mount, src: p.src });
-  // with no app drawn, nothing is held: the next one starts from the address read now (an old one may have expired)
-  if (!app && held.mount) setHeld({ mount: '', src: '' });
-  const src = app && held.mount === mount ? held.src : p?.src;
+  if (mount && p?.src && held.mount !== mount) setHeld({ mount, src: p.src });
+  if (!mount && held.mount) setHeld({ mount: '', src: '' });
+  const src = mount && held.mount === mount ? held.src : p?.src;
   if (!page || shown.isError) return <div className="frame fv">{file}</div>;
   if (text.isError) return <ReadFault what={title} reads={[text]} />;
   const html = text.data != null ? frameDoc(parsePage(text.data)) : null;
