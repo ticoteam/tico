@@ -160,9 +160,11 @@ def agy_computer(api, *, label="Agy Mac", operator="ana", usage_cap=True, instal
     m = runner(api, operator=operator, label=label)
     caps = [
         "model_subscriptions_v1",
+        "model_sign_out_v1",
         "model_connect_v1",
         "computer_logins_v1",
         agent_subscriptions.CAPABILITY,
+        "antigravity_plan_v1",
         SR.AGY_ACP_CAPABILITY,
         *([SR.AGY_CAPABILITY] if usage_cap else []),
     ]
@@ -178,6 +180,24 @@ def agy_computer(api, *, label="Agy Mac", operator="ana", usage_cap=True, instal
                 "bots": {},
                 "computer_profile": "own",
                 "runtimes": {"antigravity": {"installed": installed, "authenticated": "ready"}},
+                "harnesses": {
+                    "antigravity": {
+                        "name": "Antigravity",
+                        "runtime": "antigravity",
+                        "installed": installed,
+                        "version": "1.5.22" if installed else "",
+                        "managed": installed,
+                        "source": "tools" if installed else "",
+                        "pinned": False,
+                        "pin": "",
+                        "authenticated": "ready",
+                        "update_available": False,
+                        "latest": "",
+                        "wanted": False,
+                        "state": "idle",
+                        "detail": "",
+                    }
+                },
             },
             "profiles": [],
         },
@@ -213,9 +233,11 @@ def test_antigravity_refresh_overrides_stale_100_lifts_hold_and_works_without_as
     # the owner's own online computer can refresh their personal Antigravity plan.
     m = agy_computer(api, label="New Agy Mac", usage_cap=True)
     # Seed a stale 100% turn weekly reading with a future reset and an active weekly login hold.
+    earlier = H.shift(H.now(), seconds=-600)
     stale_at = H.shift(H.now(), seconds=-300)
     login = login_holds.subscription_login(sid)
     with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET created_at=?, credential_at=? WHERE id=?", (earlier, earlier, sid))
         save_metadata(
             c,
             SR.plan_key(sid),
@@ -236,7 +258,7 @@ def test_antigravity_refresh_overrides_stale_100_lifts_hold_and_works_without_as
             login,
             "antigravity",
             H.shift(H.now(), seconds=-60),
-            error="You've hit your weekly limit · resets later",
+            error="You've hit your weekly limit · resets Dec 1, 5am (UTC)",
         )
         held_until = login_holds.get(c, "", login, "antigravity")["until"]
     assert row(api, sid)["usage"]["used_pct"] == 100.0
@@ -331,4 +353,9 @@ def test_antigravity_periodic_polling_schedule_blocked_reset_and_backoff(api):
         sched = metadata(c, SR.plan_key(sid))["schedule"]
     assert sched["failures"] == 1
     assert H.shift(H.now(), seconds=200) < sched["next_at"] < H.shift(H.now(), seconds=400)
+    # Even past cooldown, exponential backoff is honored instead of looping on reset_passed.
+    with api.app.state.store.transaction() as c:
+        val = metadata(c, SR.plan_key(sid))
+        val["request"]["requested_at"] = H.shift(H.now(), seconds=-120)
+        save_metadata(c, SR.plan_key(sid), val)
     assert get(api, "runner-subscription-refreshes", m["token"])["refreshes"] == []

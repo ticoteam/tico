@@ -454,6 +454,9 @@ def _schedule_antigravity_reads(c, runner, exits, write):
         read_at = schedule.get('read_at') or ''
         next_dt = _instant(next_at)
         read_dt = _instant(read_at)
+        # Honor exponential backoff after a failure or expiry before overriding with reset/blocked shortcuts.
+        if failures > 0 and next_dt is not None and next_dt > now_at:
+            continue
         blocked = _antigravity_is_blocked(c, sid, value, now_at)
         due = False
         if read_dt is None and next_dt is None:
