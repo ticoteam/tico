@@ -424,7 +424,8 @@ html:not([data-layout="cards"]) .pk-settings .row.g-provider:not(.has-kind)>.pro
 .provider-name,.provider-usage{display:grid;gap:var(--s-0);min-width:0}
 .provider-name>.row-title{white-space:normal;overflow-wrap:break-word;line-height:1.35}
 .provider-usage-missing{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
-.provider-usage-missing .verb{height:auto;margin:0;padding:0 var(--s-1);font-size:var(--t-xs)}
+.provider-usage-meta{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-0) var(--s-2)}
+.provider-usage-missing .verb,.provider-usage-meta .verb{height:auto;margin:0;padding:0 var(--s-1);font-size:var(--t-xs)}
 .provider-name small,.provider-usage small{font-size:var(--t-xs);color:var(--muted)}
 .provider-name small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .provider-usage .meter{width:100%;max-width:140px}

@@ -32,6 +32,8 @@ pub const RENEW_HINTS: &str = "renew_hints_v1";
 /// Reads a Claude plan's week on request (subscription_refresh.rs `read_claude_plan`; backend/subscription_refresh.py
 /// `request_plan_read`).
 const PLAN_USAGE: &str = "plan_usage_v1";
+/// Reads an Antigravity plan's usage on request or schedule (`subscription_refresh.rs::read_antigravity_plan`).
+pub const AGY_USAGE: &str = "antigravity_usage_v1";
 const ATTEMPT_CREDENTIALS: &str = "attempt_credentials_v1";
 /// The computer's own logins are the ones readiness reads for these bots (runner.rs `computer_logins_for`).
 const COMPUTER_LOGINS: &str = "computer_logins_v1";
@@ -83,6 +85,7 @@ pub const CAPABILITIES: &[&str] = &[
     BURST_PREPARATION,
     // Antigravity turns and Connect's check over ACP (hosts/antigravity.rs): plans go only to a runner with this.
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
+    AGY_USAGE,
     crate::jobs::CAPABILITY,
 ];
 const DROP_FOR: Duration = Duration::from_secs(600);
@@ -125,6 +128,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    AGY_USAGE,
     RENEW_HINTS,
     "pool_prompt_v1",
     crate::job_probes::PLAIN,
@@ -671,6 +675,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    AGY_USAGE,
                     RENEW_HINTS,
                     "pool_prompt_v1",
                     crate::jobs::CAPABILITY,
@@ -721,7 +726,7 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some(RENEW_HINTS)
+            Some(AGY_USAGE)
         );
         let index_pp = CAPABILITIES
             .iter()
@@ -750,7 +755,7 @@ mod tests {
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
-            .filter(|c| ![RENEW_HINTS, "pool_prompt_v1"].contains(c))
+            .filter(|c| ![AGY_USAGE, RENEW_HINTS, "pool_prompt_v1"].contains(c))
             .collect();
         assert_eq!(
             refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),

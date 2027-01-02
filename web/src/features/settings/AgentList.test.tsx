@@ -691,6 +691,46 @@ describe('Settings › Providers', () => {
     expect(await screen.findByRole('menuitem', { name: 'Refresh usage' })).toBeTruthy();
   });
 
+  it('offers inline Refresh and Refresh usage menu item for Antigravity plans even when at 100% usage', async () => {
+    const agyPlan: Subscription = {
+      ...plan,
+      id: 'ag1',
+      kind: 'antigravity_login',
+      runtime: 'antigravity',
+      label: 'Antigravity plan',
+      name: "Ana's Antigravity plan",
+      preview: 'Google sign-in',
+      status: 'working',
+      order: 1,
+      usage: { used_pct: 100, window: 'week', cost_usd_month: null, resets_at: '2099-07-01T00:00:00Z' },
+    };
+    const agyChecking: Subscription = {
+      ...agyPlan,
+      id: 'ag2',
+      name: "Ana's Antigravity plan 2",
+      order: 2,
+      usage_refresh: { state: 'requested', requested_at: '2099-01-01T00:00:00Z' },
+    };
+    queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [], subscriptions: [agyPlan, agyChecking] }));
+    serve((url, method) => {
+      if (url === '/api/v2/model-subscriptions') return ok({ kinds: [], subscriptions: [agyPlan, agyChecking] });
+      if (method === 'POST' && url.endsWith('/usage-refresh')) return ok({ state: 'requested', requested_at: '2099-01-01T00:00:00Z' });
+    });
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    const mine = within(await screen.findByRole('region', { name: 'Your pool' }));
+    const firstRow = mine.getByTitle("Ana's Antigravity plan");
+    const refreshBtn = within(firstRow).getByRole('button', { name: 'Refresh' });
+    fireEvent.click(refreshBtn);
+    await waitFor(() =>
+      expect(sent).toContainEqual({ url: '/api/v2/model-subscriptions/ag1/usage-refresh', method: 'POST', body: {} }),
+    );
+    const secondRow = mine.getByTitle("Ana's Antigravity plan 2");
+    expect(within(secondRow).getByRole('button', { name: 'Checking…' })).toBeTruthy();
+
+    fireEvent.click(mine.getByRole('button', { name: "More for Ana's Antigravity plan" }));
+    expect(await screen.findByRole('menuitem', { name: 'Refresh usage' })).toBeTruthy();
+  });
+
   it('shows each pool’s exit and lets an eligible viewer change it', async () => {
     queryClient.setQueryData(['me'], { id: 'human:p1', role: 'member' });
     const other = { ...plan, id: 'other', name: 'Other plan', owner_id: 'human:p2', owner_name: 'Ben Sample' };

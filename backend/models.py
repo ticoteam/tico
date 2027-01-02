@@ -958,6 +958,7 @@ class Heartbeat(Contract):
             "relay_hints_v1",  # importer and Gateway changes are told to its computer (backend/events.py RELAY_HINTS)
             "antigravity_plan_v1",  # Antigravity plans on a runner that ran agy headless (0.6.250 to 0.6.253)
             "antigravity_acp_v1",  # Antigravity plans: Connect, install and turns over ACP (backend/model_subscriptions.py)
+            "antigravity_usage_v1",  # Antigravity plans: on-demand and periodic `agy usage --json` reads (backend/subscription_refresh.py)
             "inbox_rewrites_v1",  # legacy alias: Claude one-shot pool prompts (backend/pool_prompt.py)
             "inbox_rewrites_v2",  # legacy alias: Codex/Antigravity one-shot pool prompts (backend/pool_prompt.py)
             "pool_prompt_v1",  # generic stateless one-shot prompts on personal subscription pools (backend/pool_prompt.py)

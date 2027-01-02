@@ -153,3 +153,209 @@ def test_a_read_whose_reset_is_not_within_a_week_is_refused(api):
             token=m["token"],
             expected=422,
         )
+
+
+def agy_computer(api, *, label="Agy Mac", operator="ana", usage_cap=True, installed=True):
+    """A computer enrolled for Antigravity plans, optionally with `antigravity_usage_v1`."""
+    m = runner(api, operator=operator, label=label)
+    caps = [
+        "model_subscriptions_v1",
+        "model_sign_out_v1",
+        "model_connect_v1",
+        "computer_logins_v1",
+        agent_subscriptions.CAPABILITY,
+        "antigravity_plan_v1",
+        SR.AGY_ACP_CAPABILITY,
+        *([SR.AGY_CAPABILITY] if usage_cap else []),
+    ]
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "test",
+            "capabilities": caps,
+            "readiness": {
+                "schema_version": 1,
+                "bots": {},
+                "computer_profile": "own",
+                "runtimes": {"antigravity": {"installed": installed, "authenticated": "ready"}},
+                "harnesses": {
+                    "antigravity": {
+                        "name": "Antigravity",
+                        "runtime": "antigravity",
+                        "installed": installed,
+                        "version": "1.5.22" if installed else "",
+                        "managed": installed,
+                        "source": "tools" if installed else "",
+                        "pinned": False,
+                        "pin": "",
+                        "authenticated": "ready",
+                        "update_available": False,
+                        "latest": "",
+                        "wanted": False,
+                        "state": "idle",
+                        "detail": "",
+                    }
+                },
+            },
+            "profiles": [],
+        },
+        token=m["token"],
+    )
+    return m
+
+
+def connect_agy_plan(api, runner_info):
+    secret = '{"token":{"access_token":"ya29.synthetic-agy-usage-token","expiry":"2099-01-01T00:00:00Z"}}'
+    login = post(api, "model-subscriptions/connect", {"kind": "antigravity_login"})
+    done = post(api, f"runner-logins/{login['id']}/subscription", {"value": secret}, runner_info["token"])
+    assert done["state"] == "done"
+    with api.app.state.store.read() as c:
+        found = c.execute(
+            "SELECT id FROM model_subscriptions WHERE kind='antigravity_login' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    return str(found["id"]), secret
+
+
+def test_antigravity_refresh_overrides_stale_100_lifts_hold_and_works_without_assigned_bots(api):
+    from backend import login_holds
+    from backend.repositories import metadata, save_metadata
+    from backend.store import H
+
+    # Connect on an older runner without `antigravity_usage_v1`: it cannot read Antigravity usage on demand.
+    old = agy_computer(api, label="Old Agy Mac", usage_cap=False)
+    sid, secret = connect_agy_plan(api, old)
+    assert post(api, f"model-subscriptions/{sid}/usage-refresh", {}, expected=409)["error"]["code"] == "offline"
+    assert get(api, "runner-subscription-refreshes", old["token"])["refreshes"] == []
+
+    # Upgrade to a capable owner computer — even with NO bots assigned to Antigravity (e.g. bots switched to ChatGPT),
+    # the owner's own online computer can refresh their personal Antigravity plan.
+    m = agy_computer(api, label="New Agy Mac", usage_cap=True)
+    # Seed a stale 100% turn weekly reading with a future reset and an active weekly login hold.
+    earlier = H.shift(H.now(), seconds=-600)
+    stale_at = H.shift(H.now(), seconds=-300)
+    login = login_holds.subscription_login(sid)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET created_at=?, credential_at=? WHERE id=?", (earlier, earlier, sid))
+        save_metadata(
+            c,
+            SR.plan_key(sid),
+            {
+                "turn_weekly": {
+                    "used_percent": 100.0,
+                    "resets_at": reset_in(2),
+                    "reported_at": stale_at,
+                    "status": "rejected",
+                    "origin": "subscription",
+                    "subscription_id": sid,
+                }
+            },
+        )
+        login_holds.record(
+            c,
+            "",
+            login,
+            "antigravity",
+            H.shift(H.now(), seconds=-60),
+            error="You've hit your weekly limit · resets Dec 1, 5am (UTC)",
+        )
+        held_until = login_holds.get(c, "", login, "antigravity")["until"]
+    assert row(api, sid)["usage"]["used_pct"] == 100.0
+
+    # Ask for a fresh usage read on demand.
+    asked = post(api, f"model-subscriptions/{sid}/usage-refresh", {})
+    assert asked["state"] == "requested"
+    [read] = get(api, "runner-subscription-refreshes", m["token"])["refreshes"]
+    assert read["subscription"] == sid and read["runtime"] == "antigravity" and read["value"] == secret
+
+    # Runner reports post-reset 0% weekly (with null resets_at, as `agy usage --json` returns 1970 right after reset)
+    # and 5h window at 0%.
+    post(
+        api,
+        f"runner-subscription-refreshes/{read['id']}/report",
+        {
+            "profile": "",
+            "runtime": "antigravity",
+            "state": "succeeded",
+            "subscription": sid,
+            "plan": {"used_percent": 0, "resets_at": None},
+            "five_hour": {"used_percent": 0, "resets_at": None},
+        },
+        token=m["token"],
+    )
+    listed = row(api, sid)
+    assert listed["usage"]["window"] == "week"
+    assert listed["usage"]["used_pct"] == 0.0
+    assert listed["usage"]["weekly_used_pct"] == 0.0
+    assert listed["usage_refresh"]["state"] == "succeeded"
+
+    # Weekly hold was cut short so a probe turn can run immediately, and schedule was updated for 3h normal polling.
+    with api.app.state.store.read() as c:
+        hold = login_holds.get(c, "", login, "antigravity")
+        sched = (metadata(c, SR.plan_key(sid)) or {}).get("schedule") or {}
+    assert hold["until"] <= H.now() and hold["cut"] == held_until
+    assert sched["failures"] == 0 and sched["read_at"] and sched["next_at"] > H.shift(H.now(), seconds=2 * 3600)
+
+    # Next poll does not immediately enqueue another read.
+    assert get(api, "runner-subscription-refreshes", m["token"])["refreshes"] == []
+
+
+def test_antigravity_periodic_polling_schedule_blocked_reset_and_backoff(api):
+    from backend.repositories import metadata, save_metadata
+    from backend.store import H
+
+    m = agy_computer(api, label="Poll Mac", usage_cap=True)
+    sid, secret = connect_agy_plan(api, m)
+
+    # 1. Never-read Antigravity plan triggers a scheduled read on the runner's poll.
+    [first] = get(api, "runner-subscription-refreshes", m["token"])["refreshes"]
+    assert first["subscription"] == sid and first["runtime"] == "antigravity" and first["value"] == secret
+
+    # Report 100% used weekly -> schedule should pick the 30-minute blocked interval (not 3 hours).
+    post(
+        api,
+        f"runner-subscription-refreshes/{first['id']}/report",
+        {
+            "profile": "",
+            "runtime": "antigravity",
+            "state": "succeeded",
+            "subscription": sid,
+            "plan": {"used_percent": 100, "resets_at": reset_in(2)},
+        },
+        token=m["token"],
+    )
+    with api.app.state.store.read() as c:
+        sched = metadata(c, SR.plan_key(sid))["schedule"]
+    assert H.shift(H.now(), seconds=20 * 60) < sched["next_at"] < H.shift(H.now(), seconds=40 * 60)
+    assert get(api, "runner-subscription-refreshes", m["token"])["refreshes"] == []
+
+    # 2. If resets_at has already passed since read_at (past cooldown), poll immediately schedules a fresh check.
+    past_read = H.shift(H.now(), seconds=-600)
+    past_reset = H.shift(H.now(), seconds=-120)
+    with api.app.state.store.transaction() as c:
+        val = metadata(c, SR.plan_key(sid))
+        val["reading"]["resets_at"] = past_reset
+        val["request"]["requested_at"] = past_read
+        val["schedule"] = {"read_at": past_read, "next_at": H.shift(H.now(), seconds=7200), "failures": 0}
+        save_metadata(c, SR.plan_key(sid), val)
+    [after_reset] = get(api, "runner-subscription-refreshes", m["token"])["refreshes"]
+    assert after_reset["subscription"] == sid and after_reset["id"] != first["id"]
+
+    # 3. Failed read records backoff (5 min on first failure) and does not re-dispatch immediately.
+    post(
+        api,
+        f"runner-subscription-refreshes/{after_reset['id']}/report",
+        {"profile": "", "runtime": "antigravity", "state": "failed", "subscription": sid},
+        token=m["token"],
+    )
+    with api.app.state.store.read() as c:
+        sched = metadata(c, SR.plan_key(sid))["schedule"]
+    assert sched["failures"] == 1
+    assert H.shift(H.now(), seconds=200) < sched["next_at"] < H.shift(H.now(), seconds=400)
+    # Even past cooldown, exponential backoff is honored instead of looping on reset_passed.
+    with api.app.state.store.transaction() as c:
+        val = metadata(c, SR.plan_key(sid))
+        val["request"]["requested_at"] = H.shift(H.now(), seconds=-120)
+        save_metadata(c, SR.plan_key(sid), val)
+    assert get(api, "runner-subscription-refreshes", m["token"])["refreshes"] == []
