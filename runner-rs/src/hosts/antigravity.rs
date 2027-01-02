@@ -7837,6 +7837,7 @@ while True:
             stopper,
             exited,
             lease: Arc::new(lease),
+            sweep: Arc::new(Mutex::new(None)),
         };
         proc.reap().await;
         assert_eq!(

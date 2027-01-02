@@ -3945,6 +3945,7 @@ mod tests {
             identity: Some((10100, 10002)),
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::default(),
         };
         host.inner().procs.insert(thread.clone(), Arc::new(proc));
@@ -4033,6 +4034,7 @@ mod tests {
             identity: None,
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::default(),
         };
         drop(proc);
@@ -4082,6 +4084,7 @@ mod tests {
             identity: None,
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
@@ -4282,6 +4285,7 @@ while True:
             identity: None,
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()

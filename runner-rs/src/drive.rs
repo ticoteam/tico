@@ -379,13 +379,13 @@ impl Runner {
 
         while !complete {
             if d.flags.stopped.load(Ordering::SeqCst) {
-                if let Some(why) = d
+                let mem_why = d
                     .flags
                     .memory_limit
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .clone()
-                {
+                    .clone();
+                if let Some(why) = mem_why {
                     crate::util::log(&format!(
                         "Tico runner: {}: {aid}: {why}",
                         crate::turn_limits::CATEGORY
