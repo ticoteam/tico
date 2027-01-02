@@ -213,3 +213,5 @@ once and acts on the answers as on any renewal: the hint is never the order to s
 a lost hint, a stream that is down and a server that refuses the capability.
 
 With `voice_inputs_v1`, the runner stream's `voice_inputs` hint carries only `attempt_id` and `call_id`, and goes only to the computer still holding that attempt. It is sent for a new turn and when the active turn is skipped (its deadline passed). The runner fetches inputs on hints and reconnects, with a 3-second backup poll; while the server refuses the capability, or the stream is down or quiet past 25 seconds, it keeps the 400 ms poll.
+
+With `antigravity_usage_v1`, the runner can read an Antigravity plan's weekly and 5-hour usage windows via `agy usage --json` in response to `GET /api/v2/runner-subscription-refreshes` (both on-demand Refresh and periodic 3-hour / 30-minute blocked / post-reset reads). Older hubs drop the capability on a 422 heartbeat refusal and keep turn-based usage readings.

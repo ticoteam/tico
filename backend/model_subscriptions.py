@@ -1374,8 +1374,15 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
         return _reason("Update the computer to see usage")
     now = datetime.now(timezone.utc)
     account_of_plan = _plan_identity(sub)
-    best, weekly, percent_missing, outside = None, None, False, False
+    latest_by_window, percent_missing, outside = {}, False, False
     model_week = None  # the newest turn's model-scoped week: (used percent, taken, resets at)
+
+    def _record_window(label, candidate):
+        prev = latest_by_window.get(label)
+        # Newer reading for the same window always wins (e.g. a fresh 0% after an early reset beats a stale 100%).
+        if prev is None or candidate[1] > prev[1] or (candidate[1] == prev[1] and candidate[0] > prev[0]):
+            latest_by_window[label] = candidate
+
     for grant in readers:
         runner_id = grant["runner_id"]
         profile = ctx["ready"][runner_id].get("computer_profile") or ""
@@ -1409,49 +1416,39 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
             candidate = (reading["used_percent"], reported, label, reading.get("resets_at"))
             if windows is not None:
                 windows.append((label, "", reading["used_percent"], ends, reported))
-            if best is None or candidate[:2] > best[:2]:
-                best = candidate
-            if window == "weekly" and reading.get("resets_at") and (weekly is None or reported > weekly[1]):
-                weekly = candidate
+            _record_window(label, candidate)
     # The plan's own read (subscription_refresh.request_plan_read, or a full login's usage read, backend/claude_login.py):
-    # this plan's by its asking, and not from before its token was replaced. A full login's read has its 5-hour window
-    # and each model's week too.
+    # this plan's by its asking, and not from before its token was replaced. A full login's or Antigravity refresh has
+    # its 5-hour window too.
     since = _at(sub["credential_at"] or sub["created_at"])
     for reading, window, label in (
         (SR.plan_reading(meta), "weekly", "week"),
-        (meta.get("five_hour") if sub["kind"] == "claude_login" or route else None, "five_hour", "5h"),
+        (
+            meta.get("five_hour") if sub["kind"] in ("claude_login", "antigravity_login") or route else None,
+            "five_hour",
+            "5h",
+        ),
         (turn_weekly, "weekly", "week"),
         (turn_five_hour, "five_hour", "5h"),
         (turn_model_weekly, "model_weekly", ""),
     ):
         own = weekly_snapshot(reading, window)
-        if (
-            not own
-            or own["used_percent"] is None
-            or (own["resets_at"] and _at(own["resets_at"]) <= now)
-            or _at(own["reported_at"]) < since
-        ):
+        if not own or own["used_percent"] is None or _at(own["reported_at"]) < since:
             continue
         taken = _at(own["reported_at"])
+        ends = _at(own["resets_at"]) if own["resets_at"] else taken + WINDOWS[window]
+        if ends <= now:
+            continue
         if window == "model_weekly":
             if model_week is None or taken > model_week[1]:
                 model_week = (own["used_percent"], taken, own["resets_at"])
             continue
         candidate = (own["used_percent"], taken, label, own["resets_at"])
         if windows is not None:
-            windows.append(
-                (
-                    label,
-                    "",
-                    own["used_percent"],
-                    _at(own["resets_at"]) if own["resets_at"] else taken + WINDOWS[window],
-                    taken,
-                )
-            )
-        if best is None or candidate[:2] > best[:2]:
-            best = candidate
-        if window == "weekly" and own["resets_at"] and (weekly is None or taken > weekly[1]):
-            weekly = candidate
+            windows.append((label, "", own["used_percent"], ends, taken))
+        _record_window(label, candidate)
+    best = max(latest_by_window.values(), key=lambda item: (item[0], item[1])) if latest_by_window else None
+    weekly = latest_by_window.get("week")
     models = [
         m
         for m in (meta.get("models") or [] if sub["kind"] == "claude_login" else [])

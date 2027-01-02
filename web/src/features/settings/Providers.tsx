@@ -271,18 +271,7 @@ function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
   const [refreshing, setRefreshing] = useState(false);
   const u = s.usage;
   const credits = u?.reset_credits?.available;
-  if (u?.used_pct != null) {
-    const reset = limitReset(s);
-    return (
-      <span className="provider-usage">
-        <Meter pct={u.used_pct} over={atUsageLimit(s)} />
-        <small>
-          {Number(u.used_pct.toFixed(1))}%{u.window ? ` of ${u.window === 'week' ? 'week' : '5 hours'}` : ''}{reset && `, resets ${reset}`}
-          {creditsWord(credits)}
-        </small>
-      </span>
-    );
-  }
+  const pending = refreshing || s.usage_refresh?.state === 'requested';
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
@@ -292,12 +281,31 @@ function Usage({ s, canRefresh }: { s: Subscription; canRefresh: boolean }) {
       setRefreshing(false);
     }
   };
+  if (u?.used_pct != null) {
+    const reset = limitReset(s);
+    return (
+      <span className="provider-usage">
+        <Meter pct={u.used_pct} over={atUsageLimit(s)} />
+        <span className="provider-usage-meta">
+          <small>
+            {Number(u.used_pct.toFixed(1))}%{u.window ? ` of ${u.window === 'week' ? 'week' : '5 hours'}` : ''}{reset && `, resets ${reset}`}
+            {creditsWord(credits)}
+          </small>
+          {canRefresh && (
+            <button type="button" className="verb is-quiet" disabled={pending} onClick={() => void refresh()}>
+              {pending ? 'Checking…' : 'Refresh'}
+            </button>
+          )}
+        </span>
+      </span>
+    );
+  }
   return (
     <span className="provider-usage provider-usage-missing">
       <span>{u?.cost_usd_month != null ? `${usd(u.cost_usd_month)} this month` : u?.reason || '—'}{creditsWord(credits)}</span>
       {canRefresh && (
-        <button type="button" className="verb is-quiet" disabled={refreshing} onClick={() => void refresh()}>
-          Refresh
+        <button type="button" className="verb is-quiet" disabled={pending} onClick={() => void refresh()}>
+          {pending ? 'Checking…' : 'Refresh'}
         </button>
       )}
     </span>
@@ -332,7 +340,8 @@ function ProviderRow({
   const byWhen = s.reconnect_by && !needsReconnect(s) && fmtDate(s.reconnect_by);
   const manage = admin || own;
   const mayRemove = s.can_remove ?? manage;
-  const canRefreshUsage = manage && s.runtime === 'claude' && plan && !needsReconnect(s);
+  const canRefreshUsage =
+    manage && (s.runtime === 'claude' || s.runtime === 'antigravity') && plan && !needsReconnect(s);
   const showKind = !grouped;
   const showAgents = !pooled;
   const rowClass = ['row', 'g-provider', showKind && 'has-kind', showAgents && 'has-agents', atLimit && 'is-off'].filter(Boolean).join(' ');

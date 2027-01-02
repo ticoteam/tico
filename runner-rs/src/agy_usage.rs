@@ -97,7 +97,7 @@ impl Drop for Scratch {
 }
 
 /// Run `agy usage --json` on a copy of `token` and return its readings (`readings`); none when it cannot be read.
-async fn read(state: &Path, token: &str) -> Vec<Value> {
+pub(crate) async fn read(state: &Path, token: &str) -> Vec<Value> {
     static ONE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _one = ONE.get_or_init(Default::default).lock().await;
     // A test's plan turn never runs the computer's own agy.
@@ -251,6 +251,45 @@ pub fn readings(stdout: &str) -> Vec<Value> {
             json!({"window_minutes": minutes, "used_percent": used, "resets_at": reset})
         })
         .collect()
+}
+
+/// Convert `readings` into a `runner-subscription-refreshes/{id}/report` payload for an Antigravity plan.
+/// Weekly (`plan`) and 5-hour (`five_hour`) windows are both reported when present; a null reset (for example 0% used
+/// right after a reset when `agy` returns 1970 or omits `reset_time`) stays null so the server records the fresh quota.
+pub(crate) fn plan_report(readings: &[Value], now: f64) -> Value {
+    let pick = |minutes: u64, max_s: f64| -> Option<Value> {
+        let w = readings
+            .iter()
+            .find(|r| r["window_minutes"] == json!(minutes))?;
+        let used = w["used_percent"]
+            .as_f64()
+            .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))?;
+        let reset = match w["resets_at"].as_str() {
+            None => Value::Null,
+            Some(iso) => {
+                let left = crate::util::parse_iso(iso) - now;
+                if left > 0.0 && left <= max_s {
+                    json!(iso)
+                } else {
+                    Value::Null
+                }
+            }
+        };
+        Some(json!({"used_percent": used, "resets_at": reset}))
+    };
+    let weekly = pick(10080, 8.0 * 86_400.0);
+    let five_hour = pick(300, 6.0 * 3_600.0);
+    if weekly.is_none() && five_hour.is_none() {
+        return json!({"state": "failed"});
+    }
+    let mut out = json!({"state": "succeeded"});
+    if let Some(plan) = weekly {
+        out["plan"] = plan;
+    }
+    if let Some(five) = five_hour {
+        out["five_hour"] = five;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -432,5 +471,29 @@ mod tests {
         ] {
             assert!(!env.contains_key(gone), "{gone}");
         }
+    }
+
+    #[test]
+    fn plan_report_formats_weekly_and_five_hour_windows_and_allows_post_reset_null() {
+        let now = crate::util::parse_iso("2026-12-18T12:00:00Z");
+        let spent = plan_report(&readings(SPENT), now);
+        assert_eq!(spent["state"], "succeeded");
+        assert_eq!(spent["plan"]["used_percent"], 100.0);
+        assert_eq!(spent["plan"]["resets_at"], "2026-12-20T04:23:05Z");
+        assert!(spent.get("five_hour").is_none());
+
+        let reset = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2026-12-18T15:00:00Z"}]}]}}}"#
+            .replace('\n', "");
+        let got = plan_report(&readings(&reset), now);
+        assert_eq!(got["state"], "succeeded");
+        assert_eq!(got["plan"], json!({"used_percent": 0.0, "resets_at": null}));
+        assert_eq!(
+            got["five_hour"],
+            json!({"used_percent": 20.0, "resets_at": "2026-12-18T15:00:00Z"})
+        );
+
+        assert_eq!(plan_report(&[], now)["state"], "failed");
     }
 }

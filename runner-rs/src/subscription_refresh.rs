@@ -320,6 +320,27 @@ pub(crate) fn plan_week(stdout: &[u8]) -> Value {
     }
 }
 
+/// One read of an Antigravity plan's usage: runs `agy usage --json` in an isolated scratch home via `agy_usage::read`
+/// and formats both weekly and 5-hour windows for the server report. Never logs tokens or CLI output.
+pub async fn read_antigravity_plan(
+    state_dir: &std::path::Path,
+    token: &str,
+    canceled: &AtomicBool,
+) -> Value {
+    let path = std::env::var("PATH").unwrap_or_default();
+    if crate::env::which(&crate::harness_tools::executable_for("antigravity"), &path).is_none() {
+        return json!({"state": "unavailable"});
+    }
+    if canceled.load(Ordering::SeqCst) {
+        return json!({"state": "failed"});
+    }
+    let readings = crate::agy_usage::read(state_dir, token).await;
+    if canceled.load(Ordering::SeqCst) {
+        return json!({"state": "failed"});
+    }
+    crate::agy_usage::plan_report(&readings, crate::util::epoch_s())
+}
+
 /// One bounded worker per computer; a completed report is kept until delivered.
 pub struct Refreshes {
     polled: Option<Instant>,
@@ -412,16 +433,29 @@ impl Refreshes {
         // Only a runtime whose weekly window a refresh can read (`weekly_usage = "refresh"`).
         let refreshable =
             crate::harness_tools::caps(&text_of(&work["runtime"])).weekly_usage == "refresh";
-        // A plan's read (backend/subscription_refresh.py `request_plan_read`): its setup-token travels in the work, for this read only.
+        // A plan's read (backend/subscription_refresh.py `request_plan_read`): its credential travels in the work, for this read only.
+        let runtime = text_of(&work["runtime"]);
         let plan = work["subscription"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .map(|_| text_of(&work["env"]["CLAUDE_CODE_OAUTH_TOKEN"]));
+            .map(|_| {
+                if runtime == "antigravity" {
+                    ("antigravity", text_of(&work["value"]))
+                } else {
+                    ("claude", text_of(&work["env"]["CLAUDE_CODE_OAUTH_TOKEN"]))
+                }
+            });
+        let state_dir = runner.state.directory.clone();
         self.work = Some(work);
         let (slot, canceled) = (self.result.clone(), self.canceled.clone());
         self.worker = Some(tokio::spawn(async move {
             let result = match (plan, profile) {
-                (Some(token), _) if !token.is_empty() => read_claude_plan(&token, &canceled).await,
+                (Some(("antigravity", token)), _) if !token.is_empty() => {
+                    read_antigravity_plan(&state_dir, &token, &canceled).await
+                }
+                (Some(("claude", token)), _) if !token.is_empty() => {
+                    read_claude_plan(&token, &canceled).await
+                }
                 (Some(_), _) => json!({"state": "unavailable"}),
                 (None, Some(p)) if refreshable => read_codex(&p, &canceled).await,
                 _ => json!({"state": "unavailable"}),
