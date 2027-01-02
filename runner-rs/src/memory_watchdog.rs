@@ -158,7 +158,10 @@ pub async fn run_loop(runner: std::sync::Arc<crate::runner::Runner>) {
         if runner.stopping() {
             break;
         }
+        #[cfg(not(test))]
         let reading = crate::perf::start_memory().await;
+        #[cfg(test)]
+        let reading = crate::perf::MemoryReading::default();
         let idle = runner.active.lock().unwrap().is_empty()
             && runner.places.lock().unwrap().is_empty()
             && runner.starting.lock().unwrap().is_empty();
