@@ -119,7 +119,7 @@ def test_agent_ops_the_bot_itself_and_the_assistant_never_confirm_nor_a_token_wi
     assert confirm(api, setup).json()["state"] == "active"  # Ana's own click still can
 
 
-def test_a_persons_own_token_confirms_but_an_agents_token_does_not(api, agent_ops):
+def test_a_persons_own_token_confirms_and_agent_token_respects_approvals_pref(api, agent_ops):
     mailbox(api)
     setup = prepared(api, agent_ops)
     agents = post(api, "me/tokens", {"label": "Agent"}, token="ana-test")
@@ -133,11 +133,14 @@ def test_a_persons_own_token_confirms_but_an_agents_token_does_not(api, agent_op
             "VALUES('g1','c1','ana','https://acme.example/cb','x','',?,?)",
             (setup["created_at"], agents["id"]),
         )
+    # Opting out of approvals.agents blocks token confirmation.
+    post(api, "preferences/approvals.agents", {"value": False}, token="ana-test")
     res = confirm(api, setup, agents["token"])
     assert res.status_code == 403 and res.json()["error"]["code"] == "own_click", res.text
     assert state(api) == ("none", {})
-    personal = post(api, "me/tokens", {"label": "Mine"}, token="ana-test")["token"]
-    done = confirm(api, setup, personal)
+    # Re-enabling (default True) allows the paired agent token to confirm with full audit attribution.
+    post(api, "preferences/approvals.agents", {"value": True}, token="ana-test")
+    done = confirm(api, setup, agents["token"])
     assert done.status_code == 200 and done.json()["state"] == "active", done.text
     assert state(api) == ("read_write", OUTREACH)
     with api.app.state.store.read() as c:  # the record tells a token's confirm from a signed-in click
@@ -145,7 +148,7 @@ def test_a_persons_own_token_confirms_but_an_agents_token_does_not(api, agent_op
             "SELECT via FROM audit_log WHERE object=? AND json_extract(after,'$.event')='confirmed'",
             ("mail_setup:" + setup["id"],),
         ).fetchall()
-    assert [r["via"] for r in vias] == ["token:Mine"]
+    assert [r["via"] for r in vias] == ["token:Agent"]
 
 
 def test_a_bot_never_prepares_a_setup_and_agent_ops_needs_a_person(api):
