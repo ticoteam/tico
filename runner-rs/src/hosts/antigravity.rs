@@ -7461,7 +7461,7 @@ for line in sys.stdin:
         let left: i32 = rig.read(".left").trim().parse().unwrap();
         // `turn_sweep::finish` now reaps detached session children carrying `TICO_TURN_MARK` when agy exits.
         assert!(
-            gone(left as u32).await,
+            gone(left).await,
             "the detached program agy left running should have been swept on exit"
         );
         assert!(
