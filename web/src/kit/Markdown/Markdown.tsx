@@ -73,6 +73,23 @@ export function headings(text: string): Heading[] {
   return [...ids(lex(text))].map(([t, id]) => ({ id, text: t.text.trim() }));
 }
 
+/** Blocks that are not drawn: blank lines, and where a `[name]: address` leads. */
+const undrawn = (t: MarkedToken) => t.type === 'space' || t.type === 'def';
+
+/** Where each block a doc draws starts in its text (its line ends read as \n), in the order `Markdown` draws them. */
+export function blockStarts(text: string): number[] {
+  const src = text.replace(/\r\n|\r/g, '\n');
+  const tokens = lex(src);
+  // front matter is lexed as a fence, which is longer than its rules: count from the text's end
+  let at = src.length - tokens.reduce((n, t) => n + t.raw.length, 0);
+  const out: number[] = [];
+  for (const t of tokens) {
+    if (!undrawn(t)) out.push(Math.max(at, 0));
+    at += t.raw.length;
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- links
 
 /** Every safe link the text draws, in reading order, read from the same tokens `Markdown` draws (a bare address
@@ -302,7 +319,7 @@ export interface MarkdownProps {
 }
 
 export function Markdown({ text, compact = false, flow = false, tail, link, streaming = false }: MarkdownProps) {
-  const tokens = lex(text, compact, flow).filter((t) => t.type !== 'space' && t.type !== 'def');
+  const tokens = lex(text, compact, flow).filter((t) => !undrawn(t));
   const tailOwn = tail != null && tokens[tokens.length - 1]?.type !== 'paragraph';
   return (
     <>
