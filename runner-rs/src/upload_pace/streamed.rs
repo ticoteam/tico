@@ -4,7 +4,7 @@
 //! upload bench (`upload_bench`, ignored in the normal run).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -247,19 +247,7 @@ fn runner_at(url: &str, bounds: Bounds) -> (Arc<Runner>, std::path::PathBuf) {
 }
 
 fn flags() -> Arc<Flags> {
-    Arc::new(Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        ended: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(3600)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    })
+    Arc::new(Flags::new(Instant::now() + Duration::from_secs(3600)))
 }
 
 /// One step of a synthetic turn: an event to record, then a pause.

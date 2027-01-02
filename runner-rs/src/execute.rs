@@ -403,6 +403,8 @@ pub(crate) struct Flags {
     pub(crate) ended: AtomicBool,
     /// Why the hub stopped the turn when it said (a quarantine, Dev 573); a person's Stop gives none.
     pub(crate) stop_reason: Mutex<Option<String>>,
+    /// Set by `memory_watchdog` when killing a runaway turn at its memory limit or under emergency host pressure.
+    pub(crate) memory_limit: Mutex<Option<String>>,
     pub(crate) done: AtomicBool,
     /// A harness allocated for this turn must not park on the memory it just allocated.
     pub(crate) harness_allocated: Arc<AtomicBool>,
@@ -419,9 +421,31 @@ pub(crate) struct Flags {
 }
 
 impl Flags {
+    pub(crate) fn new(deadline: Instant) -> Self {
+        Self {
+            lost: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            stop_reason: Mutex::new(None),
+            memory_limit: Mutex::new(None),
+            done: AtomicBool::new(false),
+            harness_allocated: Arc::new(AtomicBool::new(false)),
+            start_acknowledged: AtomicBool::new(false),
+            granted: Mutex::new(None),
+            done_notify: Notify::new(),
+            deadline: Mutex::new(deadline),
+            tool_ran: AtomicBool::new(false),
+        }
+    }
+
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.ended.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn kill_for_memory(&self, reason: String) {
+        *self.memory_limit.lock().unwrap_or_else(|p| p.into_inner()) = Some(reason);
+        self.stop();
     }
 
     pub(crate) fn lose(&self) {

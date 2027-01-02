@@ -1153,6 +1153,7 @@ struct Proc {
     /// How to know what its commands leave running, stopped once it has ended (`stop`). None for a leased turn user's:
     /// everything that user runs is ended when it is handed back (crate::turn_users).
     sweep: Mutex<Option<turn_sweep::Turn>>,
+    _live_mark: turn_sweep::LiveMark,
     live: Mutex<Live>,
 }
 
@@ -1583,6 +1584,14 @@ impl PiHost {
             .collect()
     }
 
+    pub fn turn_marks(&self) -> Vec<String> {
+        self.inner()
+            .procs
+            .values()
+            .filter_map(|p| p.sweep.lock().unwrap().as_ref().map(|s| s.mark.clone()))
+            .collect()
+    }
+
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -1761,7 +1770,7 @@ impl PiHost {
                 turn_sweep::Tracking::watch(&tracking);
                 let stem = env.get(crate::turn_limits::SCOPE_ENV).map(String::as_str);
                 turn_sweep::Turn {
-                    mark,
+                    mark: mark.clone(),
                     cgroups: crate::turn_limits::scope_dir(stem, pid)
                         .into_iter()
                         .collect(),
@@ -1810,6 +1819,7 @@ impl PiHost {
             identity: settings.identity,
             sink,
             sweep: Mutex::new(sweep),
+            _live_mark: turn_sweep::LiveMark::new(&mark),
             live: Mutex::new(live),
         });
         tokio::spawn(Proc::read(
@@ -3935,6 +3945,7 @@ mod tests {
             identity: Some((10100, 10002)),
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::default(),
         };
         host.inner().procs.insert(thread.clone(), Arc::new(proc));
@@ -4023,6 +4034,7 @@ mod tests {
             identity: None,
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::default(),
         };
         drop(proc);
@@ -4072,6 +4084,7 @@ mod tests {
             identity: None,
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()
@@ -4272,6 +4285,7 @@ while True:
             identity: None,
             sink: Default::default(),
             sweep: Mutex::default(),
+            _live_mark: turn_sweep::LiveMark::new(""),
             live: Mutex::new(Live {
                 dead: true,
                 ..Default::default()

@@ -261,13 +261,13 @@ async fn read_mark_output(
 }
 
 #[cfg(target_os = "linux")]
-fn marks(turn: &Turn, procs: &HashMap<u32, Proc>) -> Result<HashMap<Process, bool>, &'static str> {
+fn read_all_marks(
+    procs: &HashMap<u32, Proc>,
+    use_bot_uid: bool,
+) -> Result<HashMap<Process, String>, &'static str> {
     use std::os::unix::fs::MetadataExt;
-    if turn.mark.is_empty() {
-        return Ok(HashMap::new());
-    }
     let prefix = format!("{MARK_ENV}=");
-    if let Some((uid, gid)) = crate::isolation::identity().filter(|_| turn.tracking.is_some()) {
+    if let Some((uid, gid)) = crate::isolation::identity().filter(|_| use_bot_uid) {
         // Docker has no per-turn systemd scope. Read only the mark as the bot UID,
         // with a clean environment and a system interpreter, so no bot code is imported.
         let interpreter = if std::path::Path::new("/usr/local/bin/python3").is_file() {
@@ -283,7 +283,7 @@ fn marks(turn: &Turn, procs: &HashMap<u32, Proc>) -> Result<HashMap<Process, boo
                 "-c",
                 r#"
 import os, sys
-prefix, expected = (arg.encode() for arg in sys.argv[1:])
+prefix = sys.argv[1].encode()
 for pid in os.listdir('/proc'):
     if not pid.isascii() or not pid.isdecimal():
         continue
@@ -297,14 +297,15 @@ for pid in os.listdir('/proc'):
         with open(path + '/environ', 'rb') as f:
             mark = next((v for v in f.read().split(b'\0') if v.startswith(prefix)), None)
         if mark is not None:
-            with open(stat, 'rb') as f:
-                if f.read().rsplit(b')', 1)[1].split()[19] == start:
-                    print(pid, start.decode(), int(mark == prefix + expected))
+            val = mark[len(prefix):]
+            if val and all(33 <= b <= 126 for b in val):
+                with open(stat, 'rb') as f:
+                    if f.read().rsplit(b')', 1)[1].split()[19] == start:
+                        print(pid, start.decode(), val.decode('ascii'))
     except (OSError, IndexError):
         pass
 "#,
                 &prefix,
-                &turn.mark,
             ])
             .env_clear()
             .stdin(std::process::Stdio::null())
@@ -327,14 +328,10 @@ for pid in os.listdir('/proc'):
                 let pid = fields.next()?.parse().ok()?;
                 let p = procs.get(&pid)?;
                 let start = fields.next()?.parse::<u64>().ok()?;
-                let ours = match fields.next()? {
-                    "0" => false,
-                    "1" => true,
-                    _ => return None,
-                };
+                let value = fields.next()?.to_string();
                 (p.id.start == start
                     && std::fs::metadata(format!("/proc/{pid}")).ok()?.uid() == uid)
-                    .then_some((p.id, ours))
+                    .then_some((p.id, value))
             })
             .collect());
     }
@@ -351,9 +348,75 @@ for pid in os.listdir('/proc'):
             let mark = raw
                 .split(|b| *b == 0)
                 .find_map(|kv| kv.strip_prefix(prefix.as_bytes()))?;
-            (process(p.id.pid)?.id == p.id).then_some((p.id, mark == turn.mark.as_bytes()))
+            let value = std::str::from_utf8(mark).ok()?.to_string();
+            (!value.is_empty() && process(p.id.pid)?.id == p.id).then_some((p.id, value))
         })
         .collect())
+}
+
+#[cfg(target_os = "linux")]
+fn marks(turn: &Turn, procs: &HashMap<u32, Proc>) -> Result<HashMap<Process, bool>, &'static str> {
+    if turn.mark.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(read_all_marks(procs, turn.tracking.is_some())?
+        .into_iter()
+        .map(|(proc_id, val)| (proc_id, val == turn.mark))
+        .collect())
+}
+
+/// One `/proc` + `TICO_TURN_MARK` scan on Linux: returns private RSS bytes grouped by mark, plus any
+/// non-zombie processes carrying a mark no longer held by any live harness or compute job.
+#[cfg(target_os = "linux")]
+pub(crate) fn scan_mark_memory() -> Result<(HashMap<String, u64>, Vec<Process>), &'static str> {
+    let procs = table();
+    let all = read_all_marks(&procs, true)?;
+    let live = live_marks();
+    let own = Own::now();
+    let mut rss_by_mark: HashMap<String, u64> = HashMap::new();
+    let mut stale: Vec<Process> = Vec::new();
+    for (proc_id, mark) in all {
+        if proc_id.pid <= 1 || own.line.contains(&proc_id.pid) {
+            continue;
+        }
+        let bytes = held(proc_id.pid);
+        *rss_by_mark.entry(mark.clone()).or_default() += bytes;
+        if !live.contains(&mark) {
+            stale.push(proc_id);
+        }
+    }
+    stale.sort_unstable_by_key(|p| p.pid);
+    Ok((rss_by_mark, stale))
+}
+
+/// Stop specific verified process identities (e.g. stale-marked orphans found by `scan_mark_memory`).
+/// Returns how many processes were actually stopped.
+#[cfg(target_os = "linux")]
+pub(crate) fn stop_processes_by_id(targets: &[Process]) -> usize {
+    if targets.is_empty() {
+        return 0;
+    }
+    let mut signaled = Vec::new();
+    for &p in targets {
+        if signal(p, libc::SIGTERM) {
+            signaled.push(p);
+        }
+    }
+    let until = Instant::now() + GRACE;
+    while Instant::now() < until && signaled.iter().copied().any(running) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for _ in 0..5 {
+        let still: Vec<Process> = signaled.iter().copied().filter(|&p| running(p)).collect();
+        if still.is_empty() {
+            break;
+        }
+        for p in still {
+            signal(p, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    signaled.into_iter().filter(|&p| !running(p)).count()
 }
 
 #[cfg(target_os = "macos")]
@@ -602,6 +665,56 @@ fn boot_id() -> String {
 /// Where the turns running now are written down: set once the ones a killed runner left are ended (`end_left`).
 static RUNNING: OnceLock<PathBuf> = OnceLock::new();
 
+/// Refcounted set of `TICO_TURN_MARK` values belonging to currently alive harness processes or compute jobs.
+/// Any process still in `/proc` carrying a mark outside this set is a leaked orphan from a finished turn.
+fn live_mark_registry() -> &'static Mutex<HashMap<String, usize>> {
+    static LIVE_MARKS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    LIVE_MARKS.get_or_init(Mutex::default)
+}
+
+/// RAII guard keeping `mark` in `live_marks()` while its harness process or compute job is alive.
+#[derive(Debug)]
+pub struct LiveMark(String);
+
+impl LiveMark {
+    pub fn new(mark: impl Into<String>) -> Self {
+        let mark = mark.into();
+        if !mark.is_empty() {
+            let mut map = live_mark_registry()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            *map.entry(mark.clone()).or_default() += 1;
+        }
+        Self(mark)
+    }
+}
+
+impl Drop for LiveMark {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            let mut map = live_mark_registry()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(count) = map.get_mut(&self.0) {
+                if *count <= 1 {
+                    map.remove(&self.0);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn live_marks() -> HashSet<String> {
+    live_mark_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .keys()
+        .cloned()
+        .collect()
+}
+
 /// A turn running in processes that carry `mark`, in a file named after the mark for the next runner should this one
 /// be killed. Dropped, the file goes: once the turn is over and swept, what is left was left on purpose.
 ///
@@ -610,30 +723,17 @@ static RUNNING: OnceLock<PathBuf> = OnceLock::new();
 #[derive(Debug)]
 pub struct Running {
     file: PathBuf,
+    _live: LiveMark,
     /// Followed for as long as the turn runs.
     #[cfg(target_os = "macos")]
     tracking: Option<Arc<Mutex<Tracking>>>,
 }
 
 impl Running {
-    /// `tracking` follows the harness already (Claude's and Codex's own). None when the turn cannot be written down
-    /// (a full disk): it runs all the same.
+    /// `tracking` follows the harness already (Claude's, Codex's, pi's and Antigravity's own). None when the turn
+    /// cannot be written down (a full disk): it runs all the same.
     pub fn new(mark: &str, tracking: Option<Arc<Mutex<Tracking>>>) -> Option<Self> {
         Self::within(RUNNING.get()?, mark, tracking)
-    }
-
-    /// For a harness nothing follows yet.
-    pub fn of(mark: &str, pid: Option<u32>) -> Option<Self> {
-        RUNNING.get()?;
-        #[cfg(target_os = "macos")]
-        let tracking = pid.map(|pid| {
-            let tracking = Tracking::new(pid);
-            Tracking::watch(&tracking);
-            tracking
-        });
-        #[cfg(not(target_os = "macos"))]
-        let tracking = pid.and(None);
-        Self::new(mark, tracking)
     }
 
     fn within(
@@ -660,6 +760,7 @@ impl Running {
         }
         Some(Running {
             file,
+            _live: LiveMark::new(mark),
             #[cfg(target_os = "macos")]
             tracking,
         })
@@ -1919,5 +2020,18 @@ for line in sys.stdin:
             "Turn ended: stopped 19 processes it left running: sh -c while :; do :; done (18);"
         ));
         assert_eq!(programs(&stopped), "sh, node");
+    }
+
+    #[test]
+    fn live_mark_guard_refcounts_and_clears_on_drop() {
+        let mark = format!("live-mark-{}", uuid::Uuid::new_v4().simple());
+        assert!(!live_marks().contains(&mark));
+        let first = LiveMark::new(&mark);
+        let second = LiveMark::new(&mark);
+        assert!(live_marks().contains(&mark));
+        drop(first);
+        assert!(live_marks().contains(&mark));
+        drop(second);
+        assert!(!live_marks().contains(&mark));
     }
 }

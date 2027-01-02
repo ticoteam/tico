@@ -318,3 +318,61 @@ def test_performance_sweep_batches_retention_and_revoked_runner_deletes(api, mon
         assert len(overloads) == 1 and overloads[0]["ended_at"] == now - P.STALE_S - 60 + P.MINUTE
         for tbl in ("runner_load_samples", "perf_points", "perf_usage", "perf_overloads"):
             assert c.execute(f"SELECT count(*) FROM {tbl} WHERE runner_id=?", (gone_id,)).fetchone()[0] == 0
+
+
+def test_critical_memory_deadman_switch_restarts_wedged_linux_runner_with_circuit_breaker(api):
+    from backend.models import PerformanceSample
+
+    r, _, attempt = setup_attempt(api)
+    rid = r["runner_id"]
+    now = int(H.parse_ts(H.now()).timestamp())
+    base = (now // P.MINUTE) * P.MINUTE
+
+    def mem_samples(start_ts, count, mem_used, mem_total=1000):
+        return [
+            PerformanceSample(**(sample(start_ts + i * P.MINUTE) | {"mem_used": mem_used, "mem_total": mem_total}))
+            for i in range(count)
+        ]
+
+    # Non-linux runner (macOS) never triggers the Linux critical-memory deadman switch.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE runners SET platform='darwin' WHERE id=?", (rid,))
+        P.ingest(c, rid, mem_samples(base - 9 * P.MINUTE, 10, 990), now=base)
+        assert c.execute("SELECT restart_requested_at FROM runners WHERE id=?", (rid,)).fetchone()[0] is None
+
+    # Switch to linux: 9 consecutive minutes at 99% is not enough; the 10th triggers restart + interrupts live attempt.
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM perf_points WHERE runner_id=?", (rid,))
+        c.execute("DELETE FROM runner_load_samples WHERE runner_id=?", (rid,))
+        c.execute("UPDATE runners SET platform='linux' WHERE id=?", (rid,))
+        P.ingest(c, rid, mem_samples(base - 8 * P.MINUTE, 9, 990), now=base)
+        assert c.execute("SELECT restart_requested_at FROM runners WHERE id=?", (rid,)).fetchone()[0] is None
+        P.ingest(c, rid, mem_samples(base + P.MINUTE, 1, 990), now=base + P.MINUTE)
+        assert c.execute("SELECT restart_requested_at FROM runners WHERE id=?", (rid,)).fetchone()[0] is not None
+        assert (
+            c.execute("SELECT stop_requested_at FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+            == H.TICO_ACTOR
+        )
+        events = c.execute(
+            "SELECT detail FROM events WHERE action='runner.auto_restart' AND target=?", (rid,)
+        ).fetchall()
+        assert len(events) == 1
+
+        # Cooldown blocks an immediate second auto-restart even if restart_requested_at was cleared.
+        c.execute("UPDATE runners SET restart_requested_at=NULL WHERE id=?", (rid,))
+        P.ingest(c, rid, mem_samples(base + 2 * P.MINUTE, 1, 990), now=base + 2 * P.MINUTE)
+        assert c.execute("SELECT restart_requested_at FROM runners WHERE id=?", (rid,)).fetchone()[0] is None
+
+        # 3 auto-restarts in the 3-hour window opens the circuit breaker even after cooldown.
+        for offset in (40 * P.MINUTE, 80 * P.MINUTE):
+            c.execute(
+                "INSERT INTO events(id,created_at,actor,action,target,detail) VALUES(?,?,?,?,?,?)",
+                (f"evt-{offset}", P._iso(base + P.MINUTE - offset), "system", "runner.auto_restart", rid, "{}"),
+            )
+        # Move the original event outside cooldown so only the 3-in-3h cap applies.
+        c.execute(
+            "UPDATE events SET created_at=? WHERE action='runner.auto_restart' AND target=? AND id NOT LIKE 'evt-%'",
+            (P._iso(base - 35 * P.MINUTE), rid),
+        )
+        P.ingest(c, rid, mem_samples(base + 3 * P.MINUTE, 1, 990), now=base + 3 * P.MINUTE)
+        assert c.execute("SELECT restart_requested_at FROM runners WHERE id=?", (rid,)).fetchone()[0] is None

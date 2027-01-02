@@ -1087,6 +1087,7 @@ async fn watch(
         Ok(how) => how,
         Err(end) => return Some(end),
     };
+    let _live_mark = crate::turn_sweep::LiveMark::new(&job.id);
     let mut child = match command(folder, job, &how, user).spawn() {
         Ok(child) => child,
         Err(e) => return Some(End::failed(format!("It could not start: {e}"))),

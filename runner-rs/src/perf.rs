@@ -588,6 +588,19 @@ pub fn memory_percent() -> Option<f64> {
         .then(|| 100.0 * mem.total.saturating_sub(mem.available) as f64 / mem.total as f64)
 }
 
+/// Effective total RAM available to this runner in bytes (respecting Docker cgroup memory caps).
+#[cfg(target_os = "linux")]
+pub fn effective_mem_total() -> Option<u64> {
+    let mut total = memory().total;
+    if crate::follow::kind() == "docker" {
+        if let Some((_, limit)) = cgroup_memory().filter(|(_, limit)| total == 0 || *limit < total)
+        {
+            total = limit;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
 /// Snapshot of Linux memory utilization and PSI stall percentage for start admission.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryReading {

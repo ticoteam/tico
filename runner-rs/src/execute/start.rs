@@ -36,8 +36,8 @@ pub(super) const KEEP_GRANT_FOR: Duration = Duration::from_secs(30);
 const HUB_AWAY: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
 const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
-/// How full memory may get before no turn starts, in percent.
-const MEMORY_HOLD_AT: f64 = 85.0;
+/// How full memory may get before no turn starts, in percent (shared with `memory_watchdog`).
+const MEMORY_HOLD_AT: f64 = crate::memory_watchdog::PRESSURE_MEM_PCT;
 
 /// How long a harness grows after its start: until then a reading may not show its memory, so it is counted whole.
 const GROWS_FOR: Duration = Duration::from_secs(20);
@@ -414,8 +414,6 @@ impl Runner {
         platform: &str,
         keep: bool,
     ) -> Result<bool, Fail> {
-        const PSI_HOLD_AT: f64 = 10.0;
-        const PSI_HOLD_CLEAR: f64 = 5.0;
         let aid = text_of(&attempt["id"]);
         self.may_start(flags)?;
         let linux_unallocated =
@@ -425,14 +423,16 @@ impl Runner {
         let memory_held = {
             let mut held = self.memory_hold.lock().unwrap();
             if let Some(mem) = memory {
-                *held = mem >= MEMORY_HOLD_AT || (*held && mem >= 80.0);
+                *held = mem >= MEMORY_HOLD_AT
+                    || (*held && mem >= crate::memory_watchdog::CLEAR_MEM_PCT);
             }
             memory.is_some() && *held
         };
         let psi_held = {
             let mut held = self.psi_hold.lock().unwrap();
             if let Some(p) = psi {
-                *held = p >= PSI_HOLD_AT || (*held && p >= PSI_HOLD_CLEAR);
+                *held = p >= crate::memory_watchdog::PRESSURE_PSI
+                    || (*held && p >= crate::memory_watchdog::CLEAR_PSI);
             }
             psi.is_some() && *held
         };

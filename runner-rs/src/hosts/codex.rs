@@ -591,6 +591,17 @@ impl CodexHost {
         }
     }
 
+    pub fn turn_marks(&self) -> Vec<String> {
+        self.0
+            .sweep
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.mark.clone())
+            .into_iter()
+            .collect()
+    }
+
     /// The home Codex signs in from: CODEX_HOME, else `~/.codex`.
     fn codex_home(&self) -> Option<PathBuf> {
         let home = |key| self.0.env.get(key).filter(|value| !value.is_empty());

@@ -1361,6 +1361,8 @@ struct Proc {
     exited: watch::Receiver<Option<i32>>,
     /// The `lease-token` file it reads HUB_TOKEN from, blanked before terminating.
     lease: Arc<crate::warm::LeaseToken>,
+    /// Detached children carrying `TICO_TURN_MARK` or tracked ancestry, swept once `agy` exits.
+    sweep: Arc<Mutex<Option<crate::turn_sweep::Turn>>>,
 }
 
 impl Proc {
@@ -1372,11 +1374,32 @@ impl Proc {
         }
     }
 
-    /// `terminate`, then until it has gone: whatever it was given (its home, the turn's folder) is not removed while it
-    /// runs.
+    async fn sweep_leftovers(&self) {
+        let target = self.sweep.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(target) = target {
+            let _ = crate::turn_sweep::finish(target, "antigravity", None).await;
+        }
+    }
+
+    /// `terminate`, then until it has gone, then sweep any detached children (`turn_sweep::finish`): whatever it was
+    /// given (its home, the turn's folder) is not removed while it runs, and detached daemons cannot outlive it.
     async fn reap(&self) {
+        let tracking = self
+            .sweep
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|s| s.tracking.clone());
+        if let Some(tracking) = tracking {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                tokio::task::spawn_blocking(move || crate::turn_sweep::Tracking::sample(&tracking)),
+            )
+            .await;
+        }
         self.terminate();
         let _ = super::exit(self.exited.clone()).await;
+        self.sweep_leftovers().await;
     }
 }
 
@@ -1631,6 +1654,9 @@ struct Agent {
     _plan: Option<crate::model_subscriptions::KeptHome>,
     /// The scope it was launched in where turns are limited (crate::turn_limits::launch_unit).
     unit: Option<String>,
+    /// The turn-sweep mark this process and all it starts carry (`TICO_TURN_MARK`).
+    mark: String,
+    _live_mark: crate::turn_sweep::LiveMark,
     /// For as long as it runs: a stop ends it with its commands, a killed runner does not.
     _running: Option<crate::turn_sweep::Running>,
     /// The conversation it holds open, and that session's config options as they now stand.
@@ -1730,15 +1756,16 @@ impl Session for Agent {
         })
     }
 
-    /// SIGKILL to its group now (no grace), then until it has gone.
+    /// SIGKILL to its group now (no grace), then until it has gone, then sweep any detached children.
     fn kill(&self) -> crate::keeper::Kill {
         let proc = self.proc.clone();
         Arc::new(move || {
             proc.lease.revoke();
             proc.stopper.terminate(Duration::ZERO);
-            let exited = proc.exited.clone();
+            let proc = proc.clone();
             Box::pin(async move {
-                let _ = super::exit(exited).await;
+                let _ = super::exit(proc.exited.clone()).await;
+                proc.sweep_leftovers().await;
             })
         })
     }
@@ -2271,6 +2298,8 @@ struct Inner {
     warm: Option<bool>,
     /// The launch scopes of the processes this attempt went on in (`scopes`).
     units: Vec<String>,
+    /// The turn-sweep marks of the processes this attempt went on in (`turn_marks`).
+    marks: Vec<String>,
     tx: Events,
 }
 
@@ -2317,6 +2346,7 @@ impl AntigravityHost {
                 cancelled: false,
                 warm: None,
                 units: vec![],
+                marks: vec![],
                 tx,
             }),
         }))
@@ -2365,6 +2395,10 @@ impl AntigravityHost {
     /// scope of the attempt that started it.
     pub fn scopes(&self) -> Vec<String> {
         self.inner().units.clone()
+    }
+
+    pub fn turn_marks(&self) -> Vec<String> {
+        self.inner().marks.clone()
     }
 
     fn path(&self, thread: &str) -> Option<PathBuf> {
@@ -2581,14 +2615,32 @@ impl AntigravityHost {
             }
         };
         self.0.allocation.mark();
-        let unit = crate::turn_limits::launch_unit(&super::bot_env(settings), child.id());
-        let running = crate::turn_sweep::Running::of(&mark, child.id());
+        let pid = child.id();
+        let unit = crate::turn_limits::launch_unit(&env, pid);
+        let tracking = pid.map(crate::turn_sweep::Tracking::new);
+        #[cfg(target_os = "macos")]
+        if let Some(tracking) = &tracking {
+            crate::turn_sweep::Tracking::watch(tracking);
+        }
+        let stem = env.get(crate::turn_limits::SCOPE_ENV).map(String::as_str);
+        let sweep = crate::turn_sweep::Turn {
+            mark: mark.clone(),
+            groups: pid.into_iter().collect(),
+            cgroups: pid
+                .and_then(|p| crate::turn_limits::scope_dir(stem, p))
+                .into_iter()
+                .collect(),
+            tracking: tracking.clone(),
+            ..Default::default()
+        };
+        let running = crate::turn_sweep::Running::new(&mark, tracking);
+        let live_mark = crate::turn_sweep::LiveMark::new(&mark);
         let sink = super::StderrSink::to(self.inner().tx.clone());
         let stderr =
             crate::run_diagnostics::Stderr::capture_with(&mut child, sink.sender(), &settings.env);
         log(&format!(
             "antigravity: agy started pid {}",
-            child.id().map_or("?".into(), |p| p.to_string())
+            pid.map_or("?".into(), |p| p.to_string())
         ));
         let stdout = child
             .stdout
@@ -2602,6 +2654,7 @@ impl AntigravityHost {
                 stopper,
                 exited,
                 lease: Arc::new(lease),
+                sweep: Arc::new(Mutex::new(Some(sweep))),
             },
             io: Io {
                 stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
@@ -2615,6 +2668,8 @@ impl AntigravityHost {
             home: home.to_string(),
             _plan: plan,
             unit,
+            mark,
+            _live_mark: live_mark,
             _running: running,
             session: None,
             options: Value::Null,
@@ -2695,13 +2750,22 @@ impl AntigravityHost {
                 let mut inner = self.inner();
                 inner.warm.get_or_insert(pooled);
                 inner.units.extend(agent.unit.clone());
+                if !inner.marks.contains(&agent.mark) {
+                    inner.marks.push(agent.mark.clone());
+                }
                 drop(inner);
                 return Ok((agent, true));
             }
             agent.stop().await;
         }
         let agent = self.spawn(settings, &home, key)?;
-        self.inner().warm.get_or_insert(false);
+        {
+            let mut inner = self.inner();
+            inner.warm.get_or_insert(false);
+            if !inner.marks.contains(&agent.mark) {
+                inner.marks.push(agent.mark.clone());
+            }
+        }
         Ok((agent, false))
     }
 
@@ -2801,6 +2865,9 @@ impl AntigravityHost {
                         let mut inner = self.inner();
                         ours(&inner) && {
                             inner.proc = Some(agent.proc.clone());
+                            if !inner.marks.contains(&agent.mark) {
+                                inner.marks.push(agent.mark.clone());
+                            }
                             true
                         }
                     };
@@ -7383,12 +7450,20 @@ for line in sys.stdin:
         let s = rig.settings(&[]);
         let (host, mut rx) = rig.host();
         let thread = host.start_thread(&s);
+        let started = std::time::Instant::now();
         host.start_turn(&thread, "leave", None).await.unwrap();
         let events = turn_events(&mut rx).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "turn waited for the 30s detached child instead of ending after HELD_OUTPUT_GRACE: {:?}",
+            started.elapsed()
+        );
         let left: i32 = rig.read(".left").trim().parse().unwrap();
-        // SAFETY: a plain signal to the program this test's own agy started.
-        let held = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
-        assert!(held, "the program it left had already ended");
+        // `turn_sweep::finish` now reaps detached session children carrying `TICO_TURN_MARK` when agy exits.
+        assert!(
+            gone(left).await,
+            "the detached program agy left running should have been swept on exit"
+        );
         assert!(
             events.iter().any(|e| e["kind"] == "turn_failed"),
             "{events:?}"
@@ -7770,6 +7845,7 @@ while True:
             stopper,
             exited,
             lease: Arc::new(lease),
+            sweep: Arc::new(Mutex::new(None)),
         };
         proc.reap().await;
         assert_eq!(

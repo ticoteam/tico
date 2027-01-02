@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -108,19 +108,10 @@ impl Runner {
             tries().take(&goal.tries_key);
         }
         let lease = attempt["lease_seconds"].as_f64().unwrap_or(60.0);
-        let flags = Arc::new(Flags {
-            lost: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            ended: AtomicBool::new(false),
-            stop_reason: Mutex::new(None),
-            done: AtomicBool::new(false),
-            harness_allocated: Arc::new(AtomicBool::new(false)),
-            start_acknowledged: AtomicBool::new(false),
-            granted: Mutex::new(None),
-            done_notify: Notify::new(),
-            deadline: Mutex::new(Instant::now() + Duration::from_secs_f64((lease - 15.0).max(0.0))),
-            tool_ran: std::sync::atomic::AtomicBool::new(false),
-        });
+        let flags = Arc::new(Flags::new(
+            Instant::now() + Duration::from_secs_f64((lease - 15.0).max(0.0)),
+        ));
+        let _live_turn = self.register_live_turn(&aid, &flags);
         let wake = Arc::new(Notify::new());
         // On the lease thread, so blocking work on this runtime's two workers cannot starve it (Dev 242).
         let renew_every = RENEW_INTERVAL;
@@ -1093,6 +1084,7 @@ impl Runner {
                 }
             }
             turn = Some(t.clone());
+            self.set_live_turn_marks(&aid, h.turn_marks());
             let d = Drive { limit_name: &limit_name, aid: &aid, host: h, thread: &th, effort: effort.as_deref(), limit, flags: &flags, wake: &wake, redactor: redactor.as_ref(), runtime: &runtime, bot: &bot, session: &key, fresh: fresh.as_ref() };
             drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut steered, &mut auth_rejected, &mut goal)).await?;
             turn = Some(drove.turn.clone());
@@ -1652,6 +1644,7 @@ impl Runner {
                 notes_report = crate::prompt::notes_sent(&attempt, &text);
                 crate::flight::fact_once(&aid, "warm", json!(h.warm()));
                 turn = Some(t.clone());
+                self.set_live_turn_marks(&aid, h.turn_marks());
                 let d = Drive {
                     limit_name: &limit_name,
                     aid: &aid,

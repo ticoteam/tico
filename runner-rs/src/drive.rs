@@ -379,6 +379,50 @@ impl Runner {
 
         while !complete {
             if d.flags.stopped.load(Ordering::SeqCst) {
+                let mem_why = d
+                    .flags
+                    .memory_limit
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                if let Some(why) = mem_why {
+                    crate::util::log(&format!(
+                        "Tico runner: {}: {aid}: {why}",
+                        crate::turn_limits::CATEGORY
+                    ));
+                    let _ = self
+                        .state
+                        .append_off(
+                            aid,
+                            "diagnostic",
+                            json!({"category": crate::turn_limits::CATEGORY, "end_reason": why}),
+                        )
+                        .await;
+                    goal.failure = Some(why.clone());
+                    goal.failed_at = Some(crate::util::epoch_s());
+                    end_step!();
+                    if retry.is_none() {
+                        self.interrupt_turn(d, &turn).await;
+                    }
+                    let failure = crate::follow::feature("turn_memory_limit").then(|| {
+                        json!({"kind": crate::turn_limits::CATEGORY, "code": Value::Null, "retryable": false, "capacity": false})
+                    });
+                    return Ok(Drove {
+                        outcome: "failed".into(),
+                        reply: why,
+                        tokens: spent(&earlier_tokens, &tokens),
+                        limited: false,
+                        acted,
+                        tool_ran,
+                        capacity: false,
+                        continues: false,
+                        retryable: false,
+                        resets_at: None,
+                        failure,
+                        turn,
+                        yielded: false,
+                    });
+                }
                 // A quarantine's Stop says why (Dev 573): the turn ends with that reason, never read as a lost computer.
                 let reason = d.flags.stop_reason.lock().unwrap().clone();
                 if let Some(why) = &reason {
@@ -1243,19 +1287,11 @@ pub(crate) mod tests {
     }
 
     fn flags(lost: bool) -> Flags {
-        Flags {
-            lost: AtomicBool::new(lost),
-            stopped: AtomicBool::new(false),
-            ended: AtomicBool::new(lost),
-            stop_reason: Mutex::new(None),
-            done: AtomicBool::new(false),
-            harness_allocated: Arc::new(AtomicBool::new(false)),
-            start_acknowledged: AtomicBool::new(false),
-            granted: Mutex::new(None),
-            done_notify: Notify::new(),
-            deadline: Mutex::new(Instant::now()),
-            tool_ran: std::sync::atomic::AtomicBool::new(false),
+        let flags = Flags::new(Instant::now());
+        if lost {
+            flags.lose();
         }
+        flags
     }
 
     /// The model's last words for `turn` on `thread`, the way the Claude host reports a finished turn.

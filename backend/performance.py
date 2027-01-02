@@ -38,6 +38,11 @@ KEEP_DAYS = 14
 SAMPLE_S = 30  # legacy duration unit: a usage row's n covers n * 30 s
 SUSTAINED = 10  # loaded minutes in a row that make an overload
 CPU_HIGH, MEM_HIGH = 90.0, 90.0
+CRITICAL_MEM = 95.0  # server-side deadman switch: 10 consecutive >=95% RAM minutes on Linux triggers auto-restart
+CRITICAL_SUSTAINED = 10
+AUTO_RESTART_COOLDOWN_S = 30 * 60
+AUTO_RESTART_WINDOW_S = 3 * 3600
+AUTO_RESTART_MAX = 3
 SWAP_HIGH, SWAP_MEM = 50.0, 80.0  # swapping: half the swap in use while memory is already 80% used
 DISK_LOW = 5.0  # percent free on the fullest volume
 STALE_S = 15 * 60  # an overload whose computer stopped reporting ends where its samples did
@@ -235,8 +240,69 @@ def ingest(c, runner_id, samples, now=None):
         )
     for ts in sorted(set(minutes)):  # each minute in turn: a backlog's calm minute ends an overload
         detect(c, runner_id, ts)
+    if minutes:
+        _check_critical_memory_restart(c, runner_id, max(minutes), now)
     c.execute("DELETE FROM runner_load_samples WHERE runner_id=? AND created_at<?", (runner_id, now - 48 * 3600))
     return kept
+
+
+def _check_critical_memory_restart(c, runner_id, upto, now):
+    """Server-side deadman switch for OOM-wedged Linux runners: if a computer stays at >=95% RAM for
+    CRITICAL_SUSTAINED consecutive minutes (well past the runner's own 5m watchdog), interrupt its live attempts
+    and request a restart, guarded by a per-computer cooldown and 3-per-3h circuit breaker."""
+    runner = c.execute(
+        "SELECT r.platform,r.restart_requested_at,r.turns_at_once,s.restart_since "
+        "FROM runners r LEFT JOIN runner_states s ON s.runner_id=r.id "
+        "WHERE r.id=? AND r.revoked_at IS NULL",
+        (runner_id,),
+    ).fetchone()
+    if (
+        not runner
+        or runner["platform"] != "linux"
+        or runner["restart_requested_at"]
+        or runner["restart_since"]
+        or runner["turns_at_once"] == 0
+    ):
+        return False
+    points = c.execute(
+        "SELECT created_at,mem_used,mem_total FROM perf_points "
+        "WHERE runner_id=? AND span=? AND created_at<=? ORDER BY created_at DESC LIMIT ?",
+        (runner_id, MINUTE, upto, CRITICAL_SUSTAINED),
+    ).fetchall()
+    if len(points) < CRITICAL_SUSTAINED:
+        return False
+    if points[0]["created_at"] - points[-1]["created_at"] > (CRITICAL_SUSTAINED - 1) * MINUTE:
+        return False
+    pcts = [_pct(p["mem_used"], p["mem_total"]) for p in points]
+    if any(p is None or p < CRITICAL_MEM for p in pcts):
+        return False
+    window_iso = _iso(now - AUTO_RESTART_WINDOW_S)
+    cooldown_iso = _iso(now - AUTO_RESTART_COOLDOWN_S)
+    recent = c.execute(
+        "SELECT created_at FROM events WHERE action='runner.auto_restart' AND target=? AND created_at>=? "
+        "ORDER BY created_at DESC",
+        (runner_id, window_iso),
+    ).fetchall()
+    if len(recent) >= AUTO_RESTART_MAX or any(r["created_at"] >= cooldown_iso for r in recent):
+        return False
+    from . import quarantine_stops
+
+    now_iso = _iso(now)
+    c.execute("UPDATE runners SET restart_requested_at=? WHERE id=?", (now_iso, runner_id))
+    live = c.execute(
+        "SELECT * FROM attempts WHERE runner_id=? AND state IN ('leased','running') AND lease_until>?",
+        (runner_id, now_iso),
+    ).fetchall()
+    reason = "The computer was restarted automatically after sustained critical memory pressure"
+    interrupted = sum(quarantine_stops.restart(c, row, reason) for row in live)
+    H.event(
+        c,
+        "system",
+        "runner.auto_restart",
+        runner_id,
+        {"reason": "critical_memory", "mem_pct": round(pcts[0], 1), "interrupted": interrupted},
+    )
+    return True
 
 
 def _add_usage(c, runner_id, span, ts, kind, key, bot, harness, n, cpu, cpu_max, mem, mem_max):
