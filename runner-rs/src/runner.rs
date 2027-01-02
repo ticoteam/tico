@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Map, Value};
 use tokio::task::JoinHandle;
 
@@ -40,6 +41,13 @@ pub const CLAIM_ROOM: u64 = 4 << 20;
 /// The claimed turns, parked ones included, a server that grants start places lets this computer hold for each turn it
 /// may run (backend/start_places.py LIVE_CAP_FACTOR).
 const CLAIMS_PER_PLACE: usize = 2;
+/// Claims open at once while turns wait in line at the server, which answers a claim with one turn at most: the line's
+/// delay and the server's work for one turn then overlap with the next one's. Two, because the server chooses a turn
+/// before it takes the write lock: with more, they often choose the same one and choose again, and four took it twice
+/// the processor time and longer than two.
+const CLAIMS_AT_ONCE: usize = 2;
+/// How the place of a claim that is on its way begins among the `places`: it is no turn.
+pub(crate) const CLAIM_PLACE: &str = "<claim ";
 /// Keys whose values move on every report without anything having changed (service.py VOLATILE).
 const VOLATILE: &[&str] = &[
     "free_bytes",
@@ -135,9 +143,9 @@ pub struct Runner {
     worktree_stamp: AtomicBool,
     /// The server accepts short start reservations; claims opt in only after its heartbeat says so.
     start_places: AtomicBool,
-    /// A claim whose answer never came back: key, body and first send. The next claim sends it again, so a job the
+    /// The claims whose answers never came back: key, body and first send. The next claims send them again, so a job the
     /// server leased meanwhile is handed over instead of stranded until its lease runs out (Dev 612).
-    unanswered_claim: Mutex<Option<(String, Value, Instant)>>,
+    unanswered_claims: Mutex<Vec<(String, Value, Instant)>>,
     /// The server takes runtimes' `credential_source` (its heartbeat reply said so); until then it is left out.
     credential_source: AtomicBool,
     /// The server takes the signed-in account and the 5-hour window (its heartbeat reply said so); until then
@@ -373,7 +381,7 @@ impl Runner {
             session_sizes: Arc::new(crate::session_sizes::SessionSizes::new()),
             worktree_stamp: AtomicBool::new(false),
             start_places: AtomicBool::new(false),
-            unanswered_claim: Mutex::new(None),
+            unanswered_claims: Mutex::new(Vec::new()),
             credential_source: AtomicBool::new(false),
             accounts: AtomicBool::new(false),
             flush_locks: Mutex::new(HashMap::new()),
@@ -1485,12 +1493,11 @@ impl Runner {
     /// its record if it leased a job (store.py is_poll). A slow server took 20-60 s per claim on Oct 27 against this
     /// client's 10 s timeout, and every claim it finished after the runner gave up stranded a lease.
     async fn claim_again_or(&self, body: Option<Value>) -> Result<ClaimAnswer, ApiError> {
-        let pending = self
-            .unanswered_claim
-            .lock()
-            .unwrap()
-            .take()
-            .filter(|(_, _, at)| at.elapsed() < UNANSWERED_CLAIM_REPLAY);
+        let pending = {
+            let mut lost = self.unanswered_claims.lock().unwrap();
+            lost.retain(|(_, _, at)| at.elapsed() < UNANSWERED_CLAIM_REPLAY);
+            lost.pop()
+        };
         let replayed = pending.is_some();
         let Some((key, body, at)) = pending
             .or_else(|| body.map(|body| (uuid::Uuid::new_v4().to_string(), body, Instant::now())))
@@ -1504,7 +1511,7 @@ impl Runner {
         let sent = Instant::now();
         let result = self.client.post("jobs/claim", &body, Some(&key)).await;
         if matches!(&result, Err(e) if e.retryable) {
-            *self.unanswered_claim.lock().unwrap() = Some((key, body, at));
+            self.unanswered_claims.lock().unwrap().push((key, body, at));
         }
         let mut answer: ClaimAnswer = result.and_then(decode)?;
         if let Some(lease) = answer.burst_lease.take() {
@@ -1523,10 +1530,26 @@ impl Runner {
     /// Whether this computer may ask for work. Once a server grants start places itself it goes on asking with every
     /// place taken, up to the claims that server lets it hold (backend/start_places.py live_limit): the server then hands
     /// out only a person's message, which starts in the place kept for people or waits first in line for the next one.
-    fn may_claim(&self, places: usize, limit: usize) -> bool {
+    /// Each of the `open` claims may still bring a turn: it counts as one, and has its own entry among the `places`.
+    fn may_claim(&self, places: usize, open: usize, limit: usize) -> bool {
         places < limit
             || (self.start_places.load(Ordering::SeqCst)
-                && self.active.lock().unwrap().len() < CLAIMS_PER_PLACE * limit)
+                && self.active.lock().unwrap().len() + open < CLAIMS_PER_PLACE * limit)
+    }
+
+    /// One claim, and the name of the place it holds meanwhile. An unanswered claim may already own a lease:
+    /// `replay_only` resolves it even when new claims are closed.
+    async fn ask(
+        &self,
+        place: String,
+        replay_only: bool,
+    ) -> (String, Result<ClaimAnswer, ApiError>) {
+        let result = if replay_only {
+            self.claim_again_or(None).await
+        } else {
+            self.claim_next().await
+        };
+        (place, result)
     }
 
     /// Free bytes on the volume of the runner's state; a volume that cannot be read holds nothing back.
@@ -1555,11 +1578,14 @@ impl Runner {
     }
 
     fn has_unanswered_claim(&self) -> bool {
-        self.unanswered_claim
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|(_, _, at)| at.elapsed() < UNANSWERED_CLAIM_REPLAY)
+        self.unanswered() > 0
+    }
+
+    fn unanswered(&self) -> usize {
+        let lost = self.unanswered_claims.lock().unwrap();
+        lost.iter()
+            .filter(|(_, _, at)| at.elapsed() < UNANSWERED_CLAIM_REPLAY)
+            .count()
     }
 
     fn state_bot(&self, aid: &str) -> Option<String> {
@@ -1724,6 +1750,8 @@ struct Clock {
     /// When each event channel was last read on its interval, by its index in `events::CHANNELS`.
     polled: [Option<Instant>; crate::events::CHANNELS.len()],
     next_claim: Option<Instant>,
+    /// Turns that came one after another, with no claim between them that got none.
+    in_a_row: usize,
     idle_claims: u32,
     claim_hint: (Option<Instant>, f64),
     claim_live_at: Option<Instant>,
@@ -1774,7 +1802,14 @@ impl Clock {
         self.next_claim.is_none() || self.claim_live_at.is_none_or(|t| now >= t)
     }
 
+    /// How many claims may be open now. A second one only once two turns came in a row, so an idle computer and one
+    /// lone message cost the server the claims they always did.
+    fn claims_at_once(&self) -> usize {
+        self.in_a_row.clamp(1, CLAIMS_AT_ONCE)
+    }
+
     fn claimed(&mut self, got: bool) {
+        self.in_a_row = if got { self.in_a_row + 1 } else { 0 };
         if got {
             return;
         }
@@ -1961,6 +1996,7 @@ impl Runner {
         let mut clock = Clock {
             polled: [None; crate::events::CHANNELS.len()],
             next_claim: None,
+            in_a_row: 0,
             idle_claims: 0,
             claim_hint: (None, CLAIM_IDLE_MAX),
             claim_live_at: None,
@@ -2175,35 +2211,42 @@ impl Runner {
         }
         // The server reserves starts atomically; waiting workers do not consume computer capacity.
         let claiming_since = Instant::now();
+        let mut asks = FuturesUnordered::new();
+        let (mut asked, mut over, mut failed) = (0u64, false, None);
         loop {
             let draining = self.drain.claims_closed();
             let replay_only = blocked || draining;
-            {
+            let lost = self.unanswered();
+            let wide = match (over, replay_only) {
+                (true, _) => 0,
+                (_, true) => lost * usize::from(draining),
+                _ => lost.max(clock.claims_at_once()),
+            };
+            while asks.len() < wide {
+                let again = asks.len() < lost;
                 let mut places = self.places.lock().unwrap();
                 let limit = self.turn_limit.load(Ordering::SeqCst);
-                if replay_only {
-                    if !draining || !self.has_unanswered_claim() {
-                        break;
-                    }
-                } else if !self.may_claim(places.len(), limit)
-                    || !clock.claim_due(&self.events)
-                    || (self.holds_for_disk(self.free_disk()) && !self.has_unanswered_claim())
+                if !replay_only
+                    && (!self.may_claim(places.len(), asks.len(), limit)
+                        || !(clock.claim_due(&self.events) || again)
+                        || (self.holds_for_disk(self.free_disk()) && !again))
                 {
                     break;
                 }
+                asked += 1;
+                let place = format!("{CLAIM_PLACE}{asked}>");
                 if replay_only || places.len() < limit {
-                    places.insert("<claim>".into());
+                    places.insert(place.clone());
                 }
+                asks.push(self.ask(place, replay_only));
             }
-            // An unanswered claim may already own a lease. Resolve it even when new claims are closed.
-            let result = if replay_only {
-                self.claim_again_or(None).await
-            } else {
-                self.claim_next().await
+            // Every claim is heard out before this pass ends, whatever closes or fails meanwhile.
+            let Some((place, result)) = asks.next().await else {
+                break;
             };
             {
                 let mut places = self.places.lock().unwrap();
-                places.remove("<claim>");
+                places.remove(&place);
                 if let Some(attempt) = result.as_ref().ok().and_then(|r| r.attempt.as_ref()) {
                     // A turn claimed while every place is taken is parked: it asks for a place when one frees.
                     if places.len() < self.turn_limit.load(Ordering::SeqCst)
@@ -2213,7 +2256,15 @@ impl Runner {
                     }
                 }
             }
-            let result = result?;
+            let result = match result {
+                Ok(result) => result,
+                Err(e) => {
+                    over = true;
+                    clock.in_a_row = 0;
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
             let attempt = result.attempt.map(Value::Object);
             let got = attempt.is_some();
             if let Some(attempt) = attempt {
@@ -2248,15 +2299,12 @@ impl Runner {
                 ));
                 *paused_note = paused;
             }
-            if !got {
-                break;
-            }
-            let finished = workers.values().any(JoinHandle::is_finished);
-            if !clock.claim_again(&self.events, claiming_since.elapsed(), finished) {
-                break;
+            if got {
+                let finished = workers.values().any(JoinHandle::is_finished);
+                over |= !clock.claim_again(&self.events, claiming_since.elapsed(), finished);
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 
@@ -2278,6 +2326,7 @@ pub(crate) mod tests {
                 clock: Clock {
                     polled: [None; crate::events::CHANNELS.len()],
                     next_claim: None,
+                    in_a_row: 0,
                     idle_claims: 0,
                     claim_hint: (None, CLAIM_IDLE_MAX),
                     claim_live_at: None,
@@ -2832,6 +2881,7 @@ pub(crate) mod tests {
             let mut clock = Clock {
                 polled: [None; crate::events::CHANNELS.len()],
                 next_claim: None,
+                in_a_row: 0,
                 idle_claims: 0,
                 claim_hint: (None, CLAIM_IDLE_MAX),
                 claim_live_at: None,
@@ -2867,6 +2917,222 @@ pub(crate) mod tests {
             && r.contains("\"start_places\":true")
             && !r.contains("people_only")));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A server that takes `delay` for a claim and answers several at once. It gives each waiting turn out once, to the
+    /// key that asked, and loses the first answers of the turns in `loses`. Any other request stays unanswered.
+    struct Line {
+        waiting: Mutex<Vec<String>>,
+        loses: Vec<&'static str>,
+        managed: bool,
+        delay: Duration,
+        given: Mutex<HashMap<String, String>>,
+        /// Every claim: its key and body.
+        asked: Mutex<Vec<(String, String)>>,
+        open: AtomicUsize,
+        most_open: AtomicUsize,
+        /// Turns given out and claims on their way, at their most.
+        most_held: AtomicUsize,
+    }
+
+    impl Line {
+        async fn serve(
+            turns: usize,
+            loses: Vec<&'static str>,
+            managed: bool,
+        ) -> (Arc<Line>, Arc<Runner>, std::path::PathBuf) {
+            let line = Arc::new(Line {
+                waiting: Mutex::new((1..=turns).rev().map(|n| format!("t{n}")).collect()),
+                loses,
+                managed,
+                delay: Duration::from_millis(60),
+                given: Mutex::default(),
+                asked: Mutex::default(),
+                open: AtomicUsize::new(0),
+                most_open: AtomicUsize::new(0),
+                most_held: AtomicUsize::new(0),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let hub = line.clone();
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    tokio::spawn(hub.clone().answer(socket));
+                }
+            });
+            let dir =
+                std::env::temp_dir().join(format!("tico-line-{}", uuid::Uuid::new_v4().simple()));
+            let config = Config {
+                path: dir.join("runner.json"),
+                data: json!({"projects_dir": dir.join("projects")})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            };
+            let runner = Arc::new(Runner::new(
+                config,
+                Client::new(&url, "t", 5, 0).unwrap(),
+                State::open(&dir.join("state")).unwrap(),
+            ));
+            runner.stop.store(true, Ordering::SeqCst); // keep background relays out of these ticks
+            runner.start_places.store(managed, Ordering::SeqCst);
+            runner.turn_limit.store(20, Ordering::SeqCst);
+            (line, runner, dir)
+        }
+
+        async fn answer(self: Arc<Self>, mut socket: tokio::net::TcpStream) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut got, mut buf) = (Vec::new(), [0u8; 8192]);
+            let (head, body) = loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let head = head.to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok());
+                    if body.len() >= length.unwrap_or(0) {
+                        break (head, body.to_string());
+                    }
+                }
+            };
+            if !head.starts_with("post /api/v2/jobs/claim") {
+                return std::future::pending().await;
+            }
+            let key = head
+                .lines()
+                .find_map(|l| l.strip_prefix("idempotency-key:"))
+                .unwrap()
+                .trim()
+                .to_string();
+            let open = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_open.fetch_max(open, Ordering::SeqCst);
+            self.most_held
+                .fetch_max(open + self.given.lock().unwrap().len(), Ordering::SeqCst);
+            self.asked.lock().unwrap().push((key.clone(), body));
+            tokio::time::sleep(self.delay).await;
+            let (turn, again) = {
+                let mut given = self.given.lock().unwrap();
+                let again = given.contains_key(&key);
+                if !again {
+                    if let Some(next) = self.waiting.lock().unwrap().pop() {
+                        given.insert(key.clone(), next);
+                    }
+                }
+                self.open.fetch_sub(1, Ordering::SeqCst);
+                (given.get(&key).cloned(), again)
+            };
+            let lost = turn.as_deref().is_some_and(|t| self.loses.contains(&t)) && !again;
+            let mut attempt =
+                json!({"id": turn, "bot": turn, "message": {"from_actor": "human:ana"}});
+            if self.managed {
+                attempt["start_reserved"] = json!(true);
+                attempt["start_reservation_seconds"] = json!(180);
+            }
+            let (status, body) = match (lost, turn) {
+                (true, _) => (503, json!({})),
+                (_, None) => (200, json!({"attempt": null})),
+                _ => (200, json!({"attempt": attempt})),
+            };
+            let body = body.to_string();
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_turns_are_asked_for_two_at_a_time_and_a_lone_one_as_before() {
+        // (turns waiting) -> (claims open at once, claims in all)
+        for (turns, open, claims) in [(0, 1, 1), (1, 1, 2), (2, 2, 4), (8, 2, 10)] {
+            let (line, runner, dir) = Line::serve(turns, vec![], true).await;
+            let mut ticks = Ticks::new();
+            ticks.tick(&runner).await;
+            assert_eq!(ticks.turns(), turns);
+            assert_eq!(
+                line.most_open.load(Ordering::SeqCst),
+                open,
+                "{turns} turns waiting"
+            );
+            assert_eq!(
+                line.asked.lock().unwrap().len(),
+                claims,
+                "{turns} turns waiting"
+            );
+            ticks.workers.values().for_each(JoinHandle::abort);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_on_their_way_count_against_what_this_computer_may_hold() {
+        // (turns at once, start places, the most turns the server may have given out or be asked for)
+        for (limit, managed, most) in [(3, false, 3), (4, false, 4), (2, true, 4), (3, true, 6)] {
+            let (line, runner, dir) = Line::serve(12, vec![], managed).await;
+            runner.turn_limit.store(limit, Ordering::SeqCst);
+            let mut ticks = Ticks::new();
+            ticks.tick(&runner).await;
+            let case = (limit, managed);
+            assert_eq!(ticks.turns(), most, "{case:?}");
+            assert_eq!(line.most_held.load(Ordering::SeqCst), most, "{case:?}");
+            let places = runner.places.lock().unwrap().clone();
+            assert!(places.len() <= limit, "{case:?}: {places:?}");
+            assert!(
+                !places.iter().any(|p| p.starts_with("<claim")),
+                "{places:?}"
+            );
+            ticks.workers.values().for_each(JoinHandle::abort);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// Two answers are lost at once, each with a turn in it. Both claims go again as they were, also once the computer
+    /// may take no new work, and every turn is here once.
+    #[tokio::test]
+    async fn each_of_two_lost_answers_is_asked_for_again_with_its_key() {
+        for stopping in [false, true] {
+            let (line, runner, dir) = Line::serve(6, vec!["t3", "t4"], true).await;
+            let mut ticks = Ticks::new();
+            let missed = Box::pin(runner.tick(
+                &mut ticks.clock,
+                &mut ticks.workers,
+                &mut ticks.maintenance,
+                &mut String::new(),
+            ))
+            .await;
+            assert!(missed.unwrap_err().retryable && runner.has_unanswered_claim());
+            assert_eq!(ticks.turns(), 2);
+            let before = line.asked.lock().unwrap().clone();
+            assert_eq!(before.len(), 4);
+            if stopping {
+                let now = Instant::now();
+                *runner.shutdown.lock().unwrap() = Some(now);
+                runner.drain.stop(now);
+            }
+            ticks.tick(&runner).await;
+            assert!(!runner.has_unanswered_claim());
+            let after = line.asked.lock().unwrap()[4..].to_vec();
+            assert!(
+                before[2..].iter().all(|lost| after.contains(lost)),
+                "{before:?} {after:?}"
+            );
+            let turns: HashSet<_> = ticks.workers.keys().cloned().collect();
+            let given: HashSet<_> = line.given.lock().unwrap().values().cloned().collect();
+            assert_eq!(turns, given, "a turn the server gave out is not here");
+            assert_eq!(turns.len(), if stopping { 4 } else { 6 });
+            if stopping {
+                assert_eq!(after.len(), 2, "a new claim while stopping");
+                assert!(runner.drain.returning("t3") && runner.drain.returning("t4"));
+            }
+            ticks.workers.values().for_each(JoinHandle::abort);
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[tokio::test]
@@ -3012,6 +3278,7 @@ pub(crate) mod tests {
         let mut clock = Clock {
             polled: [None; crate::events::CHANNELS.len()],
             next_claim: None,
+            in_a_row: 0,
             idle_claims: 0,
             claim_hint: (None, CLAIM_IDLE_MAX),
             claim_live_at: None,
@@ -3033,6 +3300,7 @@ pub(crate) mod tests {
         let mut c = Clock {
             polled: [None; crate::events::CHANNELS.len()],
             next_claim: None,
+            in_a_row: 0,
             idle_claims: 0,
             claim_hint: (None, 2.0),
             claim_live_at: None,
@@ -3049,6 +3317,7 @@ pub(crate) mod tests {
         let mut c = Clock {
             polled: [None; crate::events::CHANNELS.len()],
             next_claim: None,
+            in_a_row: 0,
             idle_claims: 0,
             claim_hint: (None, 2.0),
             claim_live_at: None,

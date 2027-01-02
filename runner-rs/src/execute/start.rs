@@ -476,7 +476,9 @@ impl Runner {
             let memory = reading.room_pct.filter(|_| linux_unallocated && !counted);
             // One turn alone may always start under these limits, however small they are or whatever else fills them.
             // Its place is taken before this lock goes, so the next of a burst finds it.
-            let others = places.iter().any(|p| *p != aid && p != "<claim>");
+            let others = places
+                .iter()
+                .any(|p| *p != aid && !p.starts_with(crate::runner::CLAIM_PLACE));
             let room = places.contains(&aid) || places.len() < limit;
             let tight = memory
                 .map(|now| memory_with(&starting, now, reading.turn_pct))
